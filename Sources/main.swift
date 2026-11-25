@@ -204,7 +204,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         return name.isEmpty ? "Mac" : name
     }
     var busy: Bool { authorizingPhotosImport || pendingPhotosImports > 0 || transfers.contains(where: \.active) }
-    var recentPhotosImports: [Transfer] { Array(transfers.filter { $0.photosImport != nil }.prefix(3)) }
+    var activePhotosImports: [Transfer] { transfers.filter { $0.photosImport?.active == true } }
     var byteFormat: ByteCountFormatter { let f = ByteCountFormatter(); f.countStyle = .file; return f }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1605,7 +1605,7 @@ struct SettingsView: View {
                 if !model.photosImportError.isEmpty {
                     Text(model.photosImportError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(model.recentPhotosImports) { transfer in
+                ForEach(model.activePhotosImports) { transfer in
                     if let progress = transfer.photosImport {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(transfer.historyName).font(.caption.bold()).lineLimit(1)
