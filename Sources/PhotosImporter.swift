@@ -81,7 +81,9 @@ enum PhotosImporter {
                 guard PHAssetCreationRequest.supportsAssetResourceTypes(plan.resources.map {
                     NSNumber(value: $0.kind.resourceType.rawValue)
                 }) else { throw Failure.importFailed }
-                try await PHPhotoLibrary.shared().performChanges {
+                // PhotoKit invokes this block on its own serial queue. Keep it
+                // Sendable so it cannot inherit the caller's MainActor isolation.
+                try await PHPhotoLibrary.shared().performChanges { @Sendable in
                     // A separate transaction per asset prevents one unsupported
                     // or corrupt file from failing the rest of a mixed batch.
                     // Both Live Photo resources belong to the same asset.
