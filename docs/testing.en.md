@@ -523,3 +523,14 @@ The new Finder Services action, **Send Originals with anDrop**, receives origina
 The installed sandboxed app accepted 11 HEIC files from the actual Finder service into one recipient chooser. The same 11 files, totaling 16,863,061 bytes, passed a local TLS/ZIP send with exact byte equality, including their embedded metadata. This verifies local handoff and sender data, not receipt or gallery indexing on a physical OPPO device. No phone transfer was performed during this check.
 
 325 Python tests and 55 Swift tests passed. The production-model regression covers a real multi-item Services pasteboard, original-mode propagation, another recipient, retry and return to ordinary sending. The complete development-signed build passed minimum-runtime and sandbox checks; installed executables matched the candidate and settings/trust were retained. The local build was installed without a public release.
+
+
+## 1.3.8 release validation (2026-12-01)
+
+333 Python tests and 83 Swift tests passed. Coverage includes receive negotiation with missing, partial and large UDP probes, early version negotiation, bounded diagnostic fields, capture dates and locations, Photos notification actions, result-notification delivery IDs and the persisted progress-notification switch.
+
+Photos import cleanup is checked at the PhotoKit completion boundary: only successfully imported received media is removed. Documents, failed and unstarted imports, replaced files and unexpected Live Photo package contents remain. Tests cover stopping between items, mixed results, cleanup failures and history compatibility. These tests replace the library transaction boundary and do not add assets to a personal Photos library.
+
+The release converter passed the synthetic native Live Photo round trip using a standalone-signed test copy of the packaged executable. Checks include PhotoKit pair loading, JPEG compressed-pixel preservation, HEIC, AAC/video samples, orientation and timing, Android/Huawei conversion, OShare ZIP handling and quarantine. This does not establish phone-gallery recognition.
+
+The full frozen engine was rebuilt with the compatible CPython 3.14.5 runtime; the final host build reuses that engine. The signed candidate passed the macOS 14/arm64 deployment and library-path gate for 77 Mach-O files, sandbox-entitlement validation and strict code-signature verification. The archived source snapshot matches all 29 build inputs. Physical confirmation of the first-attempt OPPO LAN negotiation change remains outstanding. Publication, public downloads and installed-bundle verification are recorded after completion.
