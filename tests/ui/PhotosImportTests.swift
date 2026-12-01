@@ -4,6 +4,15 @@
 
 extension AppModel {
     func exercisePhotosImport() async throws {
+        let importedCategory = notificationCategories().first { $0.identifier == "photos-imported" }!
+        precondition(importedCategory.actions.map(\.identifier) == ["open-photos"])
+        precondition(importedCategory.actions.first!.title == L("Open Photos", "打开“照片”"))
+        let mixedCategory = notificationCategories().first { $0.identifier == "photos-imported-with-files" }!
+        precondition(mixedCategory.actions.map(\.identifier) == ["open-photos", "reveal"],
+                     "Mixed receives must retain both the Photos and Finder actions")
+        let ordinaryCategory = notificationCategories().first { $0.identifier == "complete" }!
+        precondition(ordinaryCategory.actions.map(\.identifier) == ["reveal"],
+                     "Ordinary file transfers must still offer Show in Finder")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -59,6 +68,19 @@ extension AppModel {
         let progressRequests = selectionTestNotificationRequests.filter { $0.identifier == received.id && $0.content.categoryIdentifier == "photos-importing" }
         precondition(!progressRequests.isEmpty && progressRequests.last!.content.title.contains("%"))
         precondition(selectionTestNotificationRequests.last!.content.body.contains("2"))
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-imported-with-files",
+                     "Photos plus a document must offer both destinations")
+
+        let mediaFiles: [[String: String]] = [image, video].map { ["path": $0.path] }
+        let mediaCompletion: [String: Any] = ["id": "photos-media-only", "direction": "receive", "state": "complete", "files": mediaFiles]
+        updateTransfer(mediaCompletion)
+        await photosImportTask?.value
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-imported",
+                     "A media-only import keeps Open Photos as its only action")
+        let mediaWrites = imported.count
+        updateTransfer(["id": "photos-documents-only", "direction": "receive", "state": "complete", "files": [["path": pdf.path]]])
+        precondition(imported.count == mediaWrites && selectionTestNotificationRequests.last!.content.categoryIdentifier == "complete",
+                     "Documents alone must remain a normal Finder notification")
 
         var legacy = try JSONSerialization.jsonObject(with: JSONEncoder().encode(received)) as! [String: Any]
         legacy.removeValue(forKey: "photosImport")
@@ -74,7 +96,12 @@ extension AppModel {
         await photosImportTask?.value
         let partial = transfers.first { $0.id == "photos-partial" }!
         precondition(partial.state == "complete" && partial.photosImport?.importedCount == 1 && partial.photosImport?.failedCount == 1)
-        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-import-failed")
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-imported-with-files",
+                     "Partial import success must offer both imported media and the remaining files")
+        updateTransfer(["id": "photos-all-failed", "direction": "receive", "state": "complete", "files": [["path": image.path]]])
+        await photosImportTask?.value
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-import-failed",
+                     "Without an imported asset, keep the failure notification's Finder action")
         photosImportDependencies.create = { imported.append($0.source) }
 
         // OFF invalidates already queued batches, including after a quick OFF/ON.
@@ -143,6 +170,32 @@ extension AppModel {
         permissionResponse!.resume()
         await authorization.value
         precondition(!autoImportToPhotos && !authorizingPhotosImport)
+
+        photosImportDependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { _ in },
+            status: { .authorized }, removeOriginals: { $0.remove() })
+        changeAutoImportToPhotos(true)
+        await photosAuthorizationTask?.value
+        let cleanupImage = folder.appendingPathComponent("cleanup.jpg")
+        let cleanupPDF = folder.appendingPathComponent("cleanup.pdf")
+        for url in [cleanupImage, cleanupPDF] { try Data("cleanup fixture".utf8).write(to: url) }
+        updateTransfer(["id": "photos-cleanup", "direction": "receive", "state": "complete",
+                        "files": [["path": cleanupImage.path], ["path": cleanupPDF.path]]])
+        await photosImportTask?.value
+        precondition(!FileManager.default.fileExists(atPath: cleanupImage.path))
+        precondition(transfers.first { $0.id == "photos-cleanup" }?.paths == [cleanupPDF.path],
+                     "Finder history must contain only the document left after Photos import")
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-imported-with-files")
+        let retainedImage = folder.appendingPathComponent("retained.jpg")
+        try Data("retained fixture".utf8).write(to: retainedImage)
+        photosImportDependencies.removeOriginals = { _ in false }
+        updateTransfer(["id": "photos-cleanup-failed", "direction": "receive", "state": "complete",
+                        "files": [["path": retainedImage.path]]])
+        await photosImportTask?.value
+        let kept = transfers.first { $0.id == "photos-cleanup-failed" }!
+        precondition(kept.photosImport?.importedCount == 1 && kept.photosImport?.failedCount == 0 && kept.photosImport?.originalsRetained == true)
+        precondition(selectionTestNotificationRequests.last!.content.categoryIdentifier == "photos-imported-with-files",
+                     "A successful Photos import with an undeleted original must offer both destinations")
+        precondition(selectionTestNotificationRequests.last!.content.body.contains(L("could not be removed", "未能移除")))
 
         var interrupted = Transfer(id: "photos-interrupted", state: "complete")
         interrupted.photosImport = .init(phase: .importing, importedCount: 3, totalCount: 20)

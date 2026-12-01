@@ -32,13 +32,13 @@ info={'CFBundleExecutable':'anDrop','CFBundleIdentifier':BUNDLE_ID,'CFBundleName
 info['LSApplicationCategoryType']='public.app-category.utilities'
 info['NSServices']=[{'NSMenuItem':{'default':'Send Originals with anDrop'},'NSMessage':'sendOriginalFiles','NSPortName':'anDrop','NSSendFileTypes':['public.data'],'NSRequiredContext':{}}]
 info['NSAppleEventsUsageDescription']='Show and select received files in Finder on the desktop where you clicked Show in Finder.'
-info['NSPhotoLibraryAddUsageDescription']='Automatically add received pictures, videos and Live Photos to Photos when you enable this option in anDrop Settings. Your original files stay in the save folder.'
+info['NSPhotoLibraryAddUsageDescription']='Automatically add received pictures, videos and Live Photos to Photos when you enable this option in anDrop Settings. Successfully imported media is kept only in Photos; its received copy is removed.'
 for locale, purpose in {
  'en':info['NSAppleEventsUsageDescription'],
  'zh-Hans':'在您点击“在访达中显示”的桌面上，显示访达窗口并选中已接收的文件。',
 }.items():
  localized=APP/'Contents/Resources'/f'{locale}.lproj';localized.mkdir(exist_ok=True)
- (localized/'InfoPlist.strings').write_bytes(plistlib.dumps({'NSAppleEventsUsageDescription':purpose,'NSPhotoLibraryAddUsageDescription':'开启 anDrop 设置中的自动导入后，将收到的照片、视频和实况照片添加到“照片”。原始文件仍保存在接收文件夹。' if locale=='zh-Hans' else info['NSPhotoLibraryAddUsageDescription']},fmt=plistlib.FMT_BINARY))
+ (localized/'InfoPlist.strings').write_bytes(plistlib.dumps({'NSAppleEventsUsageDescription':purpose,'NSPhotoLibraryAddUsageDescription':'开启 anDrop 设置中的自动导入后，将收到的照片、视频和实况照片添加到“照片”。成功导入的媒体仅保留在“照片”，并从接收文件夹移除副本。' if locale=='zh-Hans' else info['NSPhotoLibraryAddUsageDescription']},fmt=plistlib.FMT_BINARY))
  (localized/'ServicesMenu.strings').write_bytes(plistlib.dumps({'Send Originals with anDrop':'通过 anDrop 发送原始文件' if locale=='zh-Hans' else 'Send Originals with anDrop'},fmt=plistlib.FMT_BINARY))
 if not APP_STORE:
  info.update({'SUFeedURL':os.environ.get('ANDROP_FEED_URL',CONFIG['feed_url']),'SUPublicEDKey':(ROOT/'Resources/UpdatePublicKey.txt').read_text().strip(),'SUEnableAutomaticChecks':True,'SUAutomaticallyUpdate':True,'SUEnableSystemProfiling':False,'SUVerifyUpdateBeforeExtraction':True,'SURequireSignedFeed':True,'SUScheduledCheckInterval':86400,'SUEnableInstallerLauncherService':True})

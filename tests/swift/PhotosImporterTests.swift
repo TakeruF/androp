@@ -94,6 +94,30 @@ private struct ReceivedMediaFixture {
     }
 }
 
+@Test @MainActor func mixedSelectionRetainsTheDocumentDestination() throws {
+    let fixture = try ReceivedMediaFixture()
+    defer { fixture.remove() }
+    let mixed = PhotosImporter.selection(for: fixture.entries)
+    #expect(mixed.hasOtherFiles)
+    #expect(mixed.plans.count == 2)
+    let mediaOnly = PhotosImporter.selection(for: [fixture.image, fixture.video].map { ["path": $0.path] })
+    #expect(!mediaOnly.hasOtherFiles)
+    let documentsOnly = PhotosImporter.selection(for: [["path": fixture.pdf.path]])
+    #expect(documentsOnly.hasOtherFiles && documentsOnly.plans.isEmpty)
+}
+
+@Test @MainActor func livePhotoOriginalIsNotMistakenForAnUnimportedDocument() throws {
+    let fixture = try LivePhotoPackageFixture()
+    defer { fixture.remove() }
+    let original = fixture.folder.appendingPathComponent("transport.zip")
+    try Data("retained transport original".utf8).write(to: original)
+    var live = fixture.entry
+    live["original_path"] = original.path
+    let selection = PhotosImporter.selection(for: [live, ["path": original.path], live])
+    #expect(selection.plans.count == 1)
+    #expect(!selection.hasOtherFiles)
+}
+
 @Test @MainActor func convertedMotionPhotoImportsOneLiveAssetWithoutAnExtraStill() async throws {
     let fixture = try LivePhotoPackageFixture()
     defer { fixture.remove() }
@@ -223,6 +247,102 @@ private struct ReceivedMediaFixture {
 
 private enum InvalidLivePhotoResource: CaseIterable {
     case missingVideo, extraFile, unrelatedStem, nonGeneratedBasename, resourceSymlink, packageSymlink, invalidMetadata
+}
+
+@Test @MainActor func successfulImportsRemoveOnlyConfirmedMediaAndKeepDocuments() async throws {
+    let fixture = try ReceivedMediaFixture()
+    defer { fixture.remove() }
+    var confirmed: [URL] = []
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { plan in
+        #expect(FileManager.default.fileExists(atPath: plan.source.path), "Keep the received file until Photos confirms success")
+        confirmed.append(plan.source)
+    }, removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: fixture.entries, enabled: true, using: dependencies)
+    #expect(result.importedCount == 2 && result.failedCount == 0 && !result.originalsRetained)
+    #expect(confirmed.count == 2)
+    #expect(!FileManager.default.fileExists(atPath: fixture.image.path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.video.path))
+    #expect(try Data(contentsOf: fixture.pdf) == Data("inert test resource".utf8))
+}
+
+@Test @MainActor func failedImportsKeepTheirOriginalWhileSuccessfulItemsAreRemoved() async throws {
+    let fixture = try ReceivedMediaFixture()
+    defer { fixture.remove() }
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { plan in
+        if plan.resources.first?.kind == .photo { throw PhotosImporter.Failure.importFailed }
+    }, removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: fixture.entries, enabled: true, using: dependencies)
+    #expect(result.importedCount == 1 && result.failedCount == 1)
+    #expect(FileManager.default.fileExists(atPath: fixture.image.path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.video.path))
+    #expect(FileManager.default.fileExists(atPath: fixture.pdf.path))
+}
+
+@Test @MainActor func successfulLivePhotoImportRemovesItsPackageAndRetainedMotionOriginal() async throws {
+    let fixture = try LivePhotoPackageFixture()
+    defer { fixture.remove() }
+    let original = fixture.folder.appendingPathComponent("motion.jpg")
+    try Data("motion original".utf8).write(to: original)
+    var live = fixture.entry
+    live["original_path"] = original.path
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { plan in
+        #expect(plan.resources.count == 2)
+        #expect(FileManager.default.fileExists(atPath: original.path))
+    }, removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: [["path": original.path], live], enabled: true, using: dependencies)
+    #expect(result.importedCount == 1 && !result.originalsRetained)
+    #expect(!FileManager.default.fileExists(atPath: original.path))
+    #expect(!FileManager.default.fileExists(atPath: fixture.package.path))
+}
+
+@Test @MainActor func aReplacedFileIsKeptAfterPhotosConfirmsImport() async throws {
+    let fixture = try ReceivedMediaFixture()
+    defer { fixture.remove() }
+    let replacement = Data("a different file now uses this path".utf8)
+    var progress: [PhotosImporter.Progress] = []
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { _ in
+        try FileManager.default.moveItem(at: fixture.image, to: fixture.folder.appendingPathComponent("moved-original.jpg"))
+        try replacement.write(to: fixture.image)
+    }, removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: [["path": fixture.image.path]], enabled: true, using: dependencies,
+                                                         progress: { progress.append($0) })
+    #expect(result.importedCount == 1 && result.failedCount == 0 && result.originalsRetained)
+    #expect(try Data(contentsOf: fixture.image) == replacement)
+    #expect(progress.last?.originalsRetained == true)
+    #expect(progress.last?.label(chinese: false).contains("could not be removed") == true)
+}
+
+@Test @MainActor func livePhotoCleanupDoesNotDeleteFilesAddedDuringImport() async throws {
+    let fixture = try LivePhotoPackageFixture()
+    defer { fixture.remove() }
+    let unexpected = fixture.package.appendingPathComponent("keep.txt")
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { _ in
+        try Data("keep this file".utf8).write(to: unexpected)
+    }, removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: [fixture.entry], enabled: true, using: dependencies)
+    #expect(result.importedCount == 1 && result.originalsRetained)
+    #expect(try Data(contentsOf: unexpected) == Data("keep this file".utf8))
+    #expect(FileManager.default.fileExists(atPath: fixture.image.path))
+}
+
+@Test @MainActor func stoppingImportRemovesTheCompletedOriginalAndKeepsUnstartedMedia() async throws {
+    let fixture = try ReceivedMediaFixture()
+    defer { fixture.remove() }
+    var enabled = true
+    let dependencies = PhotosImporter.Dependencies(authorize: { .authorized }, create: { _ in enabled = false },
+                                                   removeOriginals: { $0.remove() })
+    let result = try await PhotosImporter.importReceived(files: fixture.entries, enabled: true, using: dependencies,
+                                                         shouldContinue: { enabled })
+    #expect(result.importedCount == 1 && result.remainingCount == 1 && result.wasStopped)
+    #expect(!FileManager.default.fileExists(atPath: fixture.image.path))
+    #expect(FileManager.default.fileExists(atPath: fixture.video.path))
+}
+
+@Test @MainActor func existingPhotosImportHistoryWithoutCleanupStatusStillDecodes() throws {
+    let data = Data(#"{"phase":"finished","importedCount":1,"failedCount":0,"totalCount":1}"#.utf8)
+    let progress = try JSONDecoder().decode(PhotosImporter.Progress.self, from: data)
+    #expect(progress.originalsRetained == nil)
+    #expect(progress.label(chinese: false) == "Added to Photos · 1 items")
 }
 
 @Test(arguments: InvalidLivePhotoResource.allCases)

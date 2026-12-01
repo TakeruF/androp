@@ -37,6 +37,42 @@ import Testing
     #expect(compiled, "\(error ?? [:])")
 }
 
+@Test(arguments: [0, 6, 20]) @MainActor
+func finderSelectionWaitsForDelayedUpdatesAndStillRejectsStaleItems(delayedReads: Int) throws {
+    // Substitute only Finder's read boundary. Exercise the production wait loop
+    // without changing the user's Finder windows or selection.
+    var source = FinderReveal.scriptSource
+    let start = try #require(source.range(of: "on windowHasExactSelection("))
+    let end = try #require(source.range(of: "end windowHasExactSelection", range: start.lowerBound..<source.endIndex))
+    source.replaceSubrange(start.lowerBound..<end.upperBound, with: """
+    on windowHasExactSelection(windowID, expectedItems)
+        set selectionReadCount to selectionReadCount + 1
+        if selectionReadCount <= \(delayedReads) then
+            return my hasExactSelection({"old"}, expectedItems)
+        end if
+        return my hasExactSelection({"received"}, expectedItems)
+    end windowHasExactSelection
+    """)
+    source = "property selectionReadCount : 0\n" + source + """
+
+    on verifyWait()
+        set didSelect to my waitForSelection(42, {"received"})
+        return {didSelect, selectionReadCount}
+    end verifyWait
+    """
+    let script = try #require(NSAppleScript(source: source))
+    let event = NSAppleEventDescriptor(eventClass: AEEventClass(kASAppleScriptSuite),
+                                      eventID: AEEventID(kASSubroutineEvent), targetDescriptor: nil,
+                                      returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    event.setParam(NSAppleEventDescriptor(string: "verifywait"), forKeyword: AEKeyword(keyASSubroutineName))
+    event.setParam(NSAppleEventDescriptor.list(), forKeyword: AEKeyword(keyDirectObject))
+    var error: NSDictionary?
+    let result = script.executeAppleEvent(event, error: &error)
+    #expect(error == nil, "\(error ?? [:])")
+    #expect(result.atIndex(1)?.booleanValue == (delayedReads < 20))
+    #expect(result.atIndex(2)?.int32Value == Int32(min(delayedReads + 1, 20)))
+}
+
 @Test @MainActor func finderSelectionMustReplaceOldItemsAndMatchTheWholeBatch() throws {
     let script = try #require(NSAppleScript(source: FinderReveal.scriptSource))
     for (actual, expected, matches) in [

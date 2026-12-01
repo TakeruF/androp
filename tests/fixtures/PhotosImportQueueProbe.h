@@ -2,6 +2,7 @@
 // Copyright (c) 2026 anDrop contributors
 
 #import <Photos/Photos.h>
+#import <CoreLocation/CoreLocation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -15,9 +16,13 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface PhotosImportAssetProbe : NSObject
+@property (nonatomic, strong, nullable) NSDate *creationDate;
+@property (nonatomic, strong, nullable) CLLocation *location;
 + (BOOL)supportsAssetResourceTypes:(NSArray<NSNumber *> *)types;
 + (instancetype)creationRequestForAsset NS_SWIFT_NAME(forAsset());
 + (NSUInteger)resourceCount;
++ (NSTimeInterval)lastCreationTimestamp;
++ (CLLocationCoordinate2D)lastCoordinate;
 - (void)addResourceWithType:(PHAssetResourceType)type
                    fileURL:(NSURL *)url
                    options:(PHAssetResourceCreationOptions *)options;

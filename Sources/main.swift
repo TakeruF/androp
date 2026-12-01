@@ -153,6 +153,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     var receiveSwitchIsOn: Bool { receiving && radiosAvailable && destinationReady }
     @Published var engineReady = false
     @Published var notificationsAllowed = false
+    @Published private(set) var showProgressNotifications = UserDefaults.standard.object(forKey: "showProgressNotifications") as? Bool ?? true
     @Published var destination = UserDefaults.standard.string(forKey: "destination") ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].path
     @Published private(set) var autoImportToPhotos = UserDefaults.standard.bool(forKey: "autoImportToPhotos")
     @Published private(set) var authorizingPhotosImport = false
@@ -291,7 +292,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "anDrop")
         item?.button?.image?.isTemplate = true
-        item?.button?.toolTip = L("anDrop — Share with Android", "anDrop — 与安卓设备共享文件")
         let statusMenu = NSMenu(); statusMenu.autoenablesItems = false; statusMenu.delegate = self; item?.menu = statusMenu
         rebuildMenu()
     }
@@ -314,6 +314,41 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func changeAutoAcceptTrusted(_ value: Bool) {
         autoAcceptTrusted = value; UserDefaults.standard.set(value, forKey: "autoAcceptTrusted"); configureEngine()
+    }
+    func changeProgressNotifications(_ value: Bool) {
+        guard showProgressNotifications != value else { return }
+        showProgressNotifications = value
+        UserDefaults.standard.set(value, forKey: "showProgressNotifications")
+        progressNotificationGate = ProgressNotificationGate()
+        if value {
+            for transfer in transfers {
+                if let progress = transfer.photosImport, progress.active {
+                    updatePhotosImport(transfer.id, progress: progress)
+                } else if transfer.state == "transferring" || transfer.state == "confirming" {
+                    updateTransferProgressNotification(transfer)
+                }
+            }
+        } else {
+            let center = UNUserNotificationCenter.current()
+            center.getDeliveredNotifications { [weak self] notifications in
+                let ids = notifications.filter {
+                    ["manage", "photos-importing"].contains($0.request.content.categoryIdentifier)
+                }.map { $0.request.identifier }
+                Task { @MainActor [weak self] in
+                    guard self?.showProgressNotifications == false else { return }
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+                }
+            }
+            center.getPendingNotificationRequests { [weak self] requests in
+                let ids = requests.filter {
+                    ["manage", "photos-importing"].contains($0.content.categoryIdentifier)
+                }.map { $0.identifier }
+                Task { @MainActor [weak self] in
+                    guard self?.showProgressNotifications == false else { return }
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+                }
+            }
+        }
     }
     func changeAutoImportToPhotos(_ value: Bool) {
         photosImportError = ""
@@ -819,9 +854,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let selection = PhotosImporter.selection(for: files)
         let total = selection.plans.count + selection.failedCount
         guard total > 0 else { return false }
+        let hasOtherFiles = selection.hasOtherFiles
         let generation = photosImportGeneration
         pendingPhotosImports += 1
-        updatePhotosImport(transfer.id, progress: .init(totalCount: total))
+        updatePhotosImport(transfer.id, progress: .init(totalCount: total), hasOtherFiles: hasOtherFiles)
         let previousImport = photosImportTask
         photosImportTask = Task { [weak self] in
             // Serialize completion events so permission prompts and library writes
@@ -838,29 +874,32 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 return self.autoImportToPhotos && generation == self.photosImportGeneration && !self.stoppedPhotosImports.contains(transfer.id)
             }
             guard shouldContinue() else {
-                self.updatePhotosImport(transfer.id, progress: .init(phase: .stopped, totalCount: total))
+                self.updatePhotosImport(transfer.id, progress: .init(phase: .stopped, totalCount: total), hasOtherFiles: hasOtherFiles)
                 return
             }
             do {
                 _ = try await PhotosImporter.importReceived(files: files, enabled: true, using: self.photosImportDependencies,
-                    shouldContinue: shouldContinue, progress: { self.updatePhotosImport(transfer.id, progress: $0) })
+                    shouldContinue: shouldContinue, progress: { self.updatePhotosImport(transfer.id, progress: $0, hasOtherFiles: hasOtherFiles) })
             } catch {
                 self.changeAutoImportToPhotos(false)
                 self.photosImportError = self.photosPermissionMessage
-                self.updatePhotosImport(transfer.id, progress: .init(phase: .permissionDenied, totalCount: total))
+                self.updatePhotosImport(transfer.id, progress: .init(phase: .permissionDenied, totalCount: total), hasOtherFiles: hasOtherFiles)
             }
         }
         return true
     }
-    private func updatePhotosImport(_ id: String, progress: PhotosImporter.Progress) {
+    private func updatePhotosImport(_ id: String, progress: PhotosImporter.Progress, hasOtherFiles: Bool = false) {
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[index].photosImport = progress
+        if !progress.active {
+            transfers[index].paths.removeAll { !FileManager.default.fileExists(atPath: $0) }
+        }
         let transfer = transfers[index]
         let body = "\(transfer.peer) · \(fileCountLabel(transfer.count))\n" + progress.label(chinese: appLanguage() == "zh")
         if progress.active {
             let percent = progress.fraction.map { " \(Int(($0 * 100).rounded(.down)))%" } ?? ""
             let title = (progress.phase == .queued ? L("Waiting to add to Photos", "等待导入照片") : L("Adding to Photos", "正在导入照片")) + percent
-            guard !dismissedProgressNotifications.contains(id),
+            guard showProgressNotifications, !dismissedProgressNotifications.contains(id),
                   let quiet = progressNotificationGate.update(id: id, phase: "photos-" + progress.phase.rawValue,
                                                               value: title, now: ProcessInfo.processInfo.systemUptime) else {
                 saveHistory(); rebuildMenu(); return
@@ -869,14 +908,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                              body: "\(transfer.peer) · \(fileCountLabel(transfer.count))", quiet: quiet)
         } else {
             let failure = progress.phase == .permissionDenied || progress.failedCount > 0
-            sendNotification(transfer, category: failure ? "photos-import-failed" : "complete", title: transfer.label,
+            let category: String
+            if progress.importedCount > 0 {
+                let remainingFiles = hasOtherFiles || failure || progress.originalsRetained == true || progress.processedCount < progress.totalCount
+                category = remainingFiles ? "photos-imported-with-files" : "photos-imported"
+            } else {
+                category = failure ? "photos-import-failed" : "complete"
+            }
+            sendNotification(transfer, category: category, title: transfer.label,
                              body: body, quiet: progress.phase == .stopped)
         }
         saveHistory()
         rebuildMenu()
     }
     private func updateTransferProgressNotification(_ transfer: Transfer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard !dismissedProgressNotifications.contains(transfer.id) else { return }
+        guard showProgressNotifications, !dismissedProgressNotifications.contains(transfer.id) else { return }
         let percent = transfer.state == "transferring" ? transfer.progress.percent.map { " \($0)%" } ?? "" : ""
         let title = transfer.label + percent
         let body = "\(transfer.peer) · \(fileCountLabel(transfer.count))"
@@ -1033,6 +1079,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                     let message: String
                     if errorCode == -1743 || errorCode == -1744 {
                         message = L("Allow anDrop to control Finder in System Settings → Privacy & Security → Automation, then try again.", "请在系统设置 → 隐私与安全性 → 自动化中允许 anDrop 控制访达，然后重试。")
+                    } else if errorCode == -10000 {
+                        message = L("Finder could not finish selecting the received files. Try Show in Finder again.", "访达未能完成选中已接收的文件。请再次点击“在访达中显示”。")
                     } else {
                         message = L("Could not show the received files. They may have moved, or Finder may be unavailable.", "无法显示已接收的文件。文件可能已移动，或访达暂时不可用。")
                     }
@@ -1202,34 +1250,71 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         diagnosticMessage = L("The email draft could not be opened. Use Show in Finder and send the log to support@takeruf.com manually.", "未能打开邮件草稿。请在访达中找到日志，手动发送至 support@takeruf.com。")
         reportMailService = nil
     }
-    private func setupNotifications() {
-        let center = UNUserNotificationCenter.current(); center.delegate = self
-        center.setNotificationCategories([
+    private func notificationCategories() -> Set<UNNotificationCategory> {
+        [
             UNNotificationCategory(identifier: "receive", actions: [UNNotificationAction(identifier: "accept", title: L("Accept", "接收")), UNNotificationAction(identifier: "decline", title: L("Decline", "拒绝"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "failed", actions: [UNNotificationAction(identifier: "logs", title: L("Show Logs", "查看日志"), options: [.foreground])], intentIdentifiers: []),
             // Finder owns the foreground for this action. Activating anDrop as
             // well can trigger applicationShouldHandleReopen and show Settings.
             UNNotificationCategory(identifier: "complete", actions: [UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "photos-imported", actions: [UNNotificationAction(identifier: "open-photos", title: L("Open Photos", "打开“照片”"))], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "photos-imported-with-files", actions: [UNNotificationAction(identifier: "open-photos", title: L("Open Photos", "打开“照片”")), UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "reveal-failed", actions: [], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-import-failed", actions: [UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-importing", actions: [UNNotificationAction(identifier: "stop-photos-import", title: L("Stop Import", "停止导入")), UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: [], options: [.customDismissAction]),
             UNNotificationCategory(identifier: "manage", actions: [UNNotificationAction(identifier: "manage", title: L("Show Transfers", "查看传输"), options: [.foreground]), UNNotificationAction(identifier: "cancel", title: L("Cancel", "取消"))], intentIdentifiers: [], options: [.customDismissAction])
-        ])
+        ]
+    }
+    private func setupNotifications() {
+        let center = UNUserNotificationCenter.current(); center.delegate = self
+        center.setNotificationCategories(notificationCategories())
         center.requestAuthorization(options: [.alert, .sound]) { [weak self] allowed, _ in Task { @MainActor [weak self] in self?.notificationsAllowed = allowed } }
     }
+    private func openPhotos() {
+        let workspace = NSWorkspace.shared
+        guard let applicationURL = workspace.urlForApplication(withBundleIdentifier: "com.apple.Photos") else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        Task { @MainActor in
+            // Modern Photos can reveal Recently Saved without reading the
+            // library or requesting additional Photos/Automation permissions.
+            if #available(macOS 26, *), let target = URL(string: "photos://album?name=recently-saved") {
+                do {
+                    _ = try await workspace.open([target], withApplicationAt: applicationURL, configuration: configuration)
+                    return
+                } catch { /* Fall back to opening Photos normally. */ }
+            }
+            _ = try? await workspace.openApplication(at: applicationURL, configuration: configuration)
+        }
+    }
     private func sendNotification(_ transfer: Transfer, category: String, title: String, body: String, quiet: Bool = false) {
+        let isProgress = category == "manage" || category == "photos-importing"
+        guard !isProgress || showProgressNotifications else { return }
         let content = UNMutableNotificationContent(); content.title = title; content.body = body; content.categoryIdentifier = category; content.threadIdentifier = transfer.id
-        content.userInfo = ["direction": transfer.direction, "progressUpdate": quiet]
-        if quiet { content.interruptionLevel = .passive }
+        content.userInfo = ["direction": transfer.direction, "progressUpdate": quiet, "transferID": transfer.id]
+        // Silent replacements must remain eligible for desktop presentation.
+        // Passive delivery would move an ongoing transfer into Notification Center.
+        content.interruptionLevel = .active
         if category != "manage", category != "photos-importing", !quiet { content.sound = .default }
         if category != "manage", category != "photos-importing" {
             progressNotificationGate.remove(transfer.id)
             dismissedProgressNotifications.remove(transfer.id)
         }
-        let request = UNNotificationRequest(identifier: transfer.id, content: content, trigger: nil)
+        // Replacing an in-flight progress request can cancel the replacement
+        // inside usernoted's delivery pipeline. Publish terminal results under
+        // their own ID; actions still resolve through the original transfer ID.
+        let isResult = Self.transferNotificationExpiration(category: category, deliveredAt: Date()) != nil
+        let identifier = isResult ? "result-" + transfer.id : transfer.id
+        if isResult { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id]) }
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { [weak self] error in
             guard error == nil else { return }
             Task { @MainActor [weak self] in
+                // A progress post already in flight must also honor OFF.
+                if isProgress, self?.showProgressNotifications == false {
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+                    return
+                }
                 guard let deadline = Self.transferNotificationExpiration(category: category, deliveredAt: Date()) else { return }
                 self?.scheduleNotificationCleanup(at: deadline)
             }
@@ -1238,7 +1323,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private static func transferNotificationExpiration(category: String, deliveredAt: Date) -> Date? {
         // Both directions expire, including notifications from older versions
         // without userInfo. Requests and active transfers still need their actions.
-        guard category == "complete" || category == "failed" || category == "reveal-failed" || category == "photos-import-failed" else { return nil }
+        guard category == "complete" || category == "failed" || category == "reveal-failed" || category == "photos-import-failed" || category == "photos-imported" || category == "photos-imported-with-files" else { return nil }
         return deliveredAt.addingTimeInterval(3 * 60)
     }
     private func scheduleNotificationCleanup(at deadline: Date) {
@@ -1279,10 +1364,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler(notification.request.content.userInfo["progressUpdate"] as? Bool == true ? [.list] : [.banner, .sound])
+        completionHandler(notification.request.content.userInfo["progressUpdate"] as? Bool == true ? [.banner, .list] : [.banner, .sound])
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
-        let id = response.notification.request.identifier
+        let id = Self.notificationTransferID(response.notification.request)
         let action = response.actionIdentifier
         let category = response.notification.request.content.categoryIdentifier
         Task { @MainActor in
@@ -1291,6 +1376,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             completionHandler(); return
         }
         if id == AppUpdates.notificationID { self.updates.notificationClicked(); completionHandler(); return }
+        if action == "open-photos" || (action == UNNotificationDefaultActionIdentifier && (category == "photos-imported" || category == "photos-imported-with-files")) {
+            self.openPhotos()
+            completionHandler()
+            return
+        }
         if action == "logs" || (action != UNNotificationDismissActionIdentifier &&
             (category == "failed" || self.transfers.first(where: { $0.id == id })?.state == "failed")) {
             showDiagnostics(for: id)
@@ -1306,6 +1396,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         completionHandler()
         }
+    }
+    nonisolated private static func notificationTransferID(_ request: UNNotificationRequest) -> String {
+        request.content.userInfo["transferID"] as? String ?? request.identifier
     }
 }
 
@@ -1600,7 +1693,7 @@ struct SettingsView: View {
                 if model.authorizingPhotosImport {
                     ProgressView(L("Requesting Photos permission…", "正在请求照片图库许可…")).controlSize(.small)
                 }
-                Text(L("Off by default. Requires permission to add to Photos. Pictures, videos and Live Photos are imported; PDFs and other files stay in the save folder. All originals are kept. Turning this off stops after the current item.", "默认关闭，需先允许添加到照片图库。照片、视频和实况照片会导入“照片”；PDF 等其他文件保存在接收文件夹，所有原始文件均保留。关闭后，完成当前一项即停止。"))
+                Text(L("Off by default. Requires permission to add to Photos. Successfully imported pictures, videos and Live Photos are kept only in Photos; their copies are removed from the save folder. Other files and unsuccessful imports stay in the save folder. Turning this off stops after the current item.", "默认关闭，需先允许添加到照片图库。成功导入的照片、视频和实况照片仅保留在“照片”，并从接收文件夹移除副本；其他文件及未成功导入的媒体仍保留。关闭后，完成当前一项即停止。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !model.photosImportError.isEmpty {
                     Text(model.photosImportError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -1677,7 +1770,14 @@ struct SettingsView: View {
             }
             Divider()
             Toggle(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: model.changeLogin))
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(L("Show progress notifications", "显示进度通知"), isOn: Binding(get: { model.showProgressNotifications }, set: model.changeProgressNotifications))
+                Text(L("On by default. Turn off to keep only transfer requests and results. Transfer and Photos import progress remain available in anDrop.", "默认开启。关闭后仅保留接收确认和结果通知，仍可在 anDrop 中查看传输及照片导入进度。"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack { Text(model.notificationsAllowed ? L("Notifications: On", "通知：已开启") : L("Notifications: Off", "通知：已关闭")); Spacer(); Button(L("Notification Settings…", "通知设置…")) { if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) } } }
+            Text(L("To keep transfer progress on screen, choose Persistent for anDrop in macOS Notification Settings.", "若要让传输进度持续显示在屏幕上，请在 macOS 通知设置中将 anDrop 的提醒样式设为“持续”。"))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(model.petalRunning ? L("With Petal · Nearby name “A”", "鸿蒙星河互联运行中 · 附近设备名称“A”") : L("Discoverable as “\(model.displayName)”", "在附近设备中显示为“\(model.displayName)”"))

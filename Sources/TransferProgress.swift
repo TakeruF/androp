@@ -57,7 +57,7 @@ struct ProgressNotificationGate {
             guard previous.value != value, now - previous.time >= 2 else { return nil }
         }
         stamps[id] = Stamp(phase: phase, value: value, time: now)
-        return previous != nil // true means a quiet replacement, not a new alert.
+        return previous != nil // true means a silent update of the existing notification.
     }
 
     mutating func remove(_ id: String) { stamps.removeValue(forKey: id) }

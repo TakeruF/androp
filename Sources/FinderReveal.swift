@@ -3,10 +3,12 @@
 
 import AppKit
 import Carbon
+import os
 
 @MainActor
 enum FinderReveal {
     private static let queue = DispatchQueue(label: "com.takeruf.anDrop.finder-reveal")
+    nonisolated private static let logger = Logger(subsystem: "com.takeruf.anDrop", category: "FinderReveal")
 
     // Only reuse windows on the current desktop. Reusing a window on another
     // Space would take the user away from where they clicked.
@@ -36,25 +38,63 @@ enum FinderReveal {
                     set bounds of matchingWindow to windowBounds
                 end if
                 set matchingWindowID to id of matchingWindow
+                -- Finder can report an empty or stale application selection
+                -- while inactive, even when this window highlights the files.
+                -- Order the window on this desktop before activating Finder.
+                set index of Finder window id matchingWindowID to 1
+                activate
                 set didSelect to false
-                repeat with selectionAttempt from 1 to 5
+                repeat with windowAttempt from 1 to 20
                     set index of Finder window id matchingWindowID to 1
-                    if (id of front Finder window) is matchingWindowID then
+                    if frontmost and (id of front Finder window) is matchingWindowID then
                         -- Use Finder's selection command to replace the old highlight.
                         set selection to {}
                         select selectedItems
-                        set actualItems to selection as alias list
-                        if my hasExactSelection(actualItems, selectedItems) then
-                            set didSelect to true
-                            exit repeat
-                        end if
+                        -- Selection updates asynchronously, especially while a
+                        -- notification is dismissing. Do not clear it again
+                        -- while waiting for Finder to report the new highlight.
+                        set didSelect to my waitForSelection(matchingWindowID, selectedItems)
+                        exit repeat
                     end if
-                    if selectionAttempt < 5 then delay 0.05
+                    if windowAttempt < 20 then delay 0.1
                 end repeat
-                if not didSelect then error "Finder did not select the received files." number -10000
+                if not didSelect then error my selectionFailure(matchingWindowID, selectedItems) number -10000
             end tell
         end repeat
     end revealFiles
+
+    on waitForSelection(windowID, expectedItems)
+        repeat with selectionAttempt from 1 to 20
+            if my windowHasExactSelection(windowID, expectedItems) then return true
+            if selectionAttempt < 20 then delay 0.1
+        end repeat
+        return false
+    end waitForSelection
+
+    on windowHasExactSelection(windowID, expectedItems)
+        tell application "Finder"
+            if (id of front Finder window) is not windowID then return false
+            set actualItems to selection as alias list
+        end tell
+        return my hasExactSelection(actualItems, expectedItems)
+    end windowHasExactSelection
+
+    on selectionFailure(windowID, expectedItems)
+        tell application "Finder"
+            set actualWindowID to id of front Finder window
+            set finderIsFrontmost to frontmost
+            set actualItems to selection as alias list
+        end tell
+        set actualPaths to {}
+        repeat with actualItem in actualItems
+            set end of actualPaths to POSIX path of (contents of actualItem)
+        end repeat
+        set expectedPaths to {}
+        repeat with expectedItem in expectedItems
+            set end of expectedPaths to POSIX path of (contents of expectedItem)
+        end repeat
+        return "FinderSelection targetWindow=" & windowID & "; frontWindow=" & actualWindowID & "; frontmost=" & finderIsFrontmost & "; actualCount=" & (count actualItems) & "; expectedCount=" & (count expectedItems) & "; aliasesMatch=" & my hasExactSelection(actualItems, expectedItems) & "; pathsMatch=" & my hasExactSelection(actualPaths, expectedPaths)
+    end selectionFailure
 
     on hasExactSelection(actualItems, expectedItems)
         if (count actualItems) is not (count expectedItems) then return false
@@ -131,6 +171,13 @@ enum FinderReveal {
         var error: NSDictionary?
         script.executeAppleEvent(makeEvent(groups: groups, bounds: bounds, visibleWindowIDs: visibleWindowIDs), error: &error)
         if error == nil { return nil }
-        return error?[NSAppleScript.errorNumber] as? Int ?? -1
+        let errorCode = error?[NSAppleScript.errorNumber] as? Int ?? -1
+        // Keep a persistent error code without logging filenames or script data.
+        logger.error("Finder reveal failed with AppleScript error \(errorCode)")
+        if errorCode == -10000, let detail = error?[NSAppleScript.errorMessage] as? String,
+           detail.hasPrefix("FinderSelection targetWindow=") {
+            logger.error("\(detail, privacy: .public)")
+        }
+        return errorCode
     }
 }
