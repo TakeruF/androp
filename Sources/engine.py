@@ -404,6 +404,10 @@ class Engine:
             udp=None
             try:
                 udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+                # The peer can send its whole benchmark as soon as LAN is
+                # accepted, before TLS finishes. Keep that burst buffered.
+                try:udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1048576)
+                except OSError:pass  # Retain the platform default if capped.
                 bind_interface(udp,interface_for_address(local));udp.bind((local,port+1));udp.setblocking(False)
             except OSError as error:
                 if udp:udp.close()
@@ -418,16 +422,44 @@ class Engine:
         if self.session is s and s.get('state') in ('verifying','connecting') and 'task' not in s:
             self.notify('cancel',central);self.update(s,'failed',detail=t('The other device did not finish network negotiation. Keep sharing open and check whether another interconnect session is using the connection.','对方未完成网络协商。请保持互传页面打开，并检查是否有其他设备互联正在占用连接。'));await self.reset(s)
     async def receive(self,s,host,port,udp):
+        probe_bytes=0;probe_packets=0;probe_start=None;probe_end=None
         async def bandwidth():
-            if udp is None:return 0.0
-            total=0;start=None;loop=asyncio.get_running_loop()
-            while total<262144:
-                packet,addr=await loop.sock_recvfrom(udp,4096)
-                if addr[0]!=host:continue
-                start=start or time.monotonic();total+=len(packet)
-            return total/1048576/max(time.monotonic()-start,.001)
-        bw=asyncio.create_task(bandwidth());ws=None;taskid='';phase='connect';saved=[]
+            nonlocal probe_bytes,probe_packets,probe_start,probe_end
+            if udp is None:return
+            loop=asyncio.get_running_loop()
+            while probe_bytes<262144:
+                # Do not truncate a peer's datagrams to our former 4 KiB size.
+                packet,addr=await loop.sock_recvfrom(udp,65536)
+                if addr[0]!=host or not packet:continue
+                probe_end=time.monotonic();probe_start=probe_start or probe_end
+                probe_bytes+=len(packet);probe_packets+=1
+        bw=asyncio.create_task(bandwidth());sample=None;first_message=None
+        ws=None;taskid='';phase='connect';saved=[]
         def diagnostic(code,**fields):emit('diagnostic',detail=code,transfer_id=s['id'],phase=phase,**fields)
+        async def sample_bandwidth():
+            started=time.monotonic();error=None
+            try:
+                done,_=await asyncio.wait([bw],timeout=.3)
+                if done:
+                    try:bw.result()
+                    except OSError as e:error=e
+                else:
+                    bw.cancel();await asyncio.gather(bw,return_exceptions=True)
+                # A short or lossy burst is still a measurement, rather than
+                # an invented zero just because it did not reach 256 KiB.
+                end=probe_end if probe_bytes>=262144 else time.monotonic()
+                speed=probe_bytes/1048576/max(end-probe_start,.001) if probe_start is not None else 0.0
+                result='complete' if probe_bytes>=262144 else 'partial' if probe_bytes else 'unavailable'
+                fields={'probe_result':result,'probe_bytes':probe_bytes,'probe_packets':probe_packets,
+                        'probe_wait_ms':min(10000,round((time.monotonic()-started)*1000))}
+                if error:fields.update(error_type=type(error).__name__,errno=error.errno)
+                emit('diagnostic',detail='receive_udp_probe_result',transfer_id=s['id'],phase='bandwidth',**fields)
+                if not probe_bytes:
+                    emit('diagnostic',detail='receive_udp_probe_unavailable',transfer_id=s['id'],phase='bandwidth')
+                return speed
+            finally:
+                if not bw.done():bw.cancel()
+                await asyncio.gather(bw,return_exceptions=True)
         try:
             self.update(s,'verifying')
             context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);context.check_hostname=False;context.verify_mode=ssl.CERT_NONE
@@ -441,18 +473,27 @@ class Engine:
                     connection=ws._response.connection
                     sslobject=connection.transport.get_extra_info('ssl_object')
                     fingerprint=hashlib.sha256(sslobject.getpeercert(binary_form=True)).digest()
-                    try:speed=await asyncio.wait_for(bw,2)
-                    except TimeoutError:
-                        # UDP probes are advisory. A working TLS connection can
-                        # still transfer files when a VPN/firewall drops UDP.
-                        speed=0.0;diagnostic('receive_udp_probe_unavailable')
                     phase='negotiate';diagnostic('receive_negotiating')
-                    await ws.send_str(wire('ack',0,'wlanBandwidth',{'speed':f'{speed:.2f}'}))
                     async with asyncio.timeout(45):
+                        sample=asyncio.create_task(sample_bandwidth())
+                        first_message=asyncio.create_task(ws.receive())
+                        await asyncio.wait([sample,first_message],return_when=asyncio.FIRST_COMPLETED)
+                        # Some peers immediately start version negotiation and
+                        # send no UDP benchmark. Answer them without waiting or
+                        # sending an unsolicited zero-speed acknowledgement.
+                        pending=first_message.result() if first_message.done() else None
+                        first=control_message(pending,diagnostic) if pending is not None else None
+                        if first is None or first[0]!='action' or first[2] not in ('wlanBandwidth','versionNegotiation','sendRequest'):
+                            speed=await sample
+                            await ws.send_str(wire('ack',0,'wlanBandwidth',{'speed':f'{speed:.2f}'}))
+                        if first is None:first=control_message(await first_message,diagnostic)
                         while True:
-                            kind,index,name,p=control_message(await ws.receive(),diagnostic)
+                            kind,index,name,p=first if first is not None else control_message(await ws.receive(),diagnostic)
+                            first=None
                             if kind!='action':continue
-                            if name=='wlanBandwidth':await ws.send_str(wire('ack',index,name,{'speed':f'{speed:.2f}'}))
+                            if name=='wlanBandwidth':
+                                speed=await sample
+                                await ws.send_str(wire('ack',index,name,{'speed':f'{speed:.2f}'}))
                             elif name=='versionNegotiation':await ws.send_str(wire('ack',index,name,{'version':1,'threadLimit':1}))
                             elif name=='sendRequest':break
                             else:await ws.send_str(wire('ack',index,name))
@@ -493,7 +534,10 @@ class Engine:
             diagnostic('receive_failed',error_type=type(e).__name__,**connection_error_fields(e))
             self.notify('cancel',s['central']);self.update(s,'failed',detail=transfer_error_detail(e),files=saved)
         finally:
-            bw.cancel()
+            tasks=[task for task in (bw,sample,first_message) if task is not None]
+            for task in tasks:
+                if not task.done():task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
             if udp:udp.close()
             if asyncio.current_task() not in s.get('superseded_tasks',()):await self.reset(s)
     def clear_peers(self):

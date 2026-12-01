@@ -491,6 +491,16 @@ def _quarantine(path):
 
 
 def _set_quarantine(path, value):
+    # App Sandbox already quarantines newly created resources. Replacing its
+    # attribute can fail with EPERM even when conversion itself succeeded.
+    # Preserve the OS-owned flags, as the ordinary download receiver does.
+    existing = _quarantine(path)
+    if existing:
+        try:
+            if int(existing.split(b';', 1)[0], 16) & 3:
+                return
+        except ValueError:
+            pass
     import ctypes
     libc = ctypes.CDLL(None, use_errno=True)
     setter = libc.setxattr

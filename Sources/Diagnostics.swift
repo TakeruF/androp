@@ -29,6 +29,10 @@ final class DiagnosticsStore {
         var receiveLine: Int?
         var messageType: String?
         var protocolAction: String?
+        var probeResult: String?
+        var probeBytes: Int?
+        var probePackets: Int?
+        var probeWaitMs: Int?
         var offerFields: [String]?
         var offerKind: String?
     }
@@ -69,7 +73,7 @@ final class DiagnosticsStore {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]; return encoder
     }()
     static let states: Set<String> = ["preparing", "waiting", "verifying", "connecting", "request", "transferring", "confirming", "complete", "failed", "declined", "cancelled"]
-    static let codes: Set<String> = ["huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"]
+    static let codes: Set<String> = ["huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"]
     /// Native Huawei UDP transport phases. Each value is a fixed token chosen by
     /// the transport itself, never a host, interface or OS message.
     static let transportPhases: Set<String> = ["transport_enumerate", "transport_interface", "transport_socket", "transport_broadcast", "transport_interface_bind", "transport_bind", "transport_multicast_join", "transport_multicast_interface", "transport_nonblocking", "transport_receive", "transport_send", "transport_send_partial", "transport_payload", "transport_target", "transport_unavailable"]
@@ -92,6 +96,7 @@ final class DiagnosticsStore {
         }
         let rawType = value["error_type"] as? String
         let isHuaweiReceive = event == "diagnostic" && value["detail"] as? String == "huawei_receive_failed"
+        let isProbeResult = event == "diagnostic" && value["detail"] as? String == "receive_udp_probe_result"
         let previewFields: [PreviewField]? = {
             guard isHuaweiReceive, let fields = value["preview_fields"] as? [[String: Any]], fields.count <= 32 else { return nil }
             var result: [PreviewField] = []
@@ -118,6 +123,10 @@ final class DiagnosticsStore {
                      receiveLine: isHuaweiReceive ? (value["receive_line"] as? Int).flatMap { (1...10000).contains($0) ? $0 : nil } : nil,
                      messageType: value["detail"] as? String == "control_message" ? allowed("message_type", ["text", "binary", "close", "closed", "closing", "error"]) : nil,
                      protocolAction: value["detail"] as? String == "control_action" ? allowed("protocol_action", ["wlanBandwidth", "versionNegotiation", "sendRequest", "status", "other"]) : nil,
+                     probeResult: isProbeResult ? allowed("probe_result", ["complete", "partial", "unavailable"]) : nil,
+                     probeBytes: isProbeResult ? (value["probe_bytes"] as? Int).flatMap { (0...524_288).contains($0) ? $0 : nil } : nil,
+                     probePackets: isProbeResult ? (value["probe_packets"] as? Int).flatMap { (0...262_144).contains($0) ? $0 : nil } : nil,
+                     probeWaitMs: isProbeResult ? (value["probe_wait_ms"] as? Int).flatMap { (0...10_000).contains($0) ? $0 : nil } : nil,
                      offerFields: value["detail"] as? String == "send_offer_fields" ? (value["offer_fields"] as? [String]).flatMap { $0.count <= 32 ? Array(Set($0).intersection(networkOfferFields)).sorted() : nil } : nil,
                      offerKind: value["detail"] as? String == "send_offer_fields" ? allowed("offer_kind", ["lan_request", "lan_accepted", "lan_rejected", "direct_request", "reuse_request", "other"]) : nil)
     }

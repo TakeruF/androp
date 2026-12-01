@@ -272,6 +272,24 @@ class MotionPhotoTests(unittest.IsolatedAsyncioTestCase):
             await motion.materialize_received([{'path': str(target)}])
         self.assertEqual(setter.call_count, 4)
 
+    def test_derived_resource_preserves_existing_sandbox_quarantine(self):
+        for value in [b'0086;1234;OS;', b'0082;1234;anDrop;']:
+            with self.subTest(value=value), \
+                 patch.object(motion, '_quarantine', return_value=value), \
+                 patch('ctypes.CDLL') as library:
+                motion._set_quarantine(self.image, b'0083;fixture;anDrop;')
+                library.assert_not_called()
+
+    def test_unquarantined_resource_still_requires_successful_marking(self):
+        for existing in [None, b'0000;1234;OS;', b'invalid;metadata;']:
+            with self.subTest(existing=existing), \
+                 patch.object(motion, '_quarantine', return_value=existing), \
+                 patch('ctypes.CDLL') as library, \
+                 patch('ctypes.get_errno', return_value=1):
+                library.return_value.setxattr.return_value = -1
+                with self.assertRaises(PermissionError):
+                    motion._set_quarantine(self.image, b'0083;fixture;anDrop;')
+
 
 if __name__ == '__main__':
     unittest.main()

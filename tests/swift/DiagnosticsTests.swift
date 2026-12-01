@@ -3,6 +3,28 @@
 import Foundation
 import Testing
 
+@MainActor @Test func bandwidthProbeResultsPreserveOnlyBoundedMeasurementFields() throws {
+    let event = try #require(DiagnosticsStore.sanitized([
+        "event": "diagnostic", "detail": "receive_udp_probe_result", "phase": "bandwidth",
+        "probe_result": "partial", "probe_bytes": 32_768, "probe_packets": 8, "probe_wait_ms": 301,
+        "ip": "192.168.3.9", "data": "private packet contents"
+    ]))
+    #expect(event.code == "receive_udp_probe_result")
+    #expect(event.probeResult == "partial")
+    #expect(event.probeBytes == 32_768 && event.probePackets == 8 && event.probeWaitMs == 301)
+    let encoded = String(decoding: try JSONEncoder().encode(event), as: UTF8.self)
+    #expect(!encoded.contains("192.168") && !encoded.contains("private"))
+    let invalid = try #require(DiagnosticsStore.sanitized([
+        "event": "diagnostic", "detail": "receive_udp_probe_result", "probe_result": "private text",
+        "probe_bytes": 524_289, "probe_packets": -1, "probe_wait_ms": 10_001
+    ]))
+    #expect(invalid.probeResult == nil && invalid.probeBytes == nil && invalid.probePackets == nil && invalid.probeWaitMs == nil)
+    let unrelated = try #require(DiagnosticsStore.sanitized([
+        "event": "diagnostic", "detail": "receive_connected", "probe_result": "complete", "probe_bytes": 1
+    ]))
+    #expect(unrelated.probeResult == nil && unrelated.probeBytes == nil)
+}
+
 @MainActor @Test func receiveConnectionContextIsBoundedAndPrivate() throws {
     let id = UUID().uuidString
     let offer = try #require(DiagnosticsStore.sanitized([

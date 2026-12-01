@@ -3,7 +3,7 @@
 """Actual TLS/WebSocket/HTTP transfers; only the BLE transport is substituted."""
 import base64,asyncio,contextlib,datetime,hashlib,io,json,plistlib,socket,ssl,sys,tempfile,unittest,uuid,zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
 from aiohttp import web,ClientSession,ClientConnectorError
 from cryptography import x509
@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from engine import Engine,wire,parse_wire,sender_identifier,Keys
 
 class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False):
+    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None):
         files=files or {'日本語.txt':b'synthetic file\n','empty.bin':b''}
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);destination=root/'received';destination.mkdir()
@@ -35,10 +35,18 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 async def control(value):
                     if binary_control:await ws.send_bytes(value.encode('utf-8'))
                     else:await ws.send_str(value)
+                if early_version:await control(wire('action',1,'versionNegotiation',{}))
+                elif bandwidth_index is not None:await control(wire('action',bandwidth_index,'wlanBandwidth',{}))
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as out:
-                    for _ in range(64 if udp_probes else 0):out.sendto(bytes(4096),('127.0.0.1',udp_port));await asyncio.sleep(.001)
-                await ws.receive_str()
-                await control(wire('action',1,'versionNegotiation',{}));await ws.receive_str()
+                    for _ in range(udp_packets if udp_packets is not None else 64 if udp_probes else 0):
+                        out.sendto(bytes(udp_packet_size),('127.0.0.1',udp_port));await asyncio.sleep(.001)
+                reply=parse_wire(await ws.receive_str(timeout=handshake_deadline))
+                if early_version:
+                    self.assertEqual(reply[:3],('ack',1,'versionNegotiation'),'Do not delay an early version request or send a stale bandwidth ack')
+                else:
+                    self.assertEqual(reply[:3],('ack',bandwidth_index or 0,'wlanBandwidth'))
+                    if udp_packets:self.assertGreater(float(reply[3]['speed']),0,'Keep the actual partial measurement instead of returning zero')
+                    await control(wire('action',1,'versionNegotiation',{}));await ws.receive_str()
                 await control(wire('action',2,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files))}))
                 async for msg in ws:
                     if msg.type==web.WSMsgType.TEXT:
@@ -184,6 +192,37 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for allowed in [True,False,True,False]:await self.transfer(trusted=True,allowed=allowed)
 
     async def test_blocked_udp_does_not_break_working_tls_transfer(self):await self.transfer(udp_probes=False)
+
+    async def test_version_negotiation_does_not_wait_for_missing_udp(self):
+        events=await self.transfer(udp_probes=False,early_version=True,handshake_deadline=.5)
+        self.assertEqual(sum(e.get('detail')=='receive_download_start' for e in events),1)
+
+    async def test_partial_udp_burst_uses_measured_speed_before_peer_deadline(self):
+        events=await self.transfer(udp_packets=8,bandwidth_index=37,handshake_deadline=.75)
+        result=next(e for e in events if e.get('detail')=='receive_udp_probe_result')
+        self.assertEqual(result['probe_result'],'partial')
+        self.assertEqual(result['probe_bytes'],8*4096)
+        self.assertEqual(result['probe_packets'],8)
+        self.assertLess(result['probe_wait_ms'],750)
+
+    async def test_large_probe_datagrams_are_not_truncated(self):
+        events=await self.transfer(udp_packets=32,udp_packet_size=8192,handshake_deadline=.75)
+        result=next(e for e in events if e.get('detail')=='receive_udp_probe_result')
+        self.assertEqual(result['probe_result'],'complete')
+        self.assertGreaterEqual(result['probe_bytes'],262144)
+
+    async def test_missing_udp_answers_requested_bandwidth_without_two_second_pause(self):
+        events=await self.transfer(udp_probes=False,bandwidth_index=37,handshake_deadline=.75)
+        result=next(e for e in events if e.get('detail')=='receive_udp_probe_result')
+        self.assertEqual(result['probe_result'],'unavailable')
+        self.assertEqual(result['probe_bytes'],0)
+
+    async def test_udp_socket_failure_does_not_fail_a_working_control_channel(self):
+        with patch.object(asyncio.SelectorEventLoop,'sock_recvfrom',AsyncMock(side_effect=OSError(9,'synthetic UDP failure'))):
+            events=await self.transfer(udp_probes=False,bandwidth_index=37,handshake_deadline=.75)
+        result=next(e for e in events if e.get('detail')=='receive_udp_probe_result')
+        self.assertEqual(result['probe_result'],'unavailable')
+        self.assertEqual(result['errno'],9)
 
     async def test_utf8_binary_control_frames_preserve_contents_and_approval(self):
         events=await self.transfer(binary_control=True,udp_probes=False)
