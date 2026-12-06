@@ -1,5 +1,8 @@
 name: Mirror releases to Gitee
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/gitee-releases.yml']
   release:
     types: [published, edited, released, prereleased]
   schedule:
@@ -31,7 +34,7 @@ jobs:
       matrix:
         id: ${{ fromJSON(needs.discover.outputs.ids) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 210
     steps:
       - name: Mirror published releases and attachments
         env:
@@ -92,7 +95,7 @@ jobs:
                   f.flush()
                   safe_name = asset['name'].replace('\\', '\\\\').replace('"', '\\"')
                   subprocess.run(['curl', '--silent', '--show-error', '--fail', '--output', '/dev/null',
-                                  '--connect-timeout', '30', '--max-time', '2400',
+                                  '--connect-timeout', '30', '--max-time', '10800',
                                   '-H', 'Authorization: ' + gitee.headers['Authorization'],
                                   '-F', f'file=@{f.name};filename="{safe_name}"', url], check=True)
 
