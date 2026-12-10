@@ -1304,7 +1304,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // their own ID; actions still resolve through the original transfer ID.
         let isResult = Self.transferNotificationExpiration(category: category, deliveredAt: Date()) != nil
         let identifier = isResult ? "result-" + transfer.id : transfer.id
-        if isResult { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id]) }
+        if isResult {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [transfer.id])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
+        }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { [weak self] error in
             guard error == nil else { return }
@@ -1315,6 +1318,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                     UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
                     return
                 }
+                // Delivery can finish after the transfer has already ended.
+                // Reconcile with current state once the notification pipeline settles.
+                if isProgress { self?.scheduleNotificationCleanup(at: Date().addingTimeInterval(1)) }
                 guard let deadline = Self.transferNotificationExpiration(category: category, deliveredAt: Date()) else { return }
                 self?.scheduleNotificationCleanup(at: deadline)
             }
@@ -1344,23 +1350,38 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             // Copy values before crossing to the main actor; UNNotification
             // itself is not Sendable under Swift 6 strict concurrency.
             let delivered = notifications.map {
-                (id: $0.request.identifier, category: $0.request.content.categoryIdentifier, date: $0.date)
+                (id: $0.request.identifier, transferID: Self.notificationTransferID($0.request), category: $0.request.content.categoryIdentifier, date: $0.date)
             }
             Task { @MainActor [weak self] in
                 let now = Date()
                 var expired: [String] = []
-                var nextDeadline: Date?
+                // Also catch delayed progress delivery and leftovers from an
+                // earlier launch. A result-only expiry never visits those again.
+                var nextDeadline = now.addingTimeInterval(15)
                 for notification in delivered {
+                    if self?.transferNotificationIsObsolete(id: notification.transferID, category: notification.category) == true {
+                        expired.append(notification.id)
+                        continue
+                    }
                     guard let deadline = Self.transferNotificationExpiration(
                         category: notification.category,
                         deliveredAt: notification.date
                     ) else { continue }
                     if deadline <= now { expired.append(notification.id) }
-                    else { nextDeadline = min(nextDeadline ?? deadline, deadline) }
+                    else { nextDeadline = min(nextDeadline, deadline) }
                 }
                 if !expired.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: expired) }
-                if let nextDeadline { self?.scheduleNotificationCleanup(at: nextDeadline) }
+                self?.scheduleNotificationCleanup(at: nextDeadline)
             }
+        }
+    }
+    private func transferNotificationIsObsolete(id: String, category: String) -> Bool {
+        let transfer = transfers.first { $0.id == id }
+        switch category {
+        case "manage": return !showProgressNotifications || transfer?.active != true
+        case "photos-importing": return !showProgressNotifications || transfer?.photosImport?.active != true
+        case "receive": return transfer?.state != "request"
+        default: return false
         }
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {

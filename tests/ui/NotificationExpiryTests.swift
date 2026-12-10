@@ -17,6 +17,26 @@ extension AppModel {
                          "Only completed and failed transfer notifications expire")
         }
 
+        // The old 78% banner may outlive both completion and retained history.
+        let id = "stale-progress"
+        precondition(transferNotificationIsObsolete(id: id, category: "manage"))
+        transfers = [Transfer(id: id, state: "transferring")]
+        precondition(!transferNotificationIsObsolete(id: id, category: "manage"), "Keep live transfer progress, regardless of age")
+        for state in ["complete", "failed", "cancelled", "declined"] {
+            transfers[0].state = state
+            precondition(transferNotificationIsObsolete(id: id, category: "manage"), "Remove terminal progress, including late delivery")
+        }
+        precondition(!transferNotificationIsObsolete(id: id, category: "complete"), "Result notifications keep their three-minute lifetime")
+        transfers[0].state = "request"
+        precondition(!transferNotificationIsObsolete(id: id, category: "receive"))
+        transfers[0].state = "transferring"
+        precondition(transferNotificationIsObsolete(id: id, category: "receive"))
+        transfers[0].state = "complete"
+        transfers[0].photosImport = .init(phase: .importing, totalCount: 1)
+        precondition(!transferNotificationIsObsolete(id: id, category: "photos-importing"), "File completion must keep active Photos import progress")
+        transfers[0].photosImport = .init(phase: .finished, importedCount: 1, totalCount: 1)
+        precondition(transferNotificationIsObsolete(id: id, category: "photos-importing"))
+
         // New notifications cannot push an older notification's deadline back.
         let firstDeadline = Date().addingTimeInterval(180)
         scheduleNotificationCleanup(at: firstDeadline)
