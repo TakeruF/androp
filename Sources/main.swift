@@ -166,6 +166,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published private var pendingPhotosImports = 0
     @Published var startAtLogin = false
     private var window: NSWindow?
+    private var transferWindow: NSWindow?
     private var item: NSStatusItem?
     private var recipientPanel: RecipientPanel?
     private var completedClickMonitors: [Any] = []
@@ -509,10 +510,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     @objc func showWindow() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let menu = self.item?.menu else { return }
-            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        if transferWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 480), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            w.title = L("anDrop Transfers", "anDrop 传输"); w.isReleasedWhenClosed = false
+            w.contentMinSize = NSSize(width: 380, height: 260)
+            w.contentView = NSHostingView(rootView: TransferListView(model: self)); w.center(); transferWindow = w
         }
+        transferWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     private func refreshRadioAvailability() {
         let available = peripheral?.state == .poweredOn && (CWWiFiClient.shared().interface()?.powerOn() ?? false)
@@ -1262,7 +1266,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             UNNotificationCategory(identifier: "reveal-failed", actions: [], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-import-failed", actions: [UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-importing", actions: [UNNotificationAction(identifier: "stop-photos-import", title: L("Stop Import", "停止导入")), UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: [], options: [.customDismissAction]),
-            UNNotificationCategory(identifier: "manage", actions: [UNNotificationAction(identifier: "manage", title: L("Show Transfers", "查看传输"), options: [.foreground]), UNNotificationAction(identifier: "cancel", title: L("Cancel", "取消"))], intentIdentifiers: [], options: [.customDismissAction])
+            UNNotificationCategory(identifier: "manage", actions: [UNNotificationAction(identifier: "manage", title: L("Show Transfers", "查看传输")), UNNotificationAction(identifier: "cancel", title: L("Cancel", "取消"))], intentIdentifiers: [], options: [.customDismissAction])
         ]
     }
     private func setupNotifications() {
@@ -1392,14 +1396,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let action = response.actionIdentifier
         let category = response.notification.request.content.categoryIdentifier
         Task { @MainActor in
+            defer { completionHandler() }
+            self.handleNotificationAction(id: id, action: action, category: category)
+        }
+    }
+    private func handleNotificationAction(id: String, action: String, category: String) {
         guard action != UNNotificationDismissActionIdentifier else {
             if category == "manage" || category == "photos-importing" { self.dismissedProgressNotifications.insert(id) }
-            completionHandler(); return
+            return
         }
-        if id == AppUpdates.notificationID { self.updates.notificationClicked(); completionHandler(); return }
+        if id == AppUpdates.notificationID { self.updates.notificationClicked(); return }
+        // Navigation must work even if this old transfer has left the history.
+        if action == "manage" || (action == UNNotificationDefaultActionIdentifier && category == "manage") {
+            tab = 0; showWindow(); return
+        }
         if action == "open-photos" || (action == UNNotificationDefaultActionIdentifier && (category == "photos-imported" || category == "photos-imported-with-files")) {
             self.openPhotos()
-            completionHandler()
             return
         }
         if action == "logs" || (action != UNNotificationDismissActionIdentifier &&
@@ -1414,9 +1426,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "reveal": if !t.paths.isEmpty { reveal(t) } else { showWindow() }
             default: tab = 0; showWindow()
             }
-        }
-        completionHandler()
-        }
+        } else { tab = 0; showWindow() }
     }
     nonisolated private static func notificationTransferID(_ request: UNNotificationRequest) -> String {
         request.content.userInfo["transferID"] as? String ?? request.identifier
@@ -1689,6 +1699,64 @@ private struct RecipientAvatar: View {
                     .offset(x: 3, y: 3)
             }
             .accessibilityHidden(true)
+    }
+}
+
+struct TransferListView: View {
+    @ObservedObject var model: AppModel
+    private var entries: [Transfer] {
+        model.transfers.filter { $0.active || $0.photosImport?.active == true }
+            + model.transfers.filter { !$0.active && $0.photosImport?.active != true }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !model.error.isEmpty {
+                Text(model.error).font(.callout).foregroundStyle(.red).padding()
+            }
+            if entries.isEmpty {
+                Text(L("No transfers yet", "暂无传输记录")).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(entries) { transfer in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(transfer.historyName, systemImage: transfer.historySymbol).font(.headline).lineLimit(2)
+                        Text(transfer.peer).font(.callout).foregroundStyle(.secondary)
+                        Text(transfer.active ? transferProgressTitle(transfer) : transfer.label)
+                            .font(.callout).monospacedDigit()
+                        if transfer.active, let fraction = transfer.progress.fraction {
+                            ProgressView(value: fraction).controlSize(.small)
+                        }
+                        if let progress = transfer.photosImport {
+                            Text(progress.label(chinese: appLanguage() == "zh")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if !transfer.detail.isEmpty {
+                            Text(transfer.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            if transfer.state == "request" {
+                                Button(L("Accept", "接收")) { model.decide(transfer, accept: true) }
+                                Button(L("Decline", "拒绝")) { model.decide(transfer, accept: false) }
+                            } else if transfer.active {
+                                Button(L("Cancel", "取消")) { model.cancel(transfer) }
+                            }
+                            if transfer.photosImport?.active == true {
+                                Button(L("Stop Import", "停止导入")) { model.stopPhotosImport(transfer) }
+                            }
+                            if transfer.state == "failed" {
+                                Button(L("Show Logs", "查看日志")) { model.showDiagnostics(for: transfer.id) }
+                            }
+                            if transfer.direction == "receive", !transfer.paths.isEmpty {
+                                Button(L("Show in Finder", "在访达中显示")) { model.reveal(transfer) }
+                            }
+                        }.controlSize(.small)
+                    }.padding(.vertical, 6)
+                }
+            }
+        }
+    }
+    private func transferProgressTitle(_ transfer: Transfer) -> String {
+        if transfer.state == "transferring", let percent = transfer.progress.percent { return "\(transfer.label) \(percent)%" }
+        return transfer.label
     }
 }
 

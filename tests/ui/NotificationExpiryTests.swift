@@ -37,6 +37,16 @@ extension AppModel {
         transfers[0].photosImport = .init(phase: .finished, importedCount: 1, totalCount: 1)
         precondition(transferNotificationIsObsolete(id: id, category: "photos-importing"))
 
+        let menuOpens = selectionTestTransferMenuOpens
+        transfers = []
+        handleNotificationAction(id: id, action: "manage", category: "manage")
+        handleNotificationAction(id: id, action: UNNotificationDefaultActionIdentifier, category: "manage")
+        transfers = [Transfer(id: id, state: "failed")]
+        handleNotificationAction(id: id, action: "manage", category: "manage")
+        precondition(selectionTestTransferMenuOpens == menuOpens + 3, "Show Transfers always opens the menu, including missing and failed transfers")
+        let manageAction = notificationCategories().first { $0.identifier == "manage" }!.actions.first { $0.identifier == "manage" }!
+        precondition(!manageAction.options.contains(.foreground), "Do not let a foreground reopen show Settings over the transfer menu")
+
         // New notifications cannot push an older notification's deadline back.
         let firstDeadline = Date().addingTimeInterval(180)
         scheduleNotificationCleanup(at: firstDeadline)

@@ -49,7 +49,13 @@ class OutgoingSelectionTests(unittest.TestCase):
             notification = 'UNUserNotificationCenter.current().add(request)'
             self.assertEqual(source.count(notification), 1)
             source = source.replace(notification, 'selectionTestPostNotification(request)')
+            window_start = source.index('    @objc func showWindow() {')
+            window_end = source.index('    private func refreshRadioAvailability()', window_start)
+            source = (source[:window_start]
+                      + '    @objc func showWindow() { selectionTestTransferMenuOpens += 1 }\n'
+                      + source[window_end:])
             source = ('let selectionTestDefaults = UserDefaults(suiteName: CommandLine.arguments[2])!\n'
+                      'var selectionTestTransferMenuOpens = 0\n'
                       'var petalTestRunning = false\nvar petalTestAlerts: [NSAlert] = []\n'
                       'var selectionTestNotifications: [(String, String)] = []\n'
                       'var selectionTestNotificationRequests: [UNNotificationRequest] = []\n'
