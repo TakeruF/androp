@@ -6,6 +6,8 @@ Compatibility update: **2026-10-17**. Coverage includes recorded tests and the d
 
 Official Huawei Share support is the headline feature of the 1.2.0 release. Model coverage and transfer limits describe the scope of this support. 鸿蒙星河互联 coexistence remains experimental.
 
+Reports of both successful and unsuccessful transfers are welcome: [Device compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa). User reports are distinct from developer-verified test results.
+
 | Device or feature | Status | Evidence / limitation |
 | --- | --- | --- |
 | OPPO Find X9 Pro, Chinese ColorOS 17 / Android 17, 互传 17.2.36 | **Physically tested** | Multiple physical test scenarios, including same-Wi-Fi transfers in both directions; matching hashes |

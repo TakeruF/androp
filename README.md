@@ -8,7 +8,14 @@
 
 anDrop 是一个常驻 macOS 菜单栏的文件共享应用，正式支持 **互传联盟** 生态与 **华为分享**。无需提前连接厂商电脑端应用，也无需在手机上额外安装应用、登录账号或连接 USB。文件通过本地网络传输。**两台设备需要开启蓝牙，并连接到同一个 Wi-Fi（同一局域网）。**
 
-**[下载 anDrop](https://github.com/TakeruF/androp/releases/latest)** · [使用与排查](docs/usage.md) · [兼容性记录](docs/compatibility.md) · [隐私政策](https://takeruf.com/zh/projects/androp/privacy)
+**[下载 anDrop](https://github.com/TakeruF/androp/releases/latest)** · [使用与排查](docs/usage.md) · [兼容性记录](docs/compatibility.md) · [兼容性调查](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa) · [隐私政策](https://takeruf.com/zh/projects/androp/privacy)
+
+> [!NOTE]
+> **帮助改善 anDrop 的设备兼容性**
+>
+> 由于个人开发者能够进行实机测试的设备有限，无论您的设备能否正常使用 anDrop，都欢迎参与兼容性调查，帮助我改善不同品牌和机型的兼容性。
+>
+> [设备兼容性调查（腾讯文档）](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)
 
 **1.3.8：自动将收到的媒体添加到“照片”。** 可选的自动导入支持照片、视频及实况照片，并保留拍摄日期和位置。进度通知新增开关，默认开启。详见 [1.3.8 更新说明](docs/releases/1.3.8.md)。
 
@@ -122,6 +129,8 @@ Finder 普通共享菜单可能在交给 anDrop 前转换 HEIC。使用普通共
 诊断报告包含传输阶段、错误代码、文件类型与数量、设备厂商与类型、Mac／anDrop 版本，以及传输开始和失败时 Mac 上运行的应用名称与标识。不包含文件名、文件内容、设备名称、网络地址或密钥。日志仅保存在本机，保留最近 300 条事件、20 次失败快照和 10 份导出报告；旧版或较早的失败可能没有详细日志。开发者可参阅[诊断字段与限制](docs/diagnostics.md)。
 
 ## 哪些设备可以用？
+
+欢迎不同品牌和机型的用户分享实际使用情况，无论是否能够正常收发文件：[设备兼容性调查（腾讯文档）](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)。
 
 互传联盟是小米、荣耀、OPPO、vivo 等厂商参与的跨品牌共享体系，**并非 Android 通用标准，也不同于 Google Quick Share**。参见[荣耀官方介绍](https://www.honor.com/cn/support/content/zh-cn15883773/)。兼容性取决于机型、地区及系统版本；联盟成员或显示了厂商标志，都不代表已通过 anDrop 测试。
 

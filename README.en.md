@@ -8,7 +8,14 @@
 
 anDrop is a macOS menu bar app that officially supports the **互传联盟 (Mutual Transfer Alliance)** ecosystem and **Huawei Share**. No prior connection to a vendor desktop app, extra phone app, account or USB cable is needed. File transfers stay on the local network. **Both devices need Bluetooth enabled and must connect to the same Wi-Fi network (the same LAN).**
 
-**[Download anDrop](https://github.com/TakeruF/androp/releases/latest)** · [Usage and troubleshooting](docs/usage.en.md) · [Compatibility](docs/compatibility.en.md) · [Privacy policy](https://takeruf.com/en/projects/androp/privacy)
+**[Download anDrop](https://github.com/TakeruF/androp/releases/latest)** · [Usage and troubleshooting](docs/usage.en.md) · [Compatibility](docs/compatibility.en.md) · [Compatibility survey](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa) · [Privacy policy](https://takeruf.com/en/projects/androp/privacy)
+
+> [!NOTE]
+> **Help improve anDrop's device compatibility**
+>
+> As an independent developer, I have limited access to physical test devices. Whether anDrop works on your device or not, your feedback is welcome.
+>
+> [Device compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)
 
 **1.3.8: Automatically add received media to Photos.** Optional automatic import supports pictures, videos and Live Photos, with capture-date and location preservation. Progress notifications now have an on/off setting, enabled by default. See the [1.3.8 release notes](docs/releases/1.3.8.en.md).
 
@@ -122,6 +129,8 @@ After a transfer fails, choose **Show Logs** in its notification, or open **Diag
 Reports contain transfer stages, error codes, file types and count, device manufacturer and type, Mac/anDrop versions, and names and identifiers of Mac apps running when the transfer started and failed. They exclude file names, contents, device names, network addresses and credentials. Logs stay on this Mac, retaining up to 300 recent events, 20 failure snapshots and 10 exported reports. Older failures may have no detailed log. See [diagnostic fields and limitations](docs/diagnostics.en.md) for developers.
 
 ## Which devices work?
+
+Reports of both successful and unsuccessful transfers are welcome: [Device compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa).
 
 The Mutual Transfer Alliance is a cross-brand ecosystem used by Xiaomi, HONOR, OPPO, vivo and other manufacturers. **It is separate from Google Quick Share and is not an Android-wide standard.** See [HONOR’s official overview](https://www.honor.com/cn/support/content/zh-cn15883773/). Compatibility depends on model, region and software version. Alliance membership or a displayed logo does not establish anDrop compatibility.
 
