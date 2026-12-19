@@ -4,9 +4,14 @@
 
 简体中文 · [English](README.en.md)
 
+> [!IMPORTANT]
+> 目前，除 **OPPO 互传** 和 **鸿蒙系统上的华为分享** 外，其他互传方式存在兼容性问题，可能导致设备无法互相发现或文件传输失败。
+>
+> 在 **鸿蒙 4.2 及更早版本** 上，也有用户反馈使用华为分享时，手机和 Mac 无法互相发现。[查看实机测试记录](docs/testing.md)
+
 [<img src="https://raw.githubusercontent.com/machiav3lli/oandbackupx/main/badge_github.png" alt="从 GitHub 下载" height="60">](https://github.com/TakeruF/androp/releases/latest)
 
-anDrop 是一个常驻 macOS 菜单栏的文件共享应用，正式支持 **互传联盟** 生态与 **华为分享**。无需提前连接厂商电脑端应用，也无需在手机上额外安装应用、登录账号或连接 USB。文件通过本地网络传输。**两台设备需要开启蓝牙，并连接到同一个 Wi-Fi（同一局域网）。**
+anDrop 是一款常驻 macOS 菜单栏的文件共享应用。无需提前连接厂商电脑端应用，也无需在手机上额外安装应用、登录账号或连接 USB。文件通过本地网络传输。**两台设备需要开启蓝牙，并连接到同一个 Wi-Fi（同一局域网）。**
 
 **[下载 anDrop](https://github.com/TakeruF/androp/releases/latest)** · [使用与排查](docs/usage.md) · [兼容性记录](docs/compatibility.md) · [兼容性调查](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa) · [隐私政策](https://takeruf.com/zh/projects/androp/privacy)
 
@@ -139,7 +144,7 @@ Finder 普通共享菜单可能在交给 anDrop 前转换 HEIC。使用普通共
 | OPPO Find X9 Pro | 已进行包括同一 Wi-Fi 下双向传输在内的多场景实机测试，并检查了传输文件的哈希。 |
 | OPPO Pad 4 Pro | 已进行包括设备发现、平板类型显示及同一 Wi-Fi 下双向传输在内的多场景实机测试。 |
 | 荣耀 | 支持华为分享与安卓互传的荣耀机型是下一步实机确认与验证的重点，计划分别测试两种分享方式的设备发现与双向文件传输。具体支持情况取决于机型和系统版本，尚未实机验证。 |
-| 小米、vivo 等其他品牌／机型 | 目标生态中的兼容设备，尚未实机验证。 |
+| 小米、vivo 等其他品牌／机型 | 目前存在兼容性问题，尚未通过实机双向传输验证。 |
 | Apple Silicon Mac，macOS 27.0.1 | 已验证的开发环境；发行包面向 macOS 14 及以上。macOS 14 实机、Intel 均未验证，1.3.8 不提供 Intel 安装包。 |
 | 鸿蒙星河互联共存 | 实验性支持；建议完成该应用中的传输后退出，改用 anDrop 收发文件，避免发现或传输冲突。 |
 | 华为分享 | **anDrop 已正式支持同一局域网内的华为分享。测试设备：华为 Pura 70，鸿蒙 7。** 已通过本体双向 3 文件传输、Downloads 保存、同名再接收及内容一致验证。手机亮屏时无需打开分享页即可发现；首次传输需手机选择“所有人可见”，之后“仅分享过的设备可见”也可发送；传输中取消或断开后可直接重传。早期实机检查已通过含空文件、日文名及 8 MiB 的双向传输、Downloads 保存和同名再接收验证。手机身份认证、息屏发现及 Wi-Fi 断开恢复仍待验证。见[调查记录](docs/huawei-share-research.md)。 |

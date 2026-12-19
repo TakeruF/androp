@@ -4,9 +4,14 @@
 
 [简体中文](README.md) · English
 
+> [!IMPORTANT]
+> Sharing methods other than **OPPO Share** and **Huawei Share on HarmonyOS** currently have compatibility issues. Devices may fail to find each other or transfer files.
+>
+> On **HarmonyOS 4.2 and earlier**, users have also reported that their phone and Mac cannot find each other through Huawei Share. [See device test results](docs/testing.en.md)
+
 [<img src="https://raw.githubusercontent.com/machiav3lli/oandbackupx/main/badge_github.png" alt="Get it on GitHub" height="60">](https://github.com/TakeruF/androp/releases/latest)
 
-anDrop is a macOS menu bar app that officially supports the **互传联盟 (Mutual Transfer Alliance)** ecosystem and **Huawei Share**. No prior connection to a vendor desktop app, extra phone app, account or USB cable is needed. File transfers stay on the local network. **Both devices need Bluetooth enabled and must connect to the same Wi-Fi network (the same LAN).**
+anDrop is a macOS menu bar app for sharing files. No prior connection to a vendor desktop app, extra phone app, account or USB cable is needed. File transfers stay on the local network. **Both devices need Bluetooth enabled and must connect to the same Wi-Fi network (the same LAN).**
 
 **[Download anDrop](https://github.com/TakeruF/androp/releases/latest)** · [Usage and troubleshooting](docs/usage.en.md) · [Compatibility](docs/compatibility.en.md) · [Compatibility survey](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa) · [Privacy policy](https://takeruf.com/en/projects/androp/privacy)
 
@@ -139,7 +144,7 @@ The Mutual Transfer Alliance is a cross-brand ecosystem used by Xiaomi, HONOR, O
 | OPPO Find X9 Pro | Physically tested across multiple scenarios, including same-Wi-Fi transfers in both directions, with file hashes checked. |
 | OPPO Pad 4 Pro | Physically tested across multiple scenarios, including discovery, tablet identification and same-Wi-Fi transfers in both directions. |
 | HONOR | Models supporting both Huawei Share and Android mutual transfer (安卓互传) are a priority for upcoming physical validation. We plan to test discovery and bidirectional file transfers separately through both sharing methods. Availability depends on model and OS version; physical testing remains outstanding. |
-| Xiaomi, vivo and other brands/models | Compatible devices in the target ecosystem; not physically tested yet. |
+| Xiaomi, vivo and other brands/models | Compatibility issues remain. We have yet to verify transfers in both directions on these devices. |
 | Apple Silicon Mac, macOS 27.0.1 | Tested development environment. Release targets macOS 14+. Physical macOS 14 and Intel testing remain outstanding; no Intel installer is provided in 1.3.8. |
 | 鸿蒙星河互联 coexistence | Experimental. We recommend finishing any 鸿蒙星河互联 transfers and quitting it, then using anDrop for file sharing to avoid discovery or transfer conflicts. |
 | Huawei Share | **Officially supported by anDrop on the same LAN. Test device: Huawei Pura 70 running HarmonyOS 7 (鸿蒙 7).** Three-file app transfers in both directions, Downloads receipt, duplicate-name receipt, and content verification passed. The phone is found while its screen is on, without opening its share sheet. The first transfer needs “Everyone” on the phone; afterwards “Devices shared with” also works. Transfers can be retried right after a cancel or dropped connection. Earlier physical checks passed bidirectional transfers with empty files, Japanese names and 8 MiB, including Downloads receipt and duplicate-name handling. Phone identity authentication, screen-off discovery, and Wi-Fi loss recovery remain under validation. See the [research record](docs/huawei-share-research.en.md). |
