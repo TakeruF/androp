@@ -4,6 +4,35 @@
 
 **4.2 の純正処理で Mac を PC 候補として登録できた。** 実機の共有画面への表示、同じ LAN での初回接続、承認、転送は未確認。[Pura 70 での往復](night-1219.md)は HarmonyOS 7 と連番付き旧形式の組み合わせ。初回の待機だけでは Mac が見えなかった試行がある。一度一覧を開いた後の再探索と区別する。
 
+## EMUI 時代の共有機能と 4.2 の比較
+
+[Huawei の EMUI 8.0 技術白書](https://consumer.huawei.com/content/dam/huawei-cbg-site/en/mkt/legal/privacy-policy/EMUI%208.0%20Security%20Technology%20White%20Paper.pdf#page=22) に、同一アカウントの近距離共有で Bluetooth と Wi-Fi P2P を使う記述がある。今回調べた「全員に公開」での LAN 探索が同じ時期からあったかは確認できていない。
+
+手元の APK を Android SDK の `aapt2 dump xmltree` で検査した。数値は [Android の API レベル](https://developer.android.com/guide/topics/manifest/uses-sdk-element)。
+
+| パッケージ | 最小 SDK | 対象 SDK | コンパイル SDK |
+|---|---:|---:|---:|
+| HwNearby 10.1.1.179（旧標本） | 28 | 28 | 28 |
+| HwNearby 11.1.0.009（旧標本） | 28 | 28 | 28 |
+| HwNearby 4.2.0.019（HBN） | 28 | 29 | 31 |
+| Huawei Share 14.2.0.110（HBN） | 31 | 31 | 33 |
+| Hicom 6.0.0.10（HBN の split） | 31 | 31 | 31 |
+
+旧2版と HBN の HwNearby はすべて `com.huawei.nearby`。11.1 と HBN は `apksigner verify --print-certs` で署名検証に成功し、署名証明書が一致した。10.1 の手元の APK にはマニフェストが参照する一部のファイルが欠け、署名検証に失敗した。この標本は補助資料に限る。APK の署名検証は、別ファイルの VDEX の出所を保証しない。
+
+この表はアプリごとの互換条件を示す。同一 ROM 内でも値は異なる。OS 全体の AOSP 分岐元、個々の処理の導入時期、旧標本を搭載した機種は確定できない。
+
+3資料の展開済みコードで送信から受信プレビューへの呼び出しを照合した。いずれもファイル URI の配列を DTCP サービスに渡し、受信側では共有情報と受信操作用オブジェクトをリスナーに渡す。一方、候補を画面に通知する直前の条件に差がある。
+
+| 展開した smali の照合位置 | 10.1 | 11.1 | HBN 4.2 |
+|---|---|---|---|
+| `com/huawei/nearbysdk/DTCP/DTCPAdapter` の送信委譲 | 1045 | 1100 | 1188 |
+| 同階層の `fileinfo/FileShareInfo` の共有情報とファイル一覧の読み書き | 221–270、405–442 | 473–522、667–704 | 405–460、589–632 |
+| `com/huawei/nearby/DTCP` のプレビュー通知 | c 220 | c 194 | d 644 |
+| 同ディレクトリの候補通知 | e$a 240–284 | e$a 252–413 | f$a 569–827 |
+
+旧標本2本の該当コールバックはリスナーがあれば通知する。HBN では端末種別3かつ Nearby 版4の旧 PC に対し、Bluetooth アダプターが得られないか有効でないと通知直前に戻る。今回の anDrop の候補は種別3、Nearby 版9で、この個別条件には該当しない。他の段階での Bluetooth 依存は残る。転送の呼び出しが共通でも、候補の通知条件や通信形式の互換性は別途検証する必要がある。
+
 ## 同じ端末が複数回通知したとき
 
 API 36 の一時 Android ゲストで、外向き通信を遮断し、試験用 APK の導入前後と試験後に IPv4・IPv6 の経路不達を確認した。[既存の純正クラス抽出](Select.java)を使用。候補登録の前後を合成入力で照合した。回線評価は良好に固定し、通常版・ベータ・旧形式限定の各生成処理から渡る 5 項目を比べた。
