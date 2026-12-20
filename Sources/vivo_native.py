@@ -25,7 +25,8 @@ from network_routes import (LANAddress, bind_interface, interfaces, single_priva
 from vivo_connbase import (DEFAULT_SHARE_PORT, SenderMismatch, ShareRequest, UnexpectedPort,
                            pc_connection_reply, read_connection_frame, read_share_request)
 from vivo_discovery import (VIVO_DISCOVERY_GROUP, VIVO_DISCOVERY_PORT, encode_pc_response,
-                            pc_probe_packet, pc_search_packet, picker_reply, share_query_sender)
+                            pc_probe_packet, pc_search_packet, picker_reply as picker_reply, picker_update,
+                            share_query_sender)
 
 _CONTROL = 10191
 _TTL = 15
@@ -89,7 +90,7 @@ class _Query:
 @dataclass(frozen=True, slots=True, repr=False)
 class SuiteTarget:
     """A local-only selection bound to one live picker and one UDP source."""
-    handle: str
+    handle: str | None  # No selection while only a Share scan notice is current.
     name: str
     kind: str
     phone: str
@@ -247,11 +248,11 @@ class VivoReceiver:
         """Local connection prompts only. The UI must keep these out of file recipients."""
         self._prune_targets()
         return [dict(id=t.handle, name=t.name, kind=t.kind, brand='vivo', address=t.phone)
-                for t in self._targets.values()]
+                for t in self._targets.values() if t.handle is not None]
 
     def select(self, handle):
         self._prune_targets()
-        return next((t for t in self._targets.values() if t.handle == handle), None)
+        return next((t for t in self._targets.values() if t.handle is not None and t.handle == handle), None)
 
     def is_current(self, target):
         if not isinstance(target, SuiteTarget) or target.expires <= time.monotonic():
@@ -321,9 +322,12 @@ class VivoReceiver:
             if self._prune_targets():
                 self.engine.publish_peers()
             if self._targets:
-                await self.valid_target(next(iter(self._targets.values())))
+                # A withdrawn row still reserves its source until its original
+                # deadline. Monitor the route without making the row selectable.
+                target = next(iter(self._targets.values()))
+                await self._valid_route(target, lambda: self._current(epoch) and target.phone in self._targets)
 
-    def _record_target(self, identity, phone, link, epoch, pc_id):
+    def _record_target(self, identity, phone, link, epoch, pc_id, *, notice=False, probe=False):
         if not self._current(epoch) or self._route_lost:
             return
         if self._prune_targets():
@@ -333,7 +337,19 @@ class VivoReceiver:
         expires = time.monotonic() + _TARGET_TTL
         if old and (old.sender, old.name, old.kind, old.link, old.pc_id) == (
                 identity.sender, identity.name, identity.kind, link, pc_id):
-            self._targets[phone] = replace(old, expires=expires)
+            if notice:
+                # Withdraw immediately. A scan notice neither consumes a manual
+                # request nor extends the previous Suite advertisement.
+                if old.handle is not None:
+                    self._targets[phone] = replace(old, handle=None)
+                    self.engine.publish_peers()
+            elif old.handle is not None:
+                self._targets[phone] = replace(old, expires=expires)
+            elif probe:
+                # Only a full Suite probe can offer a new manual selection.
+                # Never restore an old handle, even during a pending connect.
+                self._targets[phone] = replace(old, handle='vivo:' + secrets.token_hex(16), expires=expires)
+                self.engine.publish_peers()
             return
         # Never redirect an existing prompt, even if a new reply reuses its
         # name or source. Keep the quarantine bounded by the picker row limit.
@@ -341,7 +357,7 @@ class VivoReceiver:
         if conflicts:
             self._retire(conflicts)
             return
-        if phone in self._used or sender in self._used.values():
+        if notice or phone in self._used or sender in self._used.values():
             return
         if len(self._targets) + len(self._used) >= _MAX_CANDIDATES:
             return
@@ -470,14 +486,15 @@ class VivoReceiver:
             if not self._current(epoch):
                 return
             if source[1] == VIVO_DISCOVERY_PORT and _source(source[0], link, links):
-                observation = picker_reply(data)
+                observation = picker_update(data)
                 if observation:
-                    kind, probe, identity = observation
+                    kind, probe, identity, notice = observation
                     self.engine.scan_diagnostic('lan_vivo_' + kind)
                     if probe:
                         self.engine.scan_diagnostic('lan_vivo_probe_reply')
-                    if identity:
-                        self._record_target(identity, source[0], link, epoch, pc_id)
+                    if identity or (notice and source[0] in self._targets):
+                        self._record_target(identity or notice, source[0], link, epoch, pc_id,
+                                            notice=notice is not None, probe=probe)
                     elif source[0] in self._targets:
                         # A subsequent mobile response at this address no longer
                         # offers a compatible PC Suite profile. Revoke the prompt.

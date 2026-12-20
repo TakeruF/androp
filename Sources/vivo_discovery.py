@@ -148,9 +148,14 @@ def _invalid_number(_):
 def _picker_shape(pairs):
     shape = _shape(pairs)
     if (shape.get('deviceType') not in ('mobile', 'pad') or not shape.get('validServices')
-            or not shape['serviceRecord'][0] or not shape.get('deviceId') or not shape.get('deviceName')):
+            or not shape.get('deviceId') or not shape.get('deviceName')):
         return shape
     fields = dict(pairs)
+    # ConnBase also announces the services active when a scan starts.
+    # A Share-only notice may withdraw a row, never create a Suite target.
+    notice = fields['serviceRecord'] == _PC_SHARE and fields.get('exposed') == 'exposed'
+    if not shape['serviceRecord'][0] and not notice:
+        return shape
     # X300 ConnBase 3111 advertises 10179 for this version. That is a format
     # check only. Never take a connection endpoint from the payload.
     if (type(fields.get('port')) is not int or fields['port'] != 10179
@@ -162,8 +167,8 @@ def _picker_shape(pairs):
     if (not name.strip() or any(unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') for c in name)
             or len(name.encode('utf-8')) > 128):
         return shape
-    shape['suiteIdentity'] = SuiteIdentity(fields['deviceId'], name.strip(),
-                                           'tablet' if shape['deviceType'] == 'pad' else 'phone')
+    shape['shareNotice' if notice else 'suiteIdentity'] = SuiteIdentity(
+        fields['deviceId'], name.strip(), 'tablet' if shape['deviceType'] == 'pad' else 'phone')
     return shape
 
 
@@ -198,7 +203,7 @@ def _response(packet, detailed, *, picker=False):
         if kind == 'pc' or not (suite or share) or not shape.get('validServices'):
             return None
         profile = ('_pc_share' if share else '_pcsuite') if suite else '_share_only'
-        return kind + profile, shape.get('exposed', False), shape.get('suiteIdentity')
+        return kind + profile, shape.get('exposed', False), shape.get('suiteIdentity'), shape.get('shareNotice')
     # VivoConnService 7.2.1 checks the actual decoded text before parsing
     # the JSON. Also require the matching top-level fields, never a name or
     # nested service record. No port in the response authorizes a connection.
@@ -208,14 +213,20 @@ def _response(packet, detailed, *, picker=False):
     return 'pc_share' if share else 'advertisement'
 
 
-def picker_reply(packet):
-    """Return the observation and optional local-only PC Suite identity."""
+def picker_update(packet):
+    """Keep a matching Share scan notice separate from selectable Suite identities."""
     if not isinstance(packet, bytes) or not 0 < len(packet) <= _MAX_PACKET or not packet.isascii():
         return None
     try:
         return _response(packet, True, picker=True)
     except (ValueError, RecursionError):
         return None
+
+
+def picker_reply(packet):
+    """Return the observation and optional local-only PC Suite identity."""
+    update = picker_update(packet)
+    return update[:3] if update else None
 
 
 def picker_observation(packet):
