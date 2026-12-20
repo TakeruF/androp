@@ -229,13 +229,11 @@ def route_id(host, identity):
 
 @dataclass(repr=False)
 class _Delivery:
-    observation: tuple
     fingerprint: bytes
     retry: int = 0
 
-    def repeat_receipt(self, observation, fingerprint, first, now):
-        # A new picker can rediscover the same ID on the same clock tick.
-        if observation is not self.observation or fingerprint != self.fingerprint:
+    def repeat_receipt(self, fingerprint, first, now):
+        if fingerprint != self.fingerprint:
             return False
         # t2stack coap_client.c sets a 1–1.2 s initial timeout and two
         # retries. CoAP doubles the interval. Allow one ACK per window,
@@ -251,17 +249,28 @@ class Receiver:
     """Only a short-lived matching Share announcement permits a transport receipt."""
     def __init__(self, lifetime):
         self.lifetime = lifetime
+        self._received = {}
         self.clear()
 
     def clear(self):
         self._routes = {}
-        self._received = {}
+        self._retire_receipts()
+
+    def _retire_receipts(self):
+        # A refresh replaces the timestamp tuple, but keeps the route live.
+        # Once it disappears, keep only MID suppression until the original
+        # deadline, even if a picker reopens on the very same clock tick.
+        for key, (delivery, first) in self._received.items():
+            if delivery is not None and key[0] not in self._routes:
+                self._received[key] = (None, first)
 
     def _expire(self, now):
         for cache in (self._routes, self._received):
             for key, (_, seen) in list(cache.items()):
                 if not 0 <= now - seen < self.lifetime:
                     del cache[key]
+        # Check before observe() can recreate a closed or expired route.
+        self._retire_receipts()
 
     def observe(self, host, route, now):
         self._expire(now)
@@ -302,11 +311,11 @@ class Receiver:
         fingerprint = hashlib.sha256(endpoint + b'\0' + header + frame).digest()
         if key in self._received:
             delivery, first = self._received[key]
-            repeat = delivery.repeat_receipt(observation, fingerprint, first, now)
+            repeat = delivery is not None and delivery.repeat_receipt(fingerprint, first, now)
             return 'huawei_onehop_repeated', receipt if repeat else None
         if len(self._received) >= 64:
             return 'huawei_onehop_limited', None
-        self._received[key] = (_Delivery(observation, fingerprint), now)
+        self._received[key] = (_Delivery(fingerprint), now)
         if control.iv is not None:
             return 'huawei_onehop_protected', receipt
         return ('huawei_onehop_start' if control.receiver == SERVER else 'huawei_onehop_reply'), receipt

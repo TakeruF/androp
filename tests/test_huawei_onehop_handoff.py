@@ -3,8 +3,9 @@
 import asyncio
 import base64
 import sys
+import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from test_huawei_hbn_discovery import HOST, LOCAL, direct, with_mid, runtime
 from test_huawei_native_compat import record
@@ -50,6 +51,95 @@ class ReceiptHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.share._incoming_candidates(HOST), [])
         self.assertFalse(self.share.peers or self.share.active or self.share.senders)
         self.engine.launch.assert_not_called()
+
+    def test_fresh_discovery_mid_on_live_route_preserves_only_remaining_retries(self):
+        for picker in (False, True):
+            with self.subTest(picker=picker):
+                start = 20 if picker else 0
+                if picker:
+                    self.engine.discovering = True
+                    self.clock.return_value = start
+                    self.share.announce()
+                discovery = direct() if picker else announce()
+                self.deliver(with_mid(discovery, 10), start)
+                request = with_mid(START.post(ID, LOCAL.address, b'ab'), 5)
+                ack = [(HOST, b'\x62\x41\x00\x05ab')]
+                self.assertEqual(self.deliver(request, start), ack)
+                # Fresh searches have distinct MIDs even on the same clock tick.
+                self.deliver(with_mid(discovery, 11), start)
+                first = self.deliver(request, start + 1.1)
+                self.deliver(with_mid(discovery, 12), start + 1.11)
+                duplicate = self.deliver(request, start + 1.15)
+                second = self.deliver(request, start + 3.3)
+                self.assertEqual((first, duplicate, second), (ack, [], ack))
+                self.assertEqual(self.deliver(request, start + 3.4), [])
+                self.assertFalse(self.share._incoming_candidates(HOST))
+
+    def test_republication_cannot_revive_old_mid_even_on_the_same_tick(self):
+        self.deliver(with_mid(announce(), 10), 0)
+        request = with_mid(START.post(ID, LOCAL.address), 5)
+        self.assertTrue(self.deliver(request, 0))
+        with patch.object(self.engine, 'trusted_only', True):
+            self.share.sync_nearby_visibility()
+        self.deliver(with_mid(announce(), 11), 0)
+        self.assertEqual(self.deliver(request, 1.1), [])
+        self.assertTrue(self.deliver(with_mid(request, 6), 1.1))
+        self.assertEqual(self.deliver(request, 3.3), [])
+        self.deliver(with_mid(announce(), 12), 9)
+        self.assertTrue(self.deliver(request, runtime.PEER_LIFETIME))
+
+    def test_expired_route_reobserved_during_retry_window_is_a_new_generation(self):
+        self.deliver(with_mid(announce(), 10), 0)
+        request = with_mid(START.post(ID, LOCAL.address), 5)
+        self.assertTrue(self.deliver(request, runtime.PEER_LIFETIME - 1))
+        self.deliver(with_mid(announce(), 11), runtime.PEER_LIFETIME)
+        self.assertEqual(self.deliver(request, runtime.PEER_LIFETIME), [])
+        self.assertTrue(self.deliver(with_mid(request, 6), runtime.PEER_LIFETIME))
+
+    def test_closing_picker_keeps_only_the_original_public_lifetime(self):
+        self.deliver(announce(), 0)
+        request = with_mid(START.post(ID, LOCAL.address), 5)
+        ack = [(HOST, b'\x60\x41\x00\x05')]
+        self.assertEqual(self.deliver(request, 7), ack)
+        self.engine.discovering = True
+        self.share.announce()
+        self.deliver(direct(), 7.5)
+        self.engine.discovering = False
+        self.share.sync_nearby_visibility()
+        self.assertEqual(self.deliver(request, 8.1), ack)
+        self.assertEqual(self.deliver(request, 10.3), [])
+
+    async def test_only_later_pc_discovery_wakes_tcp_after_a_retry(self):
+        self.deliver(with_mid(announce(), 10), 0)
+        request = with_mid(OK.post(ID, LOCAL.address), 42)
+        ack = [(HOST, b'\x60\x41\x00\x2a')]
+        self.assertEqual(self.deliver(request, 0), ack)
+        self.engine.destination = self.enterContext(tempfile.TemporaryDirectory())
+        self.engine.reset = AsyncMock()
+        self.share.receiver = Mock()
+        read = self.share.receiver.transfer.auth.read_frame
+        read.side_effect = EOFError
+        stream = Mock()
+        stream.peer_address.return_value = HOST
+        self.deliver(with_mid(announce(), 11), .5)
+        self.clock.return_value = 1  # Both datagrams arrive within the TCP grace period.
+        task = asyncio.create_task(self.share.receive(stream, runtime.Processes()))
+        await asyncio.sleep(0)
+        waiting = self.share._awaiting_discovery
+        retry = self.deliver(request, 1.1)
+        self.assertFalse(waiting.event.is_set())
+        self.assertIsNone(waiting.response)
+        read.assert_not_called()
+        pc = with_mid(announce(mode=0, serviceData='port:2468,'), 12)
+        self.assertEqual(self.deliver(pc, 1.2), [(HOST, b'\x60\x00\x00\x0c')])
+        self.assertTrue(waiting.event.is_set())
+        await task
+        self.assertEqual(retry, ack)
+        read.assert_called_once_with(stream, 4)
+        self.share.receiver.inspect_offer.assert_not_called()
+        self.engine.complete_received_files.assert_not_called()
+        self.assertIsNone(self.share._awaiting_discovery)
+        self.assertIsNone(self.share.active)
 
     async def test_receipt_during_tcp_grace_ends_as_undiscovered_without_reading(self):
         self.deliver(announce(serviceData='port:33651,'), 0)
