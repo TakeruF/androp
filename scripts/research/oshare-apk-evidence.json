@@ -1,0 +1,60 @@
+{
+  "OnePlus OP595DL1": {
+    "package": "com.oneplus.oshare",
+    "version": "16.8.46",
+    "source": "https://github.com/Klozz/oneplus_op595dl1_dump/blob/26ebc27d6362c13cfbb43468103c07a874c27cff/my_stock/priv-app/OShare/OShare.apk",
+    "signerSHA256": "64aafaf1d5bc9155a9e417a849e4f8eda1d0d1341667c28ed7c443c76f820b9a",
+    "jadxErrors": 44,
+    "sha256": "31773d6be4b89c3cff24cdd0c8a185325365da123e470497a5afeeefd23863d8",
+    "dexCount": 3,
+    "exactStrings": [
+      "/websocket",
+      "3333",
+      "3334",
+      "8181",
+      "8182",
+      "8881",
+      "9896",
+      "9897",
+      "9898",
+      "9953",
+      "9954",
+      "9955",
+      "9999",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation",
+      "wlanBandwidth",
+      "wlan_accept"
+    ]
+  },
+  "realme RE6472L1": {
+    "package": "com.coloros.oshare",
+    "version": "16.4.81",
+    "source": "https://gitlab.com/Van-Firmware-Dumps/realme/RE6472L1_83832/-/blob/d098de53e26b76a7d9e0de875ba10d830962ec50/my_stock/priv-app/OShare/OShare.apk",
+    "signerSHA256": "64aafaf1d5bc9155a9e417a849e4f8eda1d0d1341667c28ed7c443c76f820b9a",
+    "jadxErrors": 24,
+    "sha256": "720db585c4cadcd1330fc95e75dbd02a83b237b39b9f078982a671a7a6fbae51",
+    "dexCount": 3,
+    "exactStrings": [
+      "/websocket",
+      "3333",
+      "3334",
+      "8181",
+      "8182",
+      "8881",
+      "9896",
+      "9897",
+      "9898",
+      "9953",
+      "9954",
+      "9955",
+      "9999",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation",
+      "wlanBandwidth",
+      "wlan_accept"
+    ]
+  }
+}
