@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.androp.wlan">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+    <application android:name="com.vivo.pcsuite.PcSuiteApplication"
+                 android:debuggable="true" android:allowBackup="false">
+        <activity android:name="local.androp.codec.WlanProbe" android:exported="true"/>
+    </application>
+</manifest>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.androp.honorframework">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <queries>
+        <package android:name="com.hihonor.nearby"/>
+    </queries>
+    <application android:testOnly="true" android:allowBackup="false" android:extractNativeLibs="true"/>
+    <instrumentation android:name=".Probe" android:targetPackage="local.androp.honorframework"/>
+</manifest>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.androp.osharetest">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <application android:allowBackup="false"/>
+    <instrumentation android:name=".Probe" android:targetPackage="local.androp.osharetest"/>
+</manifest>

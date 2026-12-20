@@ -1,0 +1,256 @@
+{
+  "vivo": {
+    "classification": "Official vivo CN OTA",
+    "model": "V2502A",
+    "build": "PD2502_A_16.0.28.20.W10.V000L1",
+    "source": "https://sysupcdn3dl.vivo.com.cn/upgrade/oem/files/20260619154532f00355efa4083c104607c13fd02db6e0.zip",
+    "apks": {
+      "ConnBase.apk": {
+        "package": "com.vivo.connbase",
+        "name": "Multi-Device Connectivity",
+        "nameZhCN": "多设备互联",
+        "version": "3.1.1.1",
+        "versionCode": 3111,
+        "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+        "sha256": "f4ff3cc6f2c8864d2bb882c3763e3fffee79dadb4cbf53ebab25f096f73cf448",
+        "bytes": 36622508
+      },
+      "PcSuite.apk": {
+        "package": "com.vivo.pcsuite",
+        "name": "vivo Office Kit",
+        "nameZhCN": "vivo办公套件",
+        "version": "6.0.0.11",
+        "versionCode": 60011,
+        "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+        "sha256": "45e6e7116f83e5f8ded1fa9105922defe69557fd389e6c2b8f0f9f4b2a0ad81a",
+        "bytes": 29246088
+      },
+      "VivoShare.apk": {
+        "package": "com.vivo.share",
+        "name": "vivoshare",
+        "nameZhCN": "vivo互传",
+        "version": "5.0.60000.1",
+        "versionCode": 2054005,
+        "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+        "sha256": "e9b33a9a056d02c5fa145507d319e94118fc9d0fad6e22715c6704c6d07807fb",
+        "bytes": 43556329
+      },
+      "vdfs.apk": {
+        "package": "com.vivo.vdfs",
+        "name": "mdfs",
+        "nameZhCN": "跨设备使用(mdfs)",
+        "version": "3.0.10.2",
+        "versionCode": 30001002,
+        "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+        "sha256": "6f49a858261d07a49402f62347a3ff46df45d70c593b64311a88f235d8de5ca7",
+        "bytes": 3554128
+      }
+    },
+    "extraction": {
+      "archiveBytes": 14188038520,
+      "payloadHeaderSHA256": "7e6f492b06024185595d0f477169edd4232285e7420a0ca482235dbe30fd9069",
+      "rangesForAPKVerification": [
+        {
+          "part": "payload-head-61.bin",
+          "start": 61,
+          "bytes": 38779,
+          "sha256": "7e6f492b06024185595d0f477169edd4232285e7420a0ca482235dbe30fd9069"
+        },
+        {
+          "part": "op0.zst",
+          "start": 352610963,
+          "bytes": 11111478,
+          "sha256": "80d2ff89316f1b15cd3d22f47f2607fac376a0d19be781c12676ef3de313d306"
+        },
+        {
+          "part": "op16.zst",
+          "start": 534594111,
+          "bytes": 16210936,
+          "sha256": "042133c2a2667a1b0a260c73be52cdbdcebd5528cc8fb67a8249fa7d8a66a2fe"
+        },
+        {
+          "part": "op111.zst",
+          "start": 3076594015,
+          "bytes": 26211764,
+          "sha256": "affc9ba3823e5f40506236b6fc94376252a3a195f4de3ee62aa5aadea3529501"
+        },
+        {
+          "part": "op112.zst",
+          "start": 3102805779,
+          "bytes": 28916874,
+          "sha256": "b9994a6773b5c4840fd24165d3edc80e8c82a58e99024e625b5d293d7efc8744"
+        },
+        {
+          "part": "op233.zst",
+          "start": 6219308572,
+          "bytes": 32725394,
+          "sha256": "45053054c0c87258b297cfe659e7af04de77fb17ddce9d57ffa16ab4bdca9060"
+        },
+        {
+          "part": "op234.zst",
+          "start": 6252033966,
+          "bytes": 32728173,
+          "sha256": "906f31102890003d308cf68558be388c65c30f5d6a6653efeb2e99c0cc1480ab"
+        },
+        {
+          "part": "op240.zst",
+          "start": 6422179931,
+          "bytes": 23491522,
+          "sha256": "ed5bc03e8e714ccc7e6d832eb47220a2941a054a62437cce1b679fa1c45a7201"
+        },
+        {
+          "part": "op241.zst",
+          "start": 6445671453,
+          "bytes": 23146457,
+          "sha256": "e0d9062edbe286433336a73e709a877ce3d93fe37c3d61bb227b9b37fe3895d5"
+        },
+        {
+          "part": "op254.zst",
+          "start": 6794303474,
+          "bytes": 22940363,
+          "sha256": "ed6a06216ef47f8c4f629f6f49f4f9d690d0705b4a39b2770dcf788d36a769bb"
+        },
+        {
+          "part": "op274.zst",
+          "start": 7328944547,
+          "bytes": 21728901,
+          "sha256": "018347587365a4838de8591a8965bc785a0cfeb63683e091febd44cec38715f1"
+        },
+        {
+          "part": "op275.zst",
+          "start": 7350673448,
+          "bytes": 23924628,
+          "sha256": "6c4529bc4683ebdaff58c7249c80c97451a35070d56b4bc60559b564533a44b1"
+        }
+      ]
+    }
+  },
+  "honor": {
+    "classification": "Official HONOR CN rollback",
+    "model": "BKQ-AN10",
+    "build": "10.0.0.155(SP6C00E155R401P1)",
+    "source": "https://iknow.service.hihonor.com/weknow/servlet/download/public?contextNo=W00059750",
+    "apks": {
+      "HnCrossDeviceServiceShare.apk": {
+        "package": "com.hihonor.crossdeviceserviceshare",
+        "name": "Connected Gadgets",
+        "nameZhCN": "服务共享",
+        "version": "15.0.0.008",
+        "versionCode": 150000008,
+        "signerSHA256": "2566aa38e73ad0ea781531b3d8e436e0cc8678295b638a9db2e464d7b7bb45b2",
+        "sha256": "dc99d19027763a77753c1d5541f0a144606dd926f05ee0c63c228c8c6d3c5c6e",
+        "bytes": 9561687
+      },
+      "HnNearby.apk": {
+        "package": "com.hihonor.nearby",
+        "name": "HnNearby",
+        "nameZhCN": "HnNearby",
+        "version": "15.0.0.001",
+        "versionCode": 150000001,
+        "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+        "sha256": "72dc5952302c14a5c8694ab52a6c8ee925c038047e482c6c58bb8129e5057e14",
+        "bytes": 13749186
+      },
+      "HonorShare.apk": {
+        "package": "com.hihonor.android.instantshare",
+        "name": "Honor Share",
+        "nameZhCN": "荣耀分享",
+        "version": "16.0.0.110",
+        "versionCode": 160000110,
+        "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+        "sha256": "d98a03334db906150dc2bfc10091879a9a7e9a9d9f64738bb102bdc33068519d",
+        "bytes": 15788990
+      }
+    },
+    "extraction": {
+      "archiveBytes": 11227695808,
+      "payloadHeaderSHA256": "217fe383cb527d0c8f860c089cd06cd992fd27166fef0e0a5abbbfa581dc526c",
+      "rangesForAPKVerification": [
+        {
+          "part": "part-2068000000.bin",
+          "start": 2068000000,
+          "bytes": 18874368,
+          "sha256": "78a53e8e515b946d986a5e804eb3a445ab9ecbac254d75d6791a7263a543795d"
+        },
+        {
+          "part": "part-2355000000.bin",
+          "start": 2355000000,
+          "bytes": 10485760,
+          "sha256": "ea1fbc5f9d70ffcd3721da34c0f9149bf324fde8974035e02fe4f439cc812a8d"
+        },
+        {
+          "part": "part-2599000000.bin",
+          "start": 2599000000,
+          "bytes": 12582912,
+          "sha256": "b15de04d4380371b86aeba1e9b18c75cf24f6a2ed86357729a5b033c2dbedc5a"
+        },
+        {
+          "part": "part-3066000000.bin",
+          "start": 3066000000,
+          "bytes": 11534336,
+          "sha256": "985313f7782d3c0ad934600f541342656a0671c78574bfc1d8931d0614734245"
+        },
+        {
+          "part": "part-3073000000.bin",
+          "start": 3073000000,
+          "bytes": 9437184,
+          "sha256": "388de45d7c284fc71e89527b743a1346fdf3bcbf824a4f74531a3138c02ea1f5"
+        },
+        {
+          "part": "part-3257000000.bin",
+          "start": 3257000000,
+          "bytes": 8388608,
+          "sha256": "33fd94a683ef215b11f3a922d80742265a85fd58460f8fe8e620aff3e2062552"
+        },
+        {
+          "part": "part-3261000000.bin",
+          "start": 3261000000,
+          "bytes": 9437184,
+          "sha256": "0bdf200403de38121618df8a6b1aa8b47cd6e2d8e9a976c62bc4f0e4d054961c"
+        },
+        {
+          "part": "part-3967000000.bin",
+          "start": 3967000000,
+          "bytes": 9437184,
+          "sha256": "20307d0db8bc4182e803368bb49d62025ed0f15f3e7e151ba4b9e4eb13b9db6f"
+        },
+        {
+          "part": "part-4286000000.bin",
+          "start": 4286000000,
+          "bytes": 9437184,
+          "sha256": "8ec7a23df4c649b77ba2419a2244a8fd60fec1dac386018e0c577755393b48e2"
+        }
+      ]
+    }
+  },
+  "hnfap": {
+    "classification": "Third-party HONOR CN development image dump",
+    "model": "FAP-AN00",
+    "build": "System 11.0.0(1QQ9)",
+    "source": "https://gitlab.com/Van-Firmware-Dumps/honor/HNFAP_70092/-/tree/cf299bf8d6faba436e4ea7855d597325273f928d",
+    "project": 88952867,
+    "ref": "cf299bf8d6faba436e4ea7855d597325273f928d",
+    "apks": {
+      "HnNearby.apk": {
+        "package": "com.hihonor.nearby",
+        "name": "Honor Connect Basic Services",
+        "nameZhCN": "荣耀互联基础服务",
+        "version": "16.0.0.27",
+        "versionCode": 160000027,
+        "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+        "sha256": "2ded9ae5e5707fcd2d368fb957508e52bab8dc90aeed4dd148ba1d7beea57beb",
+        "bytes": 47782087
+      },
+      "HonorShare.apk": {
+        "package": "com.hihonor.android.instantshare",
+        "name": "Honor Share",
+        "nameZhCN": "荣耀分享",
+        "version": "17.0.0.33",
+        "versionCode": 170000033,
+        "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+        "sha256": "01d3563de5a3311cb5da3a9c59f2d16bbacf0edc15ec366690525db3fb6390b3",
+        "bytes": 15970299
+      }
+    }
+  }
+}
