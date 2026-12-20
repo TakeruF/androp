@@ -555,11 +555,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
 
-    private func updateDiscoveryRequests(_ raw: Any?, family: DiscoveryFamily) {
+    private func updateDiscoveryRequests(_ raw: Any?, family: DiscoveryFamily, announce: Bool = true) {
         let previous = requests(for: family)
         defer {
             refreshDiscoveryMenu()
-            if previous.isEmpty && !requests(for: family).isEmpty { announceDiscoveryRequest() }
+            if announce && previous.isEmpty && !requests(for: family).isEmpty { announceDiscoveryRequest() }
         }
         if family == .vivo { vivoRequests.removeAll() } else { honorRequests.removeAll() }
         guard let rows = raw as? [[String: String]], rows.count <= 8, mayAnswerDiscovery else { return }
@@ -1776,8 +1776,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             // Do not forward temporary per-phone addresses or handles to any logger.
             if event.hasPrefix("direct_") { continue }
             if event == "vivo_listener" { updateVivoListener(value["code"] as? String ?? ""); continue }
-            if event == "vivo_candidates" { updateDiscoveryRequests(value["candidates"], family: .vivo); continue }
-            if event == "honor_candidates" { updateDiscoveryRequests(value["candidates"], family: .honor); continue }
+            if event == "vivo_candidates" || event == "honor_candidates" {
+                updateDiscoveryRequests(value["candidates"], family: event == "vivo_candidates" ? .vivo : .honor,
+                                        announce: value["refresh"] as? Bool != true)
+                continue
+            }
             if event == "honor_progress" { updateHonorStatus(value["code"] as? String ?? ""); continue }
             if event == "vivo_progress" { updateVivoStatus(value["code"] as? String ?? ""); continue }
             if event == "vivo_request_status" {
@@ -2030,6 +2033,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             defer {
                 self.pendingPhotosImports -= 1
                 self.stoppedPhotosImports.remove(transfer.id)
+                #if VENDOR_BETA
+                // The engine can resume listening before Photos finishes. Ask
+                // once after the queue drains, without retaining old handles.
+                if self.mayAnswerDiscovery { self.command(["command": "refresh_discovery_requests"]) }
+                #endif
                 self.updates.transferStateDidChange()
             }
             let shouldContinue: @MainActor () -> Bool = {

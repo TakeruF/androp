@@ -1877,6 +1877,9 @@ class Engine:
                 self._sync_receive_observer(rescan=rescan,file_handoff=file_handoff)
             elif command=='lyra_refresh' and self.native_discovery is not None and self.discovering:
                 self.native_discovery.refresh_lyra()
+            elif (command=='refresh_discovery_requests' and self.native_discovery is not None
+                  and getattr(sys,'_androp_vendor_beta',False) is True):
+                self.native_discovery.refresh_requests()
             elif command=='subscribe':
                 if obj.get('uuid')=='9895' and self.may_access_control(obj.get('central')):self.notify('ready',obj.get('central'))
             elif command=='write':await self.receive_write(obj)

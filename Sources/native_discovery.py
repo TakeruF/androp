@@ -120,6 +120,23 @@ class NativeDiscovery:
         else:
             self.emit('honor_progress', code='expired')
 
+    def refresh_requests(self):
+        """Read live invitations without renewing leases, starting listeners or replying."""
+        if self._lyra_only or self.engine.trusted_only or not self.engine._may_observe_receiver():
+            return
+        now = time.monotonic()
+        vivo = self.engine.vivo
+        if vivo is not None and vivo.enabled and vivo._udp is not None and vivo._opening is None:
+            rows = [dict(id=q.token, address=q.phone) for q in vivo._queries.values() if q.expires > now]
+            if rows:
+                self.emit('vivo_candidates', candidates=rows, refresh=True)
+        contact = self._honor_contact
+        if contact is not None and contact.job is None and contact.active():
+            rows = [dict(id=q.handle, address=ip) for ip, q in contact.responder._pending.items()
+                    if q.expires > now]
+            if rows:
+                self.emit('honor_candidates', candidates=rows, refresh=True)
+
     def notice(self, code):
         signal = _SIGNALS.get(code) or _PICKER_FAILURES.get(code)
         if self._lyra_only or self._search is None or signal is None:
