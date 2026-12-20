@@ -247,13 +247,36 @@ class VivoReceiver:
 
     async def valid_target(self, target):
         """Check immediately before using the selected, source-bound endpoint."""
-        if not self.is_current(target):
+        return await self._valid_route(target, lambda: self.is_current(target))
+
+    async def wait_for_reply(self, target, reply):
+        """Return the first frame on the selected route, or None on route loss."""
+        # take() removed the row and may have stopped the picker monitor.
+        # Keep checking its original route without extending the read deadline
+        # or requiring the discovery lease to outlive the phone's decision.
+        def current():
+            return (self._current(target.epoch) and not self._route_lost
+                    and self._used.get(target.phone) == target.sender.lower())
+
+        while current():
+            done, _ = await asyncio.wait([reply], timeout=_TARGET_REFRESH)
+            # Surface a failed read immediately. A frame arriving during a
+            # periodic lookup still needs a fresh check after that lookup.
+            result = reply.result() if done else None
+            if not await self._valid_route(target, current):
+                break
+            if done:
+                return result
+        return None
+
+    async def _valid_route(self, target, current):
+        if not current():
             return False
         try:
             links = await asyncio.to_thread(interfaces)
         except _NETWORK_ERRORS:
             links = []
-        if not self.is_current(target):
+        if not current():
             return False
         if _link(links) != target.link or not _source(target.phone, target.link, links):
             self._reset_targets(lost=True)

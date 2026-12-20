@@ -51,6 +51,179 @@ class VivoRequest(unittest.IsolatedAsyncioTestCase):
         return [data['code'] for event, data in self.events
                 if event == 'vivo_request_status' and data['attempt'] == attempt]
 
+    async def test_sent_request_cannot_report_a_phone_decision_on_a_lost_route(self):
+        other = replace(LINK, interface='en1')
+        overlap = replace(LINK, interface='bridge0', address='192.168.88.9')
+        for change, decision in (('missing', 1), ('replaced', 2), ('overlap', 11),
+                                 ('failed', 13), ('already_lost', 28)):
+            with self.subTest(change=change):
+                await self.open_picker()
+                self.interfaces.side_effect = None
+                self.interfaces.return_value = [LINK]
+                reader = asyncio.StreamReader()
+
+                def after_write():
+                    self.assertFalse(self.app.vivo.rows())
+                    if change == 'already_lost':
+                        # The probe or another row's monitor has already revoked this picker.
+                        self.app.vivo._reset_targets(lost=True)
+                    elif change == 'failed':
+                        self.interfaces.side_effect = PermissionError
+                    else:
+                        self.interfaces.return_value = dict(
+                            missing=[], replaced=[other], overlap=[LINK, overlap])[change]
+                    reader.feed_data(fixture(service_id=SUITE, bytes=[decision]))
+                    reader.feed_eof()
+
+                writer = Mock(drain=AsyncMock(side_effect=after_write))
+                self.connect.return_value = reader, writer
+                await self.app.command(self.request)
+                self.assertEqual(self.codes(), ['connecting', 'sent', 'expired'])
+                self.assertEqual([data['detail'] for event, data in self.events if event == 'diagnostic'],
+                                 ['vivo_request_connecting', 'vivo_request_sent', 'vivo_request_expired'])
+                writer.write.assert_called_once()
+                writer.close.assert_called_once()
+                self.assertFalse(self.app.busy or self.app.trusted_ids or self.app.decisions)
+                self.assertIsNone(self.app.vivo_requester.job)
+                self.announce()
+                self.assertFalse(self.app.vivo.rows())
+                self.assertFalse(any(event in ('transfer', 'error') for event, _ in self.events))
+
+    async def test_sent_request_stops_on_route_loss_before_reply_timeout_and_can_reselect(self):
+        reader = asyncio.StreamReader()
+
+        def after_write():
+            reader.feed_data(fixture(service_id=SUITE, bytes=[1])[:15])
+            self.interfaces.return_value = []
+
+        writer = Mock(drain=AsyncMock(side_effect=after_write))
+        self.connect.return_value = reader, writer
+        old = self.request
+        with patch.object(vivo_native, '_TARGET_REFRESH', 0.01):
+            async with asyncio.timeout(1):
+                await self.app.command(old)
+        self.assertEqual(self.codes(), ['connecting', 'sent', 'expired'])
+        writer.write.assert_called_once()
+        writer.close.assert_called_once()
+        self.assertIsNone(self.app.vivo_requester.job)
+        self.interfaces.return_value = [LINK]
+        await self.open_picker()
+        self.assertNotEqual(old['id'], self.request['id'])
+        await self.app.command(old)
+        self.assertEqual(self.codes(), ['expired'])
+        self.connect.assert_awaited_once()
+        self.events.clear()
+        fresh = asyncio.StreamReader()
+        fresh.feed_data(fixture(service_id=SUITE, bytes=[2]))
+        fresh.feed_eof()
+        self.connect.return_value = fresh, Mock(drain=AsyncMock())
+        await self.app.command(self.request)
+        self.assertEqual(self.codes(), ['connecting', 'sent', 'declined'])
+        self.assertEqual(self.connect.await_count, 2)
+
+    async def test_sent_request_keeps_one_read_and_its_deadline_past_picker_expiry(self):
+        for outcome in ('accepted', 'no_reply', 'cancelled'):
+            with self.subTest(outcome=outcome), patch.object(vivo_native, 'time') as clock, \
+                    patch.object(vivo_native, '_TARGET_REFRESH', 0.005), \
+                    patch.object(vivo_request, 'REPLY_TIMEOUT', 0.15 if outcome == 'no_reply' else 35):
+                clock.monotonic.return_value = 100
+                await self.open_picker()
+                target = self.app.vivo.select(self.request['id'])
+                clock.monotonic.return_value = target.expires - 1
+                reader = asyncio.StreamReader()
+                frame = fixture(service_id=SUITE, bytes=[1])
+                checked = asyncio.Event()
+                loop = asyncio.get_running_loop()
+
+                def still_here():
+                    loop.call_soon_threadsafe(checked.set)
+                    return [LINK]
+
+                def after_write():
+                    reader.feed_data(frame[:15])
+                    clock.monotonic.return_value = target.expires + 1
+                    self.interfaces.side_effect = still_here
+
+                writer = Mock(drain=AsyncMock(side_effect=after_write))
+                self.connect.return_value = reader, writer
+                self.interfaces.side_effect = None
+                async with asyncio.timeout(2):
+                    job = asyncio.create_task(self.app.command(self.request))
+                    try:
+                        await checked.wait()
+                        self.assertFalse(self.app.vivo.rows())
+                        if outcome == 'cancelled':
+                            await self.app.command(dict(command='vivo_request_cancel',
+                                                        attempt=self.request['attempt']))
+                            with self.assertRaises(asyncio.CancelledError):
+                                await job
+                        else:
+                            if outcome == 'accepted':
+                                reader.feed_data(frame[15:])
+                            await job
+                    finally:
+                        job.cancel()
+                        await asyncio.gather(job, return_exceptions=True)
+                self.assertEqual(self.codes(), ['connecting', 'sent', outcome])
+                writer.write.assert_called_once()
+                writer.close.assert_called_once()
+                self.assertFalse(self.app.busy or self.app.trusted_ids or self.app.decisions)
+
+    async def test_sent_request_deadline_frees_next_attempt_during_route_lookup(self):
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        self.enterContext(patch.object(loop, 'slow_callback_duration', 60))
+        for ready in (False, True):
+            with self.subTest(reply_already_received=ready):
+                await self.open_picker()
+                reader = asyncio.StreamReader()
+                if ready:
+                    reader.feed_data(fixture(service_id=SUITE, bytes=[1]))
+                writer = Mock(drain=AsyncMock())
+                self.connect.side_effect = [(reader, writer), ConnectionRefusedError]
+                entered, release = asyncio.Event(), asyncio.Event()
+
+                async def lookup(fn):
+                    if writer.write.called and not entered.is_set():
+                        entered.set()
+                        await release.wait()
+                    return fn()
+
+                # Stall either the first periodic check or the final check of
+                # a complete reply. Never cancel the old job to make room.
+                refresh = vivo_native._TARGET_REFRESH if ready else 0
+                with patch.object(asyncio, 'to_thread', lookup), \
+                        patch.object(vivo_native, '_TARGET_REFRESH', refresh):
+                    job = asyncio.create_task(self.app.command(self.request))
+                    try:
+                        await asyncio.wait_for(entered.wait(), 2)
+                        # Advance only after the lookup has started. The real
+                        # timeout below guards the test if the job stays stuck.
+                        with patch.object(loop, 'time', lambda: clock() + vivo_request.REPLY_TIMEOUT + 1):
+                            await asyncio.wait([job], timeout=1)
+                        self.app.vivo._record_target(replace(self.identity, sender='abc124'),
+                                                     '192.168.88.33', LINK, self.app._picker_search(), PC)
+                        second, = self.app.vivo.rows()
+                        await self.app.command(self.request | dict(id=second['id'], attempt='d' * 32))
+                        self.assertEqual(self.codes('d' * 32), ['connecting', 'refused'])
+                        self.assertTrue(job.done())
+                        self.assertEqual(self.codes(), ['connecting', 'sent', 'no_reply'])
+                        writer.close.assert_called_once()
+                        self.assertIsNone(self.app.vivo_requester.job)
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(job, 2)
+
+    async def test_sent_request_read_failure_skips_final_route_lookup(self):
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+        writer = Mock(drain=AsyncMock(side_effect=self.interfaces.reset_mock))
+        self.connect.return_value = reader, writer
+        await self.app.command(self.request)
+        self.assertEqual(self.codes(), ['connecting', 'sent', 'closed'])
+        self.interfaces.assert_not_called()
+        writer.close.assert_called_once()
+
     async def test_local_busy_does_not_replace_the_selected_device_reply(self):
         reader = asyncio.StreamReader()
         other = 'd' * 32

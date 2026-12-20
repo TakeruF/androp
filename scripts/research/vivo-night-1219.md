@@ -30,6 +30,12 @@
 
 [送信先一覧](../../Sources/main.swift)は選択・確認後の要求だけを追跡する。送信直前に使用済み候補が消えても応答待ちを続け、同じアドレスに別の候補 ID が現れた場合や待受に戻った場合は前の表示を消す。終了済み・別要求の通知で上書きしない。[英語と簡体字中国語](../../Sources/Localization.swift)で区別し、[診断](../../Sources/Diagnostics.swift)には固定の段階コードだけを渡す。通常版、受信側の案内、探索と初回要求の形式は変更していない。
 
+### 接続要求を送った後の経路失効（12 月 20 日追記）
+
+最後の候補を使うと一覧の経路監視が止まり、探索側が経路を失効させた後も、遅れて届いた同意が画面用イベントの `accepted` になっていた。[要求の応答待ち](../../Sources/vivo_request.py)では最初の 1 フレームだけを読み、[同じ LAN 経路の確認](../../Sources/vivo_native.py)を待機中は 5 秒ごと、返答の判定前にも行う。元のインターフェース、ローカルアドレス、ネットワーク、送信元への経路の一意性を確認できなければ `expired` で終了し、一覧の開き直しを案内する。経路が変わらなければ、候補の表示期限を過ぎても送信後の応答期限は 35 秒のまま。
+
+[合成試験](../../tests/test_vivo_request.py)では、応答が途中で止まり経路が消えた例で、旧処理の無応答から経路失効に変わった。再探索後も古い選択では接続できず、新しい候補を選んで確認した場合だけ再度要求できた。経路の一致は本人確認やファイル送信の許可を示さない。
+
 ## スマホの通常共有から Mac へ
 
 1. VivoShare の `ShareServiceProxy.onBind → queryBinder → IVivoShareWholeService` に候補通知の登録、`startScan()`、`startTransmit(id, Intent)` がある。探索は `VivoShareServicePool.N0 → e7.j.f1 → ShareLinkService.f1` に届く。国内版で `onlineId >= 1` の場合、`ConnectBaseService.n0/m0` が `com.vivo.share.CONNECT_PC` をチャネル 1 で広告・探索する。探索の同一アカウント照合はオフ。別途 `t6.a.d` がアプリ利用許可を非同期に確認し、条件により純正の `openAuthorization` に進む。

@@ -80,7 +80,7 @@ class VivoRequester:
             self._report(attempt, 'expired')
             return
         self.job, self.attempt, self.epoch = asyncio.current_task(), attempt, target.epoch
-        writer = None
+        writer = reading = None
         stage = 'connect'
         try:
             self._report(attempt, 'connecting')
@@ -99,9 +99,14 @@ class VivoRequester:
                 await writer.drain()
             stage = 'reply'
             self._report(attempt, 'sent')
-            result = await read_connection_frame(reader, expected_id=target.sender, timeout=REPLY_TIMEOUT)
-            if not self.receiver._current(target.epoch):
-                return self._report(attempt, 'cancelled')
+            # One deadline covers the read and every route lookup, including
+            # the check before displaying a complete reply.
+            async with asyncio.timeout(REPLY_TIMEOUT):
+                reading = asyncio.create_task(read_connection_frame(
+                    reader, expected_id=target.sender, timeout=None))
+                result = await self.receiver.wait_for_reply(target, reading)
+            if result is None:
+                return self._report(attempt, 'expired')
             # Correlation only. No file access, follow-up connection, or state
             # transition into the trusted-device or transfer paths.
             reply = _SUITE_STATUS.get(result.event) if result.service == 'suite' else None
@@ -125,3 +130,6 @@ class VivoRequester:
             if writer is not None:
                 writer.close()
             self.job = self.attempt = self.epoch = None
+            if reading is not None:
+                reading.cancel()
+                await asyncio.gather(reading, return_exceptions=True)
