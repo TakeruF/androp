@@ -80,12 +80,14 @@ def classify_opening(frame, *, advertised=None):
     return kind
 
 
-async def read_opening(conn, *, advertised=None):
+async def read_opening(conn, *, advertised=None, deadline=None):
     """Read up to the first frame only, under a single non-renewable timeout."""
     loop = asyncio.get_running_loop()
+    if deadline is None:
+        deadline = loop.time() + _OPEN_WAIT
     frame = bytearray()
     try:
-        async with asyncio.timeout(_OPEN_WAIT):
+        async with asyncio.timeout_at(deadline):
             # Read the clear prefix and at most two length octets. A third
             # would necessarily exceed the size limit. No stream read-ahead.
             for i in range(len(_PREFIX) + 2):
@@ -112,8 +114,10 @@ async def read_opening(conn, *, advertised=None):
             return classify_opening(frame, advertised=advertised)
     except TimeoutError:
         return 'unrecognized' if frame else 'silent'
-    except (ConnectionError, ValueError):
+    except (ConnectionResetError, ConnectionAbortedError):
         return 'unrecognized' if frame else None
+    except (ConnectionError, ValueError):
+        return 'unrecognized'
     finally:
         frame.clear()
 
@@ -181,9 +185,11 @@ class HonorContact:
         loop = asyncio.get_running_loop()
         unrelated = 0
         deadline = loop.time() + _WAIT
+        opening_deadline = None
         while self.active():
+            retry = opening_deadline is not None
             if loop.time() >= deadline:
-                return 'no_contact'
+                return None if retry else 'no_contact'
             try:
                 async with asyncio.timeout_at(min(deadline, loop.time() + _REFRESH)):
                     conn, remote = await loop.sock_accept(self.listener)
@@ -199,13 +205,27 @@ class HonorContact:
                 await asyncio.sleep(0)
                 continue
             with conn:
-                self.listener.close()
+                can_retry = not retry and advertised is not None
+                if not can_retry:
+                    self.listener.close()
                 if not await self._still_allowed(link, phone):
                     return 'stopped'
-                self._notice('contact')
-                code = await read_opening(conn, advertised=advertised)
+                if not retry:
+                    self._notice('contact')
+                    opening_deadline = loop.time() + _OPEN_WAIT
+                elif loop.time() >= deadline:
+                    return None
+                code = await read_opening(conn, advertised=advertised, deadline=opening_deadline)
+            # A FIN/reset before byte one has not presented an opening. Allow
+            # one reconnect only with a comparable discovery ID, without
+            # renewing either timer or consuming another discovery approval.
+            if can_retry and code is not None:
+                self.listener.close()
             if not await self._still_allowed(link, phone):
                 return 'stopped'
+            if can_retry and code is None:
+                deadline = min(deadline, opening_deadline)
+                continue
             if code in ('hello', 'hello_extended', 'hello_extra'):
                 origin = 'unknown' if advertised is None else 'consistent'
                 self.emit('diagnostic', detail='honor_native_origin_' + origin, phase='discovery')
