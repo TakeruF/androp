@@ -19,6 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 spec = importlib.util.spec_from_file_location("huawei_auth_probe", Path(__file__).with_name("huawei-auth-probe.py"))
@@ -628,6 +629,33 @@ def failure_state(error):
     return state
 
 
+def save_state(output, state):
+    # A reader must see either complete version, even if the worker is killed.
+    temporary = tempfile.NamedTemporaryFile(mode='w', dir=output.parent, delete=False)
+    try:
+        with temporary:
+            temporary.write(json.dumps(state, indent=2) + "\n")
+        os.replace(temporary.name, output)
+    except BaseException:
+        Path(temporary.name).unlink(missing_ok=True)
+        raise
+
+
+def save_early_progress(output, result):
+    if result.get('stage') not in ('auth_opening', 'capabilities'):
+        return
+    state = {'stage': result['stage']}
+    if result.get('status') == 'incomplete':
+        # Only the bounded fields from failure_state, before process cleanup.
+        for key in ('status', 'error_type', 'errno', 'error_reason', 'preauth_busy_signal'):
+            if key in result:
+                state[key] = result[key]
+    try:
+        save_state(output, state)
+    except OSError:
+        pass  # Optional checkpoint. The normal final save still reports errors.
+
+
 def main():
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -694,7 +722,7 @@ def main():
         with (args.output.parent / filename).open('xb') as fixture:
             fixture.write(content)
     def save():
-        args.output.write_text(json.dumps(result, indent=2) + "\n")
+        save_state(args.output, result)
     if args.identity_key:
         private_key = auth.load_identity_key(args.identity_key)
     else:
@@ -720,12 +748,16 @@ def main():
     result['persistent_identity'] = bool(args.identity_key)
     try:
         result["stage"] = "auth_opening"
+        if batch:
+            save_early_progress(args.output, result)
         send(auth.opening(identity))
         opening = auth.summarize(auth.read_frame(process))
         if opening.get("code") != 4 or opening["module"] != 8 or opening["flags"] != 1:
             raise ValueError("auth channel opening failed")
         result["auth_opened"] = True
         result["stage"] = "capabilities"
+        if batch:
+            save_early_progress(args.output, result)
         send(auth.capabilities(device_hash))
         capabilities = auth.read_frame(process)
         result["capability_response"] = auth.summarize(capabilities)
@@ -913,6 +945,8 @@ def main():
             cancel_bytes(byte_process, device_hash, keys[0], keys[1], result, save, sender=True)
     except (OSError, ValueError) as error:
         result.update(failure_state(error))
+        if batch:
+            save_early_progress(args.output, result)
     finally:
         if (keys and result.get("receiver_accepted") and not result.get("dfile_transfer_done_received")
             and result.get("status") != "receiver_declined_or_cancelled" and not result.get('byte_cancel_attempted')):

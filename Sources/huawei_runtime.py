@@ -607,6 +607,62 @@ def publish_files(staging, destination, stopped=None):
 STAGING_PREFIX = '.anDrop-Huawei-'
 # Protocol modules report transport loss as ValueError with these markers.
 CONNECTION_MARKERS = ('deadline', 'closed', 'incomplete frame')
+SEND_PHASES = {'auth_opening': 'huawei_opening', 'capabilities': 'huawei_capabilities',
+               'public_key': 'huawei_public_key', 'key_challenge': 'huawei_key_challenge',
+               'offer_and_channels': 'huawei_offer'}
+
+
+def read_send_state(output, previous, batch):
+    try:
+        state = json.loads(output.read_text())
+    except (OSError, ValueError, RecursionError):
+        state = None
+    if not isinstance(state, dict) or not state:
+        # Only a fully acknowledged batch can survive an unreadable final save.
+        if (previous.get('status') in ('incomplete', 'receiver_declined_or_cancelled')
+                or send_done(previous, batch, require_full=True)):
+            return previous
+        return {'stage': previous.get('stage')}
+    stage = state.get('stage')
+    if not isinstance(stage, str) or stage not in SEND_PHASES:
+        if 'stage' in state:
+            state.pop('dfile_transfer_done_received', None)
+        state['stage'] = previous.get('stage')
+    return state
+
+
+def send_done(state, batch, *, require_full=False):
+    if (state.get('dfile_transfer_done_received') is not True
+            or state.get('stage') not in (None, 'offer_and_channels')
+            or state.get('status') not in (None, 'dfile_response_observed', 'dfile_batch_completed')
+            or state.get('preauth_busy_signal') or 'error_type' in state or 'error_reason' in state or 'errno' in state):
+        return False
+    # The batch worker saves DONE + ACK just before updating its status.
+    # Legacy successful workers may emit only DONE. Reject conflicting fields
+    # even then, and require all evidence for a cached DONE or an abnormal exit.
+    if require_full and (state.get('stage') is None or state.get('status') is None):
+        return False
+    for key, expected in (('receiver_accepted', True), ('dfile_done_ack_sent', True),
+                          ('file_data_sent', bool(batch.size)), ('file_count', batch.count),
+                          ('total_bytes', batch.size), ('data_bytes_queued', batch.size)):
+        if require_full or key in state:
+            value = state.get(key)
+            if type(value) is not type(expected) or value != expected:
+                return False
+    if 'files' in state:
+        files = state['files']
+        if not isinstance(files, list) or len(files) != batch.count:
+            return False
+        for i, entry in enumerate(files, 1):
+            if not isinstance(entry, dict) or type(entry.get('file_id')) is not int or entry['file_id'] != i:
+                return False
+    if require_full or 'batch_file_ids_queued' in state or 'batch_file_ids_done' in state:
+        for key in ('batch_file_ids_queued', 'batch_file_ids_done'):
+            ids = state.get(key)
+            if (not isinstance(ids, list) or len(ids) != batch.count
+                    or any(type(value) is not int or value != i for i, value in enumerate(ids, 1))):
+                return False
+    return True
 
 
 def connection_lost(error_type, reason=''):
@@ -1716,6 +1772,7 @@ class HuaweiRuntime:
                                                          '此设备或接收服务正忙，请稍后重试。')); return
         children = Processes(); self.senders[session['id']] = children
         state = {}
+        completed = False
         worker_failure = None
         try:
             self.engine.update(session, 'preparing', count=len(paths))
@@ -1762,57 +1819,47 @@ class HuaweiRuntime:
                 for path in snapshot_paths: command += ['--send-file', str(path)]
                 child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          start_new_session=True)
-                children.append_group(child)
-                self.engine.update(session, 'waiting', count=batch.count, total=batch.size)
-                while child.poll() is None:
-                    if output.exists():
-                        try: state = json.loads(output.read_text())
-                        except ValueError: pass
+                exit_code = None
+                try:
+                    children.append_group(child)
+                    self.engine.update(session, 'waiting', count=batch.count, total=batch.size)
+                    while (exit_code := child.poll()) is None:
+                        state = read_send_state(output, state, batch)
                         if state.get('receiver_accepted'):
                             self.engine.progress(session, state.get('data_bytes_queued', 0), batch.size)
-                    try:
                         await asyncio.sleep(.2)
-                    except asyncio.CancelledError:
-                        # A cancel can race the phone's final DONE; read the last state first.
-                        try: state = json.loads(output.read_text())
-                        except (OSError, ValueError): pass
-                        raise
-                if output.exists(): state = json.loads(output.read_text())
+                finally:
+                    # Stop and reap the writer before the last read and directory cleanup.
+                    children.close()
+                    state = read_send_state(output, state, batch)
+                    completed = send_done(state, batch, require_full=exit_code not in (None, 0))
                 if state.get('status') == 'receiver_declined_or_cancelled':
                     worker_failure = state
                     # Phones set to "devices shared with" reject unknown senders with no prompt.
                     raise TransferError(t('The phone cancelled the transfer.', '对方已取消传输。') if state.get('receiver_accepted') else
                                         t('The phone declined the files. Unlock it and enable Huawei Share. If the phone offers Everyone, select it for the first transfer.',
                                           '对方已拒绝接收文件。请解锁手机并开启华为分享。若有“所有人可见”选项，首次传输时请选择它。'))
-                if not state.get('dfile_transfer_done_received'):
+                if not completed:
                     worker_failure = state
                     if connection_lost(state.get('error_type', ''), state.get('error_reason', '')):
                         raise BrokenPipeError(32, 'Huawei transfer connection closed')
                     raise ValueError('Huawei transfer did not complete')
                 self.engine.update(session, 'complete', count=batch.count, total=batch.size, completed=batch.size)
         except asyncio.CancelledError:
-            children.stop()
-            if state.get('dfile_transfer_done_received'):
+            if completed:
                 # The phone already acknowledged every file: cancelling came too late.
-                self.engine.update(session, 'complete', count=state.get('file_count'), total=state.get('total_bytes'),
-                                   completed=state.get('total_bytes'))
+                self.engine.update(session, 'complete', count=batch.count, total=batch.size, completed=batch.size)
             else:
                 self.engine.update(session, 'cancelled')
             raise
         except Exception as error:
-            stage = state.get('stage')
-            phase = {'auth_opening': 'huawei_opening', 'capabilities': 'huawei_capabilities',
-                     'public_key': 'huawei_public_key', 'key_challenge': 'huawei_key_challenge',
-                     'offer_and_channels': 'huawei_offer'}.get(stage) if isinstance(stage, str) else None
+            phase = SEND_PHASES.get(state.get('stage'))
             self.emit('diagnostic', detail='huawei_send_failed', **failure_fields(error, worker_failure),
                       transfer_id=session['id'], phase=phase or session.get('state'))
             self.engine.update(session, 'failed', detail=error_detail(error, receiving=False))
         finally:
-            try:
-                children.close()
-            finally:
-                self.senders.pop(session['id'], None)
-                await self.engine.reset(session)
+            self.senders.pop(session['id'], None)
+            await self.engine.reset(session)
 
 
 def send_worker():
