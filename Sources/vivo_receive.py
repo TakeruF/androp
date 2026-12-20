@@ -206,7 +206,6 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
     @asynccontextmanager
     async def download(params):
         nonlocal phase, download_task_id
-        await check_route()
         require_pc_open(ws)
         download_task_id = params['taskId']
         phase = 'download'
@@ -242,7 +241,8 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
                 diagnostic('receive_negotiating')
                 ok = await receive_pc_offer(ws, download, destination, approve,
                                             lambda n, size: engine.progress(session, n, size), saved,
-                                            trace=trace, on_withdraw=stop, on_local_stop=stop)
+                                            trace=trace, on_withdraw=stop, on_local_stop=stop,
+                                            check_route=check_route)
                 if not ok:
                     stop()
                     return

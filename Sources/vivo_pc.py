@@ -217,7 +217,7 @@ def manifest(request):
 
 
 async def receive_pc_offer(ws, download, destination, approve, progress, saved, *, trace=None,
-                           on_withdraw=None, on_local_stop=None):
+                           on_withdraw=None, on_local_stop=None, check_route=None):
     """Notify after clearing a pending decision, before replying.
 
     on_withdraw(error) reports a failure or None for a phone cancellation.
@@ -297,6 +297,12 @@ async def receive_pc_offer(ws, download, destination, approve, progress, saved, 
                 progress(done, size)
 
             with tempfile.TemporaryDirectory(prefix='.anDrop-PC-', dir=destination) as workspace:
+                if check_route is not None:
+                    await check_route()
+                    # A status read can finish during the route lookup, before
+                    # the watcher gets a turn to stop us. Do not start the GET.
+                    if control.done():
+                        return
                 async with download(params) as response:
                     # A terminal status can arrive while the GET is pending.
                     # Let the watcher handle it before starting the ZIP reader.
