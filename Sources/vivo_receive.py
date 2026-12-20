@@ -16,7 +16,7 @@ from aiohttp import (ClientSession, ClientTimeout, DummyCookieJar, Fingerprint,
                      TCPConnector, TraceConfig, WSServerHandshakeError)
 
 from engine import (LANTrace, SEND_IDLE_TIMEOUT, archive_issue, connection_error_fields, connect_receive_channel,
-                    t, transfer_error_detail, transfer_failure_fields)
+                    t, transfer_error_detail, transfer_failure_fields, wire)
 from motion_photos import materialize_received
 from network_routes import bind_interface, interfaces
 from vivo_connbase import DEFAULT_SHARE_PORT, ShareRequest
@@ -69,12 +69,22 @@ def _client(link, phone, port):
                          trace_configs=[policy])
 
 
-async def _receipt(ws, trace):
+async def _receipt(ws, trace, *, task_id=None, on_interrupt=None):
     # PD2224 h6.b replies "ack:2:status" then disconnects. A closing
     # connection cannot undo a completed, validated save on this Mac.
     try:
-        reply = await asyncio.wait_for(ws.receive(), 2)
-        message = pc_control_message(reply, trace.control)
+        async with asyncio.timeout(2):
+            message = pc_control_message(await ws.receive(), trace.control)
+            # The phone's interrupt can cross our success status after the
+            # archive watcher exits. Commit cancellation before the ACK write,
+            # keeping the verified files and the original receipt deadline.
+            payload = message[3]
+            if (message[:3] == ('action', 2, 'status') and on_interrupt is not None
+                    and task_id is not None and payload.get('taskId') == task_id
+                    and type(payload.get('type')) is int and payload['type'] == 3):
+                on_interrupt()
+                await ws.send_str(wire('ack', 2, 'status'))
+                return
     except TimeoutError:
         trace('receipt', 'timeout')
     except ConnectionError:
@@ -96,6 +106,7 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
     trace = _Trace(session)
     destination = engine.destination
     saved = []
+    download_task_id = None
     phase = 'connect'
     declined = False
 
@@ -177,9 +188,10 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
 
     @asynccontextmanager
     async def download(params):
-        nonlocal phase
+        nonlocal phase, download_task_id
         await check_route()
         require_pc_open(ws)
+        download_task_id = params['taskId']
         phase = 'download'
         trace('http_download', 'start')
         diagnostic('receive_download_start')
@@ -217,7 +229,9 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
                 if not ok:
                     stop()
                     return
-                await _receipt(ws, trace)
+                await _receipt(ws, trace, task_id=download_task_id, on_interrupt=stop)
+                if session.get('state') == 'cancelled':
+                    return
                 phase = 'save'
                 diagnostic('receive_save_start')
                 saved = await materialize_received(saved, diagnostic)
