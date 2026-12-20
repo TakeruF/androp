@@ -171,7 +171,44 @@ def validate(frames, path):
     return task
 
 
-async def beta_receive(client, origin, report, dest, case, approved, saved, *, alternate=False):
+def seed_originals(dest):
+    originals = {dest / name: b'original-' + name.encode() for name, _ in FILES}
+    for path, body in originals.items():
+        with path.open('xb') as target:
+            target.write(body)
+    return originals
+
+
+def check_destination(dest, originals, saved, *, accepted):
+    """Compare the whole directory with the original files and the receiver's actual paths."""
+    expected = set(originals)
+    for path, body in originals.items():
+        require(not path.is_symlink() and path.is_file() and path.stat().st_size == len(body)
+                and path.read_bytes() == body, 'original changed')
+    require(len(saved) == (len(FILES) if accepted else 0), 'saved count')
+    for info, (name, length) in zip(saved, FILES):
+        path = Path(info['path'])
+        offered = dest / name
+        if offered in originals:
+            require(path.suffix == offered.suffix
+                    and re.fullmatch(re.escape(offered.stem) + r' \([1-9][0-9]*\)', path.stem),
+                    'collision name')
+        else:
+            require(path == offered, 'saved name')
+        require(path.parent == dest and path not in expected and not path.is_symlink()
+                and path.is_file(), 'saved path')
+        expected.add(path)
+        digest = hashlib.sha256()
+        for block in ((MEDIA_BODY,) if name == MEDIA_NAME else blocks(length)):
+            digest.update(block)
+        with path.open('rb') as source:
+            require(type(info['bytes']) is int and info['bytes'] == path.stat().st_size == length
+                    and info['sha256'] == hashlib.file_digest(source, 'sha256').hexdigest() == digest.hexdigest(),
+                    'stored SHA-256')
+    require(set(dest.iterdir()) == expected, 'unexpected destination contents')
+
+
+async def beta_receive(client, origin, report, dest, case, approved, saved, *, originals, alternate=False):
     """Run actual selection, TCP opening and file decision. Substitute only loopback routing and the test user's answers."""
     loop = asyncio.get_running_loop()
     local = '127.0.0.1'
@@ -179,7 +216,7 @@ async def beta_receive(client, origin, report, dest, case, approved, saved, *, a
     with socket.socket() as reserve:
         reserve.bind((local, 0))
         port = reserve.getsockname()[1]
-    events, sends, jobs, diagnostics = [], [], [], []
+    events, sends, jobs, diagnostics, receipts = [], [], [], [], []
     # The isolated TLS fixture requires a test-only capability, also for GET.
     original = vivo_receive._client
     def local_client(route, phone, selected):
@@ -217,17 +254,25 @@ async def beta_receive(client, origin, report, dest, case, approved, saved, *, a
             events.append(fields['state'])
             require(not fields.get('device_identifier'), 'unexpected persistent identity')
             if fields['state'] == 'request':
+                offered = tuple(map(tuple, fields.get('offeredFiles', ())))
                 require(fields['count'] == len(FILES) and fields['total'] == sum(n for _, n in FILES)
-                        and fields['name'] == FILES[0][0] and not list(dest.iterdir()), 'file prompt')
-                approved.append(FILES)
+                        and fields['name'] == FILES[0][0] and offered == FILES, 'file prompt')
+                check_destination(dest, originals, saved, accepted=False)
+                approved.append(offered)
                 jobs.append(loop.create_task(app.command(dict(command='decision', id=fields['id'],
                                                               accept=case != 'decline'))))
             if fields['state'] == 'complete':
+                require(fields['count'] == len(FILES) and fields['total'] == fields['completed']
+                        == sum(n for _, n in FILES), 'completion totals')
                 saved.extend(fields['files'])
+            elif fields['state'] in ('declined', 'failed'):
+                saved.extend(fields.get('files', []))
         elif event == 'vivo_candidates' and fields['candidates']:
             handles.extend(fields['candidates'])
         elif event == 'diagnostic':
             diagnostics.append(fields.get('detail'))
+            if fields.get('lan_step') == 'receipt':
+                receipts.append(fields['lan_outcome'])
             require(not any(marker in json.dumps(fields, ensure_ascii=False)
                             for marker in (local, 'abc123', '携帯', 'content://', MEDIA_NAME)), 'private diagnostic')
 
@@ -258,14 +303,23 @@ async def beta_receive(client, origin, report, dest, case, approved, saved, *, a
                 'one offer and return to idle')
         require(events[-1] == {'accept':'complete', 'decline':'declined', 'cut':'failed'}[case],
                 'unexpected beta result ' + events[-1])
+        if originals:
+            require(receipts == (['start', 'ok'] if case == 'accept' else []), 'beta status receipt')
         require(diagnostics.count('vivo_native_alternate_port') == int(alternate), 'port diagnostic')
 
 
-async def replay(root, path, frames, task, case, *, report=None, alternate=False):
+async def replay(root, path, frames, task, case, *, report=None, alternate=False, collisions=False):
     """Replay guest payloads over local TLS. No external network or account."""
-    dest = root.resolve(strict=True) / (('alternate-' if alternate else 'beta-' if report else '') + case)
+    require(not collisions or (report and not alternate), 'collision replay requires standard beta')
+    prefix = 'alternate-' if alternate else 'beta-' if report else ''
+    dest = root.resolve(strict=True) / (prefix + ('collision-' if collisions else '') + case)
     dest.mkdir()
+    originals = seed_originals(dest) if collisions else {}
     approved, downloads, saved, history = [], [], [], []
+    status = dict(taskId=task, type={'decline': '3', 'cut': '2', 'accept': '1'}[case])
+    if case == 'decline':
+        status['reason'] = 'user refuse'
+    expected_status = ('action', 2, 'status', status)
     tls, pin = fixture_tls(root)
 
     async def websocket(request):
@@ -275,7 +329,7 @@ async def replay(root, path, frames, task, case, *, report=None, alternate=False
             await ws.send_str(frame)
             history.append(parse_wire(await ws.receive_str()))
         history.append(parse_wire(await ws.receive_str()))
-        if report and case == 'accept':
+        if report and case == 'accept' and history[-1] == expected_status:
             await ws.send_str('ack:2:status')
         return ws
 
@@ -284,17 +338,16 @@ async def replay(root, path, frames, task, case, *, report=None, alternate=False
         return case != 'decline'
 
     async def download(request):
-        if (case == 'decline' or downloads or approved != [FILES] or len(request.query) != 3
+        downloads.append(0)
+        if (case == 'decline' or len(downloads) != 1 or approved != [FILES] or len(request.query) != 3
                 or dict(request.query) != dict(taskId=task, name='pcsuit', vtime='true')):
             raise web.HTTPForbidden()
-        downloads.append(True)
         reply = web.StreamResponse(headers={'Content-Type': 'application/zip'})
         await reply.prepare(request)
         with path.open('rb') as source:
-            while chunk := source.read(CHUNK):
+            while chunk := source.read(min(CHUNK, CUT - downloads[0]) if case == 'cut' else CHUNK):
                 await reply.write(chunk)
-                if case == 'cut' and source.tell() >= CUT:
-                    break
+                downloads[0] += len(chunk)
         await reply.write_eof()
         return reply
 
@@ -312,28 +365,16 @@ async def replay(root, path, frames, task, case, *, report=None, alternate=False
     # Abort on bind failure. Never send the fixture to an existing listener.
     async with loopback(tls, websocket, download, port=8084 if alternate else 0) as (client, origin):
         if report:
-            await beta_receive(client, origin, report, dest, case, approved, saved, alternate=alternate)
+            await beta_receive(client, origin, report, dest, case, approved, saved,
+                               originals=originals, alternate=alternate)
         else:
             await direct(client, origin)
-    require(approved == [FILES] and len(downloads) == int(case != 'decline'), 'approval')
-    status = dict(taskId=task, type={'decline': '3', 'cut': '2', 'accept': '1'}[case])
-    if case == 'decline':
-        status['reason'] = 'user refuse'
+    expected = [] if case == 'decline' else [CUT if case == 'cut' else path.stat().st_size]
+    require(approved == [FILES] and downloads == expected, 'approval and download')
     require(history == [('ack', 0, 'versionNegotiation', {'version': 1, 'threadLimit': 5}),
-                        ('ack', 1, 'sendRequest', {'versions': [1]}), ('action', 2, 'status', status)],
+                        ('ack', 1, 'sendRequest', {'versions': [1]}), expected_status],
             'receiver status')
-    if case != 'accept':
-        require(not saved and not list(dest.iterdir()), 'partial file')
-        return history[-1][3]
-    require(len(saved) == len(FILES) == len(list(dest.iterdir())), 'saved count')
-    for info, (name, length) in zip(saved, FILES):
-        digest = hashlib.sha256()
-        for block in ((MEDIA_BODY,) if name == MEDIA_NAME else blocks(length)):
-            digest.update(block)
-        with (dest / name).open('rb') as source:
-            require(Path(info['path']) == dest / name and info['bytes'] == length and
-                    info['sha256'] == hashlib.file_digest(source, 'sha256').hexdigest() == digest.hexdigest(),
-                    'stored SHA-256')
+    check_destination(dest, originals, saved, accepted=case == 'accept')
     return history[-1][3]
 
 
@@ -396,6 +437,7 @@ def run(guest, codec, work, *, openings=None):
         for case in ('decline', 'cut', 'accept'):
             asyncio.run(replay(root, path, frames, task, case))
             asyncio.run(replay(root, path, frames, task, case, report=report))
+            asyncio.run(replay(root, path, frames, task, case, report=report, collisions=True))
             if openings is not None:
                 mixed = dict(report, connection=openings[8084])
                 asyncio.run(replay(root, path, frames, task, case, report=mixed, alternate=True))
@@ -403,5 +445,7 @@ def run(guest, codec, work, *, openings=None):
         if openings is not None:
             print('vivo combined fixture: ConnBase 3080 opening, PD2224 archive, port 8084, '
                   'approval, transfer and diagnostic verified on loopback', flush=True)
+        print('vivo beta collisions: 3 originals intact, decline/cut clean, 3 renamed files read back, '
+              'status 3/2/1 and loopback receipt verified', flush=True)
         print('vivo beta: selected query, ConnBase reply, WSS, explicit decision, pinned HTTPS and engine state passed', flush=True)
         print('vivo PC: pinned loopback, 100 MiB + empty + 13 B MediaStore, readback SHA-256 and status 1', flush=True)

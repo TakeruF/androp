@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Offline controls for the PC guest verifier, independent of APK availability."""
 import base64
+import hashlib
 from pathlib import Path
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/research'))
 import vivo_pc_guest as guest
+from android_files import receive_vivo_pc_archive
 from engine import wire
 from test_vivo_pc_archive import pc_zip
 from test_vivo_connbase import fixture
@@ -57,6 +59,9 @@ class VivoGuestTests(unittest.IsolatedAsyncioTestCase):
                          b''.join(guest.blocks(size))) for name, size in self.files[:2]]
         self.entries.append(('content://media/external_primary/downloads/123', guest.MEDIA_BODY))
         self.path.write_bytes(pc_zip(self.entries))
+        self.report = dict(query='M-SEARCH * HTTP/1.1\r\nopenId:\r\ndeviceId:abc123\r\n'
+                                 'Service:com.vivo.share.CONNECT_PC\r\n\r\n',
+                           connection=base64.b64encode(fixture()).decode('ascii'))
 
     async def test_verifier(self):
         self.assertEqual(guest.validate(self.frames, self.path), self.task)
@@ -83,8 +88,77 @@ class VivoGuestTests(unittest.IsolatedAsyncioTestCase):
             await guest.replay(self.root, self.path, self.frames, self.task, case)
 
     async def test_beta_replay(self):
-        report = dict(query='M-SEARCH * HTTP/1.1\r\nopenId:\r\ndeviceId:abc123\r\n'
-                            'Service:com.vivo.share.CONNECT_PC\r\n\r\n',
-                      connection=base64.b64encode(fixture()).decode('ascii'))
         for case in ('decline', 'cut', 'accept'):
-            await guest.replay(self.root, self.path, self.frames, self.task, case, report=report)
+            await guest.replay(self.root, self.path, self.frames, self.task, case, report=self.report)
+
+    async def test_beta_replay_with_existing_files(self):
+        for case, code in [('decline', '3'), ('cut', '2'), ('accept', '1')]:
+            with self.subTest(case=case):
+                status = await guest.replay(self.root, self.path, self.frames, self.task, case,
+                                            report=self.report, collisions=True)
+                self.assertEqual(status['taskId'], self.task)
+                self.assertEqual(status['type'], code)
+                dest = self.root / ('beta-collision-' + case)
+                expected = {name: b'original-' + name.encode() for name, _ in self.files}
+                if case == 'accept':
+                    expected.update(zip(('送信 (1).bin', 'empty (1).txt', 'media (1).txt'),
+                                        (body for _, body in self.entries), strict=True))
+                self.assertEqual({p.name: p.read_bytes() for p in dest.iterdir()}, expected)
+
+    async def test_beta_collision_rejects_valid_zip_with_wrong_content(self):
+        # Both the ZIP CRC and the receiver's digest describe the altered bytes.
+        name, body = self.entries[0]
+        self.path.write_bytes(pc_zip([(name, b'x' + body[1:]), *self.entries[1:]]))
+        self.assertEqual(guest.validate(self.frames, self.path), self.task)
+        with self.assertRaisesRegex(ValueError, 'stored SHA-256'):
+            await guest.replay(self.root, self.path, self.frames, self.task, 'accept',
+                               report=self.report, collisions=True)
+
+    async def test_collision_readback_checks_disk_and_completion_independently(self):
+        dest = self.root.resolve() / 'received'
+        dest.mkdir()
+        originals = guest.seed_originals(dest)
+        # Force one different suffix so the verifier must follow the reported path.
+        busy = dest / 'empty (1).txt'
+        originals[busy] = b'busy'
+        busy.write_bytes(originals[busy])
+
+        async def chunks():
+            with self.path.open('rb') as source:
+                while block := source.read(guest.CHUNK):
+                    yield block
+
+        saved = []
+        await receive_vivo_pc_archive(chunks(), self.root / 'spool', dest, len(self.files),
+                                      self.request['totalSize'], lambda *_: None, saved,
+                                      expected_files=self.files)
+        self.assertEqual(Path(saved[1]['path']), dest / 'empty (2).txt')
+        guest.check_destination(dest, originals, saved, accepted=True)
+        for change in [dict(path=str(dest / 'empty.txt')), dict(path=saved[0]['path']),
+                       dict(bytes=1), dict(sha256=saved[0]['sha256'])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                guest.check_destination(dest, originals, [saved[0], saved[1] | change, saved[2]], accepted=True)
+        media = Path(saved[2]['path'])
+        altered = b'x' * len(guest.MEDIA_BODY)
+        media.write_bytes(altered)
+        with self.assertRaises(ValueError):
+            guest.check_destination(dest, originals, saved, accepted=True)
+        saved[2]['sha256'] = hashlib.sha256(altered).hexdigest()
+        with self.assertRaises(ValueError):
+            guest.check_destination(dest, originals, saved, accepted=True)
+
+    async def test_no_save_checks_existing_contents_and_unreported_leftovers(self):
+        dest = self.root.resolve() / 'received'
+        dest.mkdir()
+        originals = guest.seed_originals(dest)
+        guest.check_destination(dest, originals, [], accepted=False)
+        with self.assertRaises(ValueError):
+            guest.check_destination(dest, originals, [dict(path=str(dest / 'empty.txt'))], accepted=False)
+        original = dest / 'empty.txt'
+        original.write_bytes(b'x' * len(originals[original]))
+        with self.assertRaises(ValueError):
+            guest.check_destination(dest, originals, [], accepted=False)
+        original.write_bytes(originals[original])
+        (dest / '.anDrop-partial').mkdir()
+        with self.assertRaises(ValueError):
+            guest.check_destination(dest, originals, [], accepted=False)
