@@ -41,7 +41,7 @@ if BETA:
  elif XIAOMI_BETA:
   BUILD, BETA_DIR, BETA_SUFFIX='14031','xiaomi-beta','-xiaomi-beta.2'
  else:
-  BUILD, BETA_DIR, BETA_SUFFIX='14029','vendor-beta','-beta'
+  BUILD, BETA_DIR, BETA_SUFFIX='14036','vendor-beta','-beta'
  BUNDLE_ID=CONFIG['bundle_identifier']+'.beta'
  FINAL=ROOT/'build'/BETA_DIR/'anDrop Beta.app'
 if RADIO_LAB and (not APP_STORE or BUNDLE_ID==CONFIG['bundle_identifier']):
