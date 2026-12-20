@@ -144,7 +144,14 @@ class VivoReceiver:
     def _available(self):
         return self.enabled and not self.engine.busy and not self.engine.trusted_only
 
-    def _publish(self):
+    def _publish(self, *, discovered=False):
+        # A second scan can fit entirely inside the 30 s wait for the first
+        # PC selection. Keep its normal lease, but don't offer another Allow
+        # Once while the previous listener is still active.
+        if self._opening is not None:
+            return
+        if discovered:
+            self._diagnostic('query')
         # Local UI only. Never put these addresses in diagnostics or history.
         self.emit('vivo_candidates', candidates=[dict(id=item.token, address=item.phone)
                                                   for item in self._queries.values()])
@@ -163,7 +170,7 @@ class VivoReceiver:
             self._publish()
 
     def _observe(self, data, source, link, links):
-        if not self._available() or self._opening is not None or source[1] != VIVO_DISCOVERY_PORT:
+        if not self._available() or source[1] != VIVO_DISCOVERY_PORT:
             return
         sender = share_query_sender(data)
         phone = source[0]
@@ -177,8 +184,7 @@ class VivoReceiver:
         if old is None and len(self._queries) >= _MAX_CANDIDATES:
             return
         self._queries[phone] = _Query(secrets.token_hex(16), phone, sender, link, time.monotonic() + _TTL)
-        self._diagnostic('query')
-        self._publish()
+        self._publish(discovered=True)
 
     def sync(self, *, enabled):
         enabled = enabled is True and not self.engine.busy and not self.engine.trusted_only
@@ -515,7 +521,9 @@ class VivoReceiver:
         # connection was cancelled inside the diagnostic debounce interval.
         self._logged.clear()
         self._clear()
-        self._opening = asyncio.create_task(self._open(item, self._udp, allow_offer is True))
+        sock = self._udp
+        result = None
+        self._opening = asyncio.create_task(self._open(item, sock, allow_offer is True))
         try:
             result = await self._opening
         except asyncio.CancelledError:
@@ -533,6 +541,14 @@ class VivoReceiver:
         except _NETWORK_ERRORS as error:
             result = _failure(error)
         finally:
+            # A short frame timeout can occur while the original search is
+            # still fresh. Don't re-offer its trailing datagrams, or carry a
+            # queued prompt into a transfer or across a stop.
+            if (result == 'timeout' and self._available() and self._udp is sock
+                    and time.monotonic() >= item.expires):
+                self._expire()
+            else:
+                self._queries.clear()
             self._opening = None
         if isinstance(result, ShareRequest):
             # A transfer reserves the engine and stops the UDP watcher. Detach
@@ -545,6 +561,8 @@ class VivoReceiver:
             await receive_share(self.engine, self.emit, item.link, item.phone, request=result)
             return
         self._progress(result)
+        if self._queries:
+            self._publish(discovered=True)
 
     async def _valid(self, item, sock):
         links = await asyncio.to_thread(interfaces)
