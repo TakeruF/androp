@@ -269,6 +269,7 @@ def network_request(address):
 META_INFO = 0xFFFF0002
 META_ACK = 0xFFFF0008
 META_ACK_TEXT = b"META_DEVICE_INFO_ACK\0"
+META_PEER_FIRST_SECONDS = 1.0
 
 
 def decode_channel(data, key):
@@ -298,14 +299,32 @@ def channel_frame(key, header, plain, sequence):
     return auth.frame(21, sequence, inner + payload)
 
 
+def meta_info(node_id, display_name):
+    return json.dumps({"DEVICE_NAME": display_name, "DEVICE_TYPE_ID": 12,
+                       "META_NODE_ID": node_id, "FLAG": 100}, separators=(",", ":")).encode()
+
+
+def initiate_meta(process, result, deadline):
+    # A receiver can wait for sender metadata. Give receiver-first devices
+    # priority, including when only part of their first frame is readable.
+    # Never consume a partial frame or extend the existing offer deadline.
+    if (result.get("key_challenge", {}).get("aes_gcm_tag_verified") is not True
+            or not result.get("receiver_accepted") or not result.get("logical_lan_sent")
+            or not result.get("logical_peer_matches_test_phone")
+            or result.get("pc_metadata_sent") or result.get("metadata_ack_sent")
+            or deadline - time.monotonic() <= META_PEER_FIRST_SECONDS):
+        return False
+    readable, _, _ = select.select([process.stdout], [], [], META_PEER_FIRST_SECONDS)
+    return not readable and time.monotonic() < deadline
+
+
 def meta_reply(header, plain, node_id, display_name='anDrop LAN Probe'):
     if header[0] == META_INFO:
         value = json.loads(plain.removesuffix(b"\0"))
         expected = {"DEVICE_NAME": str, "DEVICE_TYPE_ID": int, "META_NODE_ID": str, "FLAG": int}
         if not isinstance(value, dict) or any(type(value.get(k)) is not t for k, t in expected.items()):
             raise ValueError("invalid MetaNode device info")
-        return json.dumps({"DEVICE_NAME": display_name, "DEVICE_TYPE_ID": 12,
-                           "META_NODE_ID": node_id, "FLAG": 100}, separators=(",", ":")).encode()
+        return meta_info(node_id, display_name)
     if header[0] == META_ACK and plain == META_ACK_TEXT:
         return META_ACK_TEXT
     return None
@@ -590,6 +609,25 @@ def summarize_channel(data, key):
     return summary
 
 
+def failure_state(error):
+    """Only pass finite metadata to the app, even in the temporary state file."""
+    name = next((cls.__name__ for cls in (
+        TimeoutError, PermissionError, FileNotFoundError, ConnectionRefusedError, ConnectionAbortedError,
+        ConnectionResetError, BrokenPipeError, ConnectionError, OSError, ValueError)
+        if isinstance(error, cls)), 'OtherError')
+    state = {'status': 'incomplete', 'error_type': name}
+    if isinstance(error, OSError) and type(error.errno) is int and -65535 <= error.errno <= 65535:
+        state['errno'] = error.errno
+    elif type(error) is ValueError and error.args and type(error.args[0]) is str:
+        # Preserve the runtime's transport-interrupted decision. Never copy a
+        # message, even if a parser were to include a filename or an endpoint.
+        for marker in ('deadline', 'closed', 'incomplete frame'):
+            if marker in error.args[0]:
+                state['error_reason'] = marker
+                break
+    return state
+
+
 def main():
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -610,6 +648,8 @@ def main():
     parser.add_argument('--send-file', type=Path, action='append', help='explicit local file; files within DFile wire ranges, streamed from disk')
     parser.add_argument('--display-name', default='anDrop LAN Probe')
     parser.add_argument('--identity-key', type=Path, help='owner-only RSA key naming this Mac across runs; created if absent')
+    parser.add_argument('--protocol-v2-identity', action='store_true',
+                        help='match the byte order of the local discovery and receive identity')
     args = parser.parse_args()
     if not 1 <= len(args.display_name) <= 100 or any(ord(c) < 32 for c in args.display_name):
         parser.error('invalid display name')
@@ -662,7 +702,10 @@ def main():
     public_der = private_key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     digest = auth.key_hash(public_der)
     device_hash = digest[:8].hex().upper().encode()
-    identity = "".join(f"{word:04X}" for word in struct.unpack("<HHH", digest[:6]))
+    # The existing sender's little-endian word order is already tested on
+    # current phones. Some receivers compare the six individual hash bytes.
+    identity = (auth.protocol_v2_identity(public_der) if args.protocol_v2_identity else
+                "".join(f"{word:04X}" for word in struct.unpack("<HHH", digest[:6])))
     # Authentication and preview channels can be quiet while a large file flows
     # on its separate socket. The DATA sender enforces its own 60 s idle limit.
     control_idle = '86400' if batch else str(args.seconds + 5)
@@ -714,6 +757,16 @@ def main():
                 print(json.dumps(result["responses"][-1]), flush=True)
                 header, plain = decode_channel(raw, keys[0])
                 reply = meta_reply(header, plain, node_id, args.display_name)
+                if result.get("pc_metadata_initiated") and not result.get("metadata_ack_sent"):
+                    if header[0] == META_INFO:
+                        # Validate the encrypted peer information above, but
+                        # do not echo our own information a second time.
+                        result["peer_metadata_verified"] = True
+                        save()
+                        continue
+                    if not (header[0] == META_ACK and reply == META_ACK_TEXT
+                            and result.get("peer_metadata_verified")):
+                        raise ValueError("incomplete metadata exchange")
                 if reply is None:
                     value = json.loads(plain.removesuffix(b"\0"))
                     if header[0] == 0xffff0004 and header[1] == 16 and header[3] == 1 and value.get("CODE") == 3:
@@ -843,6 +896,15 @@ def main():
                     result["logical_peer_matches_test_phone"] = matches
                     if not matches:
                         raise ValueError("logical peer does not match explicit LAN test phone")
+            if body == logical_connection(args.peer_ip) and initiate_meta(process, result, deadline):
+                # These fields identify this client only. The name was already
+                # sent in the offer and the node ID is public-key-derived or
+                # session-random. No filename, local path or LAN credentials.
+                send(channel_frame(keys[0], (META_INFO, 5, 0, 0, 0),
+                                   meta_info(node_id, args.display_name), sequence))
+                sequence += 1
+                result["pc_metadata_sent"] = True
+                result["pc_metadata_initiated"] = True
             save()
             print(json.dumps(result["responses"][-1]), flush=True)
     except FixtureCancelled:
@@ -850,9 +912,7 @@ def main():
         if args.cancel_via_bytes:
             cancel_bytes(byte_process, device_hash, keys[0], keys[1], result, save, sender=True)
     except (OSError, ValueError) as error:
-        result.update(status="incomplete", error_type=type(error).__name__)
-        if type(error) is ValueError:
-            result["error_reason"] = str(error)
+        result.update(failure_state(error))
     finally:
         if (keys and result.get("receiver_accepted") and not result.get("dfile_transfer_done_received")
             and result.get("status") != "receiver_declined_or_cancelled" and not result.get('byte_cancel_attempted')):

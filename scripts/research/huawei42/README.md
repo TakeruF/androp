@@ -1,0 +1,78 @@
+# 市販版 HarmonyOS 4.2 の華為共有と anDrop Beta
+
+[14029 の接続制御と転送試験](onehop.md)に、純正ライブラリを使った統合試験と、実機の初回認証に必要な条件を記録した。以下の探索とベータ検証は 14028 の記録。
+
+2026-12-19 JST。中国向け Pura 70 Pro / Pro+ の純正「华为分享」と、同じ LAN の Mac の組み合わせを調べた。**純正の探索処理で PC の候補を登録できた。実機の共有先一覧、承認画面、ファイルの送受信は未確認。** HarmonyOS 4.0 など別の版に同じ処理があるかも未確認。
+
+## 調べたファイル
+
+[公開された復帰パッケージの所在](https://hu60.cn/q.php/bbs.topic.106435.html)から、[Huawei 配信元のファイル一覧](https://update.dbankcdn.com/download/data/pub_13/HWHOTA_hota_900_9/c4/v3/W1Zt1qRYST6VkLFQowT1ZQ/full/filelist.xml)と同じディレクトリの `update_full_base.zip` を取得した。ファームウェアを端末に書き込む作業はしていない。
+
+- ZIP は 6,004,774,277 バイト。SHA-256 は `2760e78caa71c67d8f931c2bb9b5b2927d6bcd25f2d33c6d1e85598a6879407c`。内部の UPDATE.APP は 7,203,610,524 バイト、SHA-256 は `082aff495b99dd91f98f6e5c44e4cb91e289dbda377c5efc46fde8c84b2eee4a`。
+- UPDATE.APP 内の BASE_PACKAGE_INFO は versionCode 10420185、RollBack、HBN-AL00 / AL10 / AL80。PACKAGE_TYPE は HBN-LGRP1-CHN 104.2.0.185、2024-10-12。対象機種は[華為の型番表](https://consumer.huawei.com/cn/support/content/zh-cn00447891/)で照合した。
+- SYSTEM 内の HwNearby は `com.huawei.nearby` 4.2.0.019、Huawei Share は `com.huawei.android.instantshare` 14.2.0.110。Hicom は `com.huawei.systemserver` の split 6.0.0.10。APK 3 本の v2 署名を検証し、署名証明書の SHA-256 がいずれも `603ac6a57e2023e00c9c93bb539ca653df3003eba4e92ea1904ba4aaa5d938f0` であることを確認した。別ファイルの VDEX と共有ライブラリは ZIP 全体、SYSTEM と個別ハッシュで管理する。
+- [extract.py](extract.py) に固定版の領域と当初の 9 ファイルの SHA-256（14029 で計 30 ファイルに拡張） を記載。初回のストリーム抽出と、分割 ZIP からの再抽出で APK 2 本と VDEX 3 本が一致した。後から足したフレームワーク、Hicom、共有ライブラリ 2 本も再抽出で一致した。検証済みファイルはローカルの `build/rom-huawei-42/verified/` にだけ必要で、ベータの配布物には含めない。
+
+## 共有画面から LAN 探索まで
+
+以下は同じ版からの静的な確認。ファイル名と行番号は末尾の手順で生成する smali を基準とする。
+
+1. HuaweiShare の `com/huawei/android/hwshare/common/d` は IDTCPService の publish と subscribe を使う。HwNearby の `com/huawei/nearby/DTCP/f$a` 253–274 と `DTCP/f` 1626–1635 を経由し、`controller/NearbyController` と `j/g` が通常の共有について BLE と CoAP を開始する。PC も通常のファイル共有の候補。共有先タップ後は sendFileByPackageName。受信の承認はプレビューが届いた後に行う。
+2. `ohos/softbus/discovery/protocol/format/product/share/a`（ShareCoapFormat）330–377、393–702 は shareCapability と `com.huawei.android.instantshare+hwshare` を使用。通常探索ではサービス固有の businessType 指定がない。SoftNet の HwConnection と Hicom の NearFieldManager を経由する。Hicom の同クラス 1571–1706 は能力の配列が 1 要素で該当ビットを含むことを求める。共有は bit 8 で、単独なら [256]。
+3. この版の libnstackx_ctrl.so の /device_discover は 0xeecc–0xeee0 で自分または相手の bType が 3 なら処理を中止する。通常の探索は bType 0、mode 1。0x1061c–0x10708 に探索と応答の違いがある。新しい公開版 nStackX を基にした[種別 3 の経路](../huawei-legacy-14025.md)と区別する。
+4. 同ライブラリ 0x10880–0x110b0、0x16c74–0x16dac はネットワーク上の wlanIp を内部の wifiIpAddr に変換し、extendServiceData を内部の reservedInfo に渡す。拡張文字列は 1–127 バイト。ShareCoapFormat は summary を大文字の 16 進表現で組み立てる。ShareFormatUtils.e（412–595）には 20 バイトの乱数を使う経路がある。
+5. ShareCoapFormat.f（718–1006）は端末側の回線評価、内部 JSON、相手の電波強度を検査する。相手の RSSI が未指定または −127 ならその閾値検査を省略する。それ以外は −65 より大きい値が必要。端末自身の電波、接続状態、チャネルの混み具合も別途評価されるため、同じ SSID でも探索の成立は保証されない。
+
+## どこで失敗したか
+
+ShareCoapFormat.f は SUMMARY を null と比較するが、DiscStructure.getString（1507 行以降）は項目がない場合に空文字列を返す。ここは通過する。次に `ohos/softbus/discovery/service/d$b` が渡す Bundle を `com/huawei/nearby/j/f`（607–834）が直接読むと、欠落した SUMMARY は null になる。これを CoapDevice、InnerNearbyDevice、DeviceStore の順に渡すと、`controller/d.g`（793–817）のマップ検索で登録できない。
+
+[run.sh](run.sh) は使い捨ての Android ゲストで検証する。ネットワーク権限なし、機内モード、IPv4 と IPv6 の外部ルートなしを確認した後で実行した。入力は [anDrop の実装](../../../Sources/huawei_runtime.py)で生成した探索パケット。旧版は 14027 の拡張文字列を固定した。両版の ZIP 内の huawei_runtime のコードと対応する試験用ソースのコンパイル結果も照合した。
+
+[Select.java](Select.java) が ROM の VDEX から選択したメソッドの命令を DEX に再収録する。ShareCoapFormat、DiscStructure、CoapDevice の種別変換と DeviceStore の検索・登録は純正の処理を使う。[試験側](guest/Probe.java) がネイティブ層の JSON 変換、回線評価の入力、ログ出力、メソッド間の受け渡しを担当する。システムサービス全体や無線機を再現する試験ではない。
+
+| 入力 | Android API 36、37 共通の結果 |
+|---|---|
+| 14027、および修正版から summary だけを除いたもの | 最初の解析を通過後、DeviceStore.g の登録前検索でキーが欠落 |
+| 14027 に summary だけを追加 | PC として登録、同一キーで再取得 |
+| 14028 の待受通知、個別応答、探索要求 | いずれも type 12 が内部種別 3 の PC として登録、再取得 |
+| 内部の IP または拡張文字列が欠落 | JSON 処理で除外 |
+| 端末が回線不良と判定 | ローカル回線の検査で除外 |
+| 相手の RSSI が −65、−64、−127 | 順に除外、登録、登録 |
+
+12 条件を各環境で実行。実機の画面表示や接続成功を意味しない。記録は `build/rom-huawei-42/guest-36.log` と `guest-37.log`。
+
+## 14028 の変更と残る接続処理
+
+- ベータで「全員」に公開し、受信できる間だけ既存の種別 0 の探索・通知・返信に一時的な summary を付ける。待受中は値を共通にし、待受終了時に破棄する。信頼判定には使わない。この経路では実測していない電波強度を送らない。公開を停止した場合は公開時の返信を再送しない。旧来の種別 3、5 と通常版の送信形式は維持する。
+- 純正側の `j/g` 1984–1996 は相手の deviceId と共有モジュールを使って HwConnection.connectDevice を呼ぶ。libnf_onehop.so の 0x35f38 以降で同じ LAN 上のアドレスを探せる。libnstackx_ctrl.so の 0xe998 と 0xe158 では UDP 5684 の /service_msg が制御用。libnf_onehop.so の 0x2a45c–0x2a488 では StartServerOK が通知したポートを DMsg 接続に使う。探索データにファイル転送用の固定ポートが含まれるとは限らない。
+- **この版にはその制御交渉と DMsg 転送を実装していない。** 従来の直接接続による模擬往復は別の経路。スマホから Mac へは、共有先表示後に /service_msg が届くかが次の確認点。Mac からスマホへは、ポートなしの応答を受けてもポートを推測して送信先にしない。Wi-Fi の変更、QR、追加アプリ、個別のテスト用画面は不要。端末自身が転送中に Wi-Fi を維持するかは未検証。
+- 診断の `huawei_service_msg_seen` は同一 LAN の送信元から制御用のパスを受けたこと、`huawei_summary_no_port` は共有の summary がありポート指定のない応答形式を表す。他機能から同形の通信が来る可能性があり、当該スマホの操作との因果や認証成功は示さない。BLE の `ble_nearby_v9`、`ble_nearby_v9_extended` は通常広告と拡張応答の観測を分ける。ログに summary、制御本文、無線識別子を記録しない。
+
+## ベータの検証記録
+
+試験で使った Mac のコードは [huawei_runtime.py](../../../Sources/huawei_runtime.py)。[通常の待受と探索の回帰試験](../../../tests/test_huawei_native_compat.py)、[診断と宛先の分離](../../../tests/test_huawei_lan_shapes.py)、[BLE 信号の判定](../../../tests/test_huawei_nearby_signals.py)を含む Python 1,318 件、Swift 131 件が通過した。100 MiB の模擬往復は anDrop 同士の既存の直接転送を調べるもので、4.2 純正の転送経路は試験していない。
+
+本体と共有拡張は 1.4.0（14028）、Apple Silicon、macOS 14 以上、ローカル署名、未公証。ZIP を展開して App Sandbox、署名、同梱プログラム 72 本の対象 OS とアーキテクチャ、オフライン自己診断を確認した。配布用 ZIP の SHA-256 は `cc3017f571ab043acee755d1409a017cbc1f5e3acd1fbbc51add023c4788f3bd`。ローカルのログは `build/rom-huawei-42/` の `extract-nine.log`、`verified-packages.log`、`python-14028.log`、`swift-14028.log`、`package-14028.log`。
+
+## 追試
+
+JDK 17、Android SDK の cmdline-tools（Baksmali 3.0.3）と build-tools 36.0.0、dump.erofs、既存の anDrop ビルド環境を使用。配布 ZIP または分割ファイルには SHA-256 固定の同一版が必要。実測した入力は 16 MiB 単位の分割ファイルで、ファイル名は ota- の後に先頭バイトのオフセットを 10 桁の十進数で付ける。再展開先には新規のディレクトリを指定する。
+
+```sh
+python3 scripts/research/huawei42/extract.py /path/to/update_full_base.zip build/hbn-replay
+sdk="$HOME/Library/Android/sdk"
+out=$(mktemp -d)
+jar="$sdk/cmdline-tools/latest/lib/apkanalyzer-classpath.jar"
+javac -cp "$jar" -d "$out" scripts/research/huawei42/Decode.java
+for name in HuaweiShare HwNearby nearbysdk; do
+    java -cp "$jar:$out" Decode "build/hbn-replay/$name.vdex" 64 "$out/$name"
+done
+for apk in build/hbn-replay/*.apk; do
+    "$sdk/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
+    "$sdk/build-tools/36.0.0/aapt2" dump badging "$apk" | head -1
+done
+for api in 36 37; do
+    bash scripts/research/huawei42/run.sh build/hbn-replay "$api" || exit 1
+done
+```

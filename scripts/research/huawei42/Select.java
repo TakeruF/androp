@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copy only the discovery parser and its data types from the verified compact DEX.
+// No Huawei code is loaded on the host. No services or app entry points are selected.
+import com.android.tools.smali.dexlib2.Opcodes;
+import com.android.tools.smali.dexlib2.dexbacked.CDexBackedDexFile;
+import com.android.tools.smali.dexlib2.iface.Method;
+import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef;
+import com.android.tools.smali.dexlib2.writer.io.FileDataStore;
+import com.android.tools.smali.dexlib2.writer.pool.DexPool;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+class Select {
+    public static void main(String[] args) throws Exception {
+        var data = Files.readAllBytes(Path.of(args[0]));
+        var api = Opcodes.forApi(29);
+        var input = new CDexBackedDexFile(api, Arrays.copyOfRange(data, 64, data.length));
+        var pool = new DexPool(api);
+        String base = "Lohos/softbus/discovery/";
+        String fields = base + "protocol/discstructure/";
+        var names = new HashSet<>(List.of(
+            base + "common/DiscType;", base + "common/DiscType$a;",
+            fields + "DiscStructure;", fields + "DiscStructure$a;", fields + "CoapFieldStructure;",
+            base + "protocol/format/product/share/a;", "Lb/a/b/b/d/b/a;", "Lcom/huawei/nearby/m/b;"
+        ));
+        // Retain the actual hex decoder, store and model operations only. Do
+        // not pull in unrelated utility initialization or any transport code.
+        var selections = new HashMap<>(Map.of(
+            "util/Util", Set.of("U"),
+            "controller/d", Set.of("<clinit>", "a", "b", "g"),
+            "controller/e", Set.of("<init>", "a", "D"),
+            "ble/advstack/d", Set.of("<init>", "I", "j"),
+            "l/c/b", Set.of("<init>"), "l/g/g", Set.of("<init>")
+        ));
+        String prefix = "Lcom/huawei/nearby/";
+        for (var cls : input.getClasses()) {
+            if (names.remove(cls.getType())) pool.internClass(cls);
+            if (!cls.getType().startsWith(prefix)) continue;
+            var keep = selections.remove(cls.getType().substring(prefix.length(), cls.getType().length() - 1));
+            if (keep == null) continue;
+            var methods = new ArrayList<Method>();
+            for (var method : cls.getMethods()) {
+                if (keep.contains(method.getName())) methods.add(method);
+            }
+            pool.internClass(new ImmutableClassDef(cls.getType(), cls.getAccessFlags(), cls.getSuperclass(),
+                cls.getInterfaces(), cls.getSourceFile(), cls.getAnnotations(), cls.getFields(), methods));
+        }
+        if (!names.isEmpty() || !selections.isEmpty()) throw new IllegalStateException("Missing types");
+        var out = new FileDataStore(new File(args[1]));
+        try {
+            pool.writeTo(out);
+        } finally {
+            out.close();
+        }
+    }
+}

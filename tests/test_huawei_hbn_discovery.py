@@ -1,0 +1,519 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""HBN 4.2 discovery at the Mac adapter boundary, entirely in memory."""
+import base64
+import json
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+from test_huawei_discovery_legacy import Engine, HOST, LOCAL, mobile, runtime
+from test_huawei_native_compat import record
+from test_huawei_onehop import EXT, ID, START, announce
+
+
+def direct(**changes):
+    # HBN CoapResponseService uses NON, no coapUri or seqNo. The mobile()
+    # fixture normally constructs the OpenHarmony 4.0 CON response instead.
+    packet = announce(**({'mode': 0} | changes))
+    return b'\x50' + packet[1:]
+
+
+class HbnDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
+        self.clock = self.enterContext(patch.object(runtime, 'time'))
+        self.clock.monotonic.return_value = 10
+        self.engine = Mock(huawei_enabled=True, scan_enabled=True, discovering=False, brand_hints={},
+                           huawei_sender_at=None, trusted_only=False, busy=False, _observer_sleep=False,
+                           picker_token=object())
+        self.engine.name = 'anDrop'
+        self.share = runtime.HuaweiRuntime(self.engine, Mock())
+        self.share.enabled, self.share.local = True, LOCAL
+        self.share.identity, self.share.listener, self.share.port = 'A' * 64, Mock(), 12345
+
+    def deliver(self, packet, host=HOST):
+        self.share.emit.reset_mock()
+        self.share.datagram(record(packet, host))
+        return [(c.kwargs['host'], base64.b64decode(c.kwargs['data']))
+                for c in self.share.emit.call_args_list if c.args == ('huawei_datagram',)]
+
+    def search(self):
+        self.engine.discovering = True
+        self.share.announce()
+
+    def assert_no_tcp(self):
+        self.assertEqual(self.share.visible_peers(), [])
+        self.assertNotIn(HOST, self.share.incoming_queries)
+        self.assertEqual(self.share._incoming_candidates(HOST), [])
+        self.assertFalse(self.share.active)
+        self.assertFalse(self.share.senders)
+
+    def test_mobile_search_is_only_a_share_query_even_with_other_service_metadata(self):
+        self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, Mock())
+        for service in ('', 'role:other', 'port:33651,', 'role:other,port:33651'):
+            with self.subTest(service=service):
+                self.clock.monotonic.return_value += 3
+                replies = self.deliver(announce(serviceData=service))
+                self.assert_no_tcp()
+                self.share._awaiting_discovery.event.set.assert_not_called()
+                (destination, reply), = replies
+                self.assertEqual((destination, reply[:2]), (HOST, b'\x50\x02'))
+                self.assertTrue(reply[4:].startswith(b'\x3c' + HOST.encode() + b'\x8d\x02device_discover\xff'))
+                body = json.loads(reply.split(b'device_discover\xff', 1)[1][:-1])
+                self.assertEqual((body['bType'], body['mode'], body['type']), (0, 10, 12))
+                self.assertNotIn('coapUri', body)
+                self.assertIn('summary:', body['extendServiceData'])
+                self.assertFalse(self.share._legacy_pending)
+                self.assertEqual(self.deliver(announce(serviceData=service)), [])
+        request = START.post(ID, LOCAL.address)
+        self.assertEqual(self.deliver(request), [(HOST, b'\x60\x41' + request[2:4])])
+        self.assert_no_tcp()
+
+    def test_shared_service_port_is_not_a_dmsg_or_tcp_endpoint(self):
+        self.search()
+        for service in ('port:33651,', 'tag:other,port:33651', 'tag:other', ''):
+            with self.subTest(service=service):
+                self.engine.picker_token = object()
+                self.search()
+                self.engine.scan_diagnostic.reset_mock()
+                outbound = self.deliver(direct(serviceData=service))
+                self.assert_no_tcp()
+                self.assertEqual(outbound, [])
+                self.assertTrue(self.share.onehop_visible())
+                if 'port:' in service:
+                    self.assertNotIn('huawei_summary_no_port', repr(self.engine.scan_diagnostic.call_args_list))
+        self.assertNotIn(EXT, repr(self.share.emit.call_args_list))
+
+    def test_mode_one_direct_non_is_not_a_broadcast_query(self):
+        self.search()
+        packet = direct().replace(b'"mode":0', b'"mode":1', 1)
+        self.assertEqual(self.deliver(packet.replace(LOCAL.address.encode(), HOST.encode(), 1)), [])
+        self.assertFalse(self.share.onehop_visible())
+        self.assertEqual(self.deliver(packet), [])
+        self.assertTrue(self.share.onehop_visible())
+        self.assert_no_tcp()
+        self.engine._observer_sleep = True
+        self.share.sync_nearby_visibility()
+        self.engine._observer_sleep = False
+        self.deliver(packet)
+        self.assertFalse(self.share.onehop_visible())
+        self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+
+    def test_ambiguous_hbn_fields_do_not_fall_through_to_legacy_port(self):
+        self.search()
+        for changes in ({'extendServiceData': EXT + ',nbVer:8'}, {'extendServiceData': EXT + ',' + EXT},
+                        {'extendServiceData': EXT[:-9] + ',nbVer:9'}, {'capabilityBitmap': [256, 1]},
+                        {'deviceId': 'X' * 96}, {'devicename': 'a' * 64}, {'bData': 'other'}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.deliver(direct(serviceData='port:12345', **changes)), [])
+                self.assertFalse(self.share.onehop_visible())
+                self.assert_no_tcp()
+
+    def test_conventional_port_records_keep_their_transport(self):
+        for beta, business, extension in ((True, 0, 'nbVer:9'), (True, 0, EXT.replace('nbVer:9', 'nbVer:8')),
+                                          (True, 5, EXT), (False, 0, EXT)):
+            with self.subTest(beta=beta, business=business), patch.object(sys, '_androp_vendor_beta', beta):
+                self.share.peers.clear()
+                self.deliver(mobile(mode=0, bType=business, extendServiceData=extension))
+                peer, = self.share.peers.values()
+                self.assertEqual(peer['port'], 33651)
+                self.assertEqual(bool(peer.get('legacy')), business == 0)
+
+    def test_summary_does_not_hide_con_or_sequenced_non_responses(self):
+        self.search()
+        cases = ((10, None, 33651), (0, None, 1), (10, 42, 33651), (0, 0, 65535), (10, 65535, 2468))
+        for mid, (mode, seq, port) in enumerate(cases, 0xff00):
+            with self.subTest(mode=mode, seq=seq):
+                service = f'port:{port},'
+                if seq is None:
+                    raw = mobile(mode=mode, serviceData=service, extendServiceData=EXT)
+                else:
+                    raw = direct(mode=mode, serviceData=service, seqNo=seq)
+                raw = raw[:2] + mid.to_bytes(2, 'big') + raw[4:]
+                self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, Mock())
+                self.engine.publish_peers.reset_mock()
+                replies = self.deliver(raw)
+                ack = [(HOST, b'\x60\x00' + raw[2:4])] if seq is None else []
+                self.assertEqual([r for r in replies if len(r[1]) == 4], ack)
+                self.assertEqual(self.deliver(raw), ack)  # Publication throttling never suppresses ACK.
+                peer, = self.share._incoming_candidates(HOST)
+                self.assertEqual((peer['port'], peer['legacy']), (port, True))
+                self.assertEqual(self.share.visible_peers()[0]['id'], peer['id'])
+                self.share._awaiting_discovery.event.set.assert_called()
+                self.engine.publish_peers.assert_called()
+                self.assertFalse(self.share.onehop_visible())
+                self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+
+    def test_summary_preserves_ordinary_port_validation_and_coap_options(self):
+        self.search()
+        for service in ('port:0', 'port:65536', 'port:1,port:1', 'port:１２'):
+            with self.subTest(service=service):
+                self.assertEqual(self.deliver(announce(mode=10, serviceData=service)), [])
+                self.assertEqual(self.deliver(direct(seqNo=0, serviceData=service)), [])
+                self.assertFalse(self.share.onehop_visible())
+                self.assert_no_tcp()
+        non = direct(serviceData='port:2468,')
+        for raw in (b'\x51' + non[1:4] + b'x' + non[4:],
+                    non.replace(b'device_discover\xff', b'device_discover\x11\x32\xff', 1),
+                    announce(seqNo=65535, serviceData='port:2468,')):
+            with self.subTest(header=raw[:2]):
+                self.share.peers.clear()
+                self.deliver(raw)
+                peer, = self.share._incoming_candidates(HOST)
+                self.assertEqual(peer['port'], 2468)
+                self.assertFalse(self.share.onehop_visible())
+
+    def test_invalid_sequence_cannot_turn_a_summary_into_a_route(self):
+        self.search()
+        for seq in (True, False, 1.0, '1', None, -1, 65536):
+            with self.subTest(seq=seq):
+                self.assertEqual(self.deliver(direct(serviceData='port:33651,', seqNo=seq)), [])
+                self.assertFalse(self.share.onehop_visible())
+                self.assert_no_tcp()
+
+    def test_other_hbn_query_retires_old_query_even_when_reply_is_throttled(self):
+        for beta in (True, False):
+            for elapsed, service in ((.1, ''), (2, 'port:33651,'), (2.1, '')):
+                with (self.subTest(beta=beta, elapsed=elapsed), patch.object(sys, '_androp_vendor_beta', beta),
+                      patch.object(runtime.secrets, 'randbelow', return_value=750)):
+                    self.clock.monotonic.return_value += 4
+                    start = self.clock.monotonic.return_value
+                    (host, reply), = self.deliver(mobile(deviceId='A', serviceData=''))
+                    self.assertEqual((host, reply[:2]), (HOST, b'\x40\x02'))
+                    self.assertIn(HOST, self.share.incoming_queries)
+                    self.assertEqual(HOST in self.share._legacy_pending, beta)
+                    self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, Mock())
+                    self.clock.monotonic.return_value += elapsed
+                    other = announce(deviceId='B', serviceData=service)
+                    sent = self.deliver(other[:2] + b'\x00\x71' + other[4:])
+                    self.assertEqual([(h, p[:2]) for h, p in sent],
+                                     [(HOST, b'\x50\x02')] if beta and elapsed >= 2 else [])
+                    self.share.emit.reset_mock()
+                    self.clock.monotonic.return_value = start + 3
+                    self.share.announce()  # Checking candidates first would consume the retry.
+                    self.assertFalse(any(c.args == ('huawei_datagram',) and c.kwargs['host'] == HOST
+                                         for c in self.share.emit.call_args_list))
+                    self.assertFalse(self.share._legacy_pending)
+                    self.share._awaiting_discovery.event.set.assert_not_called()
+                    self.assert_no_tcp()
+
+    def test_unrelated_or_invalid_hbn_does_not_cancel_a_valid_retry(self):
+        (host, reply), = self.deliver(mobile(serviceData=''))
+        original = self.share.incoming_queries[HOST].copy()
+        due = self.share._legacy_pending[HOST][0]
+        self.clock.monotonic.return_value += .1
+        other = '192.168.30.4'
+        self.deliver(announce(deviceId='B', wlanIp=other, coapUri=f'coap://{other}/device_discover'), other)
+        for raw in (announce(), direct(deviceId='B'), announce(deviceId='B', serviceData='port:0'),
+                    announce(deviceId='B', seqNo=False),
+                    announce(deviceId='B', extendServiceData=EXT + ',nbVer:8'),
+                    announce(deviceId='B', coapUri=f'coap://{other}/device_discover')):
+            self.assertEqual(self.deliver(raw), [])
+        self.clock.monotonic.return_value = due
+        self.share.emit.reset_mock()
+        self.share._retry_legacy(due)
+        self.share._retry_legacy(due + 1)
+        self.share.emit.assert_called_once_with('huawei_datagram', host=host, data=base64.b64encode(reply).decode())
+        self.assertEqual(self.share._incoming_candidates(HOST), [original])
+
+    def test_restricted_visibility_still_retires_another_id_without_replying(self):
+        self.engine.trusted_only = True
+        self.deliver(mobile(deviceId='A', serviceData=''))
+        due = self.share._legacy_pending[HOST][0]
+        self.clock.monotonic.return_value = due
+        self.assertEqual(self.deliver(announce(deviceId='B')), [])
+        self.share._retry_legacy(due)
+        self.assertFalse(any(c.args == ('huawei_datagram',) for c in self.share.emit.call_args_list))
+        self.assert_no_tcp()
+        self.engine.trusted_only = False
+        self.assertEqual(self.deliver(START.post('B', LOCAL.address)), [])
+
+    def test_hbn_id_change_cancels_retry_without_erasing_a_port_advertisement(self):
+        self.deliver(mobile(deviceId='A', serviceData='port:2468,'))
+        prior, = self.share.peers.values()
+        due = self.share._legacy_pending[HOST][0]
+        self.clock.monotonic.return_value += .1
+        self.assertEqual(self.deliver(announce(deviceId='B', serviceData='port:33651,')), [])
+        self.assertFalse(self.share._legacy_pending)
+        self.share.emit.reset_mock()
+        self.share._retry_legacy(due)
+        self.share.emit.assert_not_called()
+        self.assertEqual(list(self.share.peers.values()), [prior])
+        self.assertEqual((prior['port'], prior['last']), (2468, 10))
+        self.assertFalse(self.share.incoming_queries)
+
+    def test_regular_build_filters_only_hbn_not_classic_or_sequenced_tcp(self):
+        self.engine.discovering = True
+        self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, Mock())
+        with patch.object(sys, '_androp_vendor_beta', False):
+            for make in (direct, announce):
+                for service in ('', 'port:33651,', 'tag:other,port:33651'):
+                    with self.subTest(packet=make.__name__, service=service):
+                        self.assertEqual(self.deliver(make(serviceData=service)), [])
+                        self.assert_no_tcp()
+                        self.share._awaiting_discovery.event.set.assert_not_called()
+                        self.assertFalse(self.share.onehop_visible())
+            self.assertFalse(self.share._legacy_pending)
+            self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+            non = direct(serviceData='port:33651,')
+            for label, packet in (
+                ('CON', mobile(mode=0, extendServiceData=EXT)), ('classic', mobile()),
+                ('implicit business', mobile(omitted=('bType',))),
+                ('token', b'\x51' + non[1:4] + b'x' + non[4:]),
+                ('content format', non.replace(b'device_discover\xff', b'device_discover\x11\x32\xff', 1)),
+                ('sequenced response', direct(serviceData='port:33651,', seqNo=0)),
+                ('sequenced query', announce(serviceData='port:33651,', seqNo=65535)),
+                ('version only', direct(serviceData='port:33651,', extendServiceData='nbVer:9')),
+                ('other summary', direct(serviceData='port:33651,', extendServiceData='summary:other,nbVer:9')),
+                ('older', direct(serviceData='port:33651,', extendServiceData=EXT.replace('nbVer:9', 'nbVer:8'))),
+                ('current', direct(serviceData='port:33651,', bType=5)),
+            ):
+                with self.subTest(transport=label):
+                    self.share.peers.clear()
+                    self.deliver(packet)
+                    peer, = self.share._incoming_candidates(HOST)
+                    self.assertEqual(peer['port'], 33651)
+                    self.assertEqual(self.share.visible_peers()[0]['id'], peer['id'])
+
+    def test_nearby_roles_open_a_window_only_for_an_actual_receiver_search(self):
+        self.engine.discovering = True
+        for roles, expected in ((['sender'], [(5, 10), (0, 10)]),
+                                (['receiver'], [(5, 1), (0, 1)]),
+                                (['sender', 'receiver'], [(5, 10), (0, 10), (5, 1), (0, 1)])):
+            with self.subTest(roles=roles):
+                self.engine.picker_token = object()
+                self.clock.monotonic.return_value += 3
+                self.share.emit.reset_mock()
+                self.share.nearby_hints(roles)
+                self.share.nearby_hints(roles)
+                sent = []
+                for call in self.share.emit.call_args_list:
+                    if call.args == ('huawei_datagram',):
+                        self.assertEqual(call.kwargs['host'], 'broadcast')
+                        raw = base64.b64decode(call.kwargs['data'])
+                        start = raw.index(b'\xff', 4 + (raw[0] & 15)) + 1
+                        body = json.loads(raw[start:].rstrip(b'\0'))
+                        sent.append((body['bType'], body['mode']))
+                self.assertEqual(sent, expected)
+                self.assertEqual(self.deliver(direct()), [])
+                self.assertEqual(self.share.onehop_visible(), 'receiver' in roles)
+                self.assert_no_tcp()
+
+    def test_throttled_receiver_and_sender_publication_do_not_extend_search(self):
+        self.engine.discovering = True
+        self.share.nearby_hints(['receiver'])
+        self.clock.monotonic.return_value += 2.99
+        self.share.emit.reset_mock()
+        self.share.nearby_hints(['receiver'])
+        self.share.emit.assert_not_called()
+        self.share.nearby_hints(['sender'])
+        self.clock.monotonic.return_value = 10 + runtime.PEER_LIFETIME
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+        self.assert_no_tcp()
+
+    def test_query_cannot_be_attributed_to_a_new_picker_during_emission(self):
+        self.engine.discovering = True
+        def replace_picker(host, packet):
+            if packet[:2] == b'\x50\x02' and b'"mode":1' in packet and b'"bType":0' in packet:
+                self.engine.picker_token = object()
+        for trigger in (self.search, lambda: self.share.nearby_hints(['receiver'])):
+            before = self.engine.picker_token
+            with patch.object(self.share, 'send_datagram', side_effect=replace_picker):
+                trigger()
+            self.assertIsNot(before, self.engine.picker_token)
+            self.deliver(direct())
+            self.assertFalse(self.share.onehop_visible())
+            self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+
+    def test_nearby_query_needs_public_picker_and_a_fresh_generation(self):
+        self.engine.discovering = True
+        for owner, field, value in ((self.engine, 'trusted_only', True), (self.engine, 'scan_enabled', False),
+                                    (self.engine, 'huawei_enabled', False), (self.engine, 'discovering', False),
+                                    (self.engine, '_observer_sleep', True), (self.engine, 'busy', True),
+                                    (self.engine, 'picker_token', None),
+                                    (self.share, 'active', object()), (self.share, 'listener', None),
+                                    (self.share, 'enabled', False), (sys, '_androp_vendor_beta', False)):
+            with self.subTest(field=field), patch.object(owner, field, value):
+                self.clock.monotonic.return_value += 3
+                self.share.emit.reset_mock()
+                self.share.nearby_hints(['sender', 'receiver'])
+                self.assertIsNone(self.share._onehop_query)
+                if owner is not sys:
+                    self.share.emit.assert_not_called()
+                if field in ('trusted_only', 'scan_enabled', 'huawei_enabled', 'discovering',
+                             '_observer_sleep', 'busy', 'active'):
+                    self.assertNotIn('Huawei', self.engine.brand_hints)
+                    self.assertIsNone(self.engine.huawei_sender_at)
+            self.deliver(direct())
+            self.assertFalse(self.share.onehop_visible())
+        self.clock.monotonic.return_value += 3
+        self.share.nearby_hints(['receiver'])
+        self.engine.picker_token = object()
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.clock.monotonic.return_value += 3
+        self.share.nearby_hints(['receiver'])
+        self.clock.monotonic.return_value += runtime.PEER_LIFETIME
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.assert_no_tcp()
+
+    def test_picker_receipt_expires_on_close_or_replacement_without_a_timer_tick(self):
+        for boundary in ('close', 'replace', 'listener'):
+            with self.subTest(boundary=boundary):
+                self.search()
+                self.deliver(direct())
+                self.assertTrue(self.share.onehop_visible())
+                if boundary == 'close':
+                    self.engine.discovering = False
+                    self.share.sync_nearby_visibility()
+                elif boundary == 'replace':
+                    self.engine.picker_token = object()
+                else:
+                    self.share._close_listener()
+                    self.share.listener = Mock()
+                self.assertFalse(self.share.onehop_visible())
+                self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+                self.assert_no_tcp()
+
+    def test_close_preserves_public_route_but_not_a_picker_refresh_or_second_host(self):
+        other = '192.168.30.4'
+        self.deliver(announce())
+        self.clock.monotonic.return_value += 6
+        self.search()
+        self.deliver(direct())
+        self.deliver(direct(wlanIp=other), other)
+        self.engine.discovering = False
+        self.share.sync_nearby_visibility()
+        request = START.post(ID, LOCAL.address)
+        self.assertEqual(self.deliver(request, other), [])
+        self.assertEqual(self.deliver(request), [(HOST, b'\x60\x41' + request[2:4])])
+        self.assertEqual(self.deliver(request), [])
+        self.clock.monotonic.return_value = 10 + runtime.PEER_LIFETIME
+        fresh = request[:2] + bytes([request[2] ^ 1, request[3]]) + request[4:]
+        self.assertEqual(self.deliver(fresh), [])
+        self.assert_no_tcp()
+
+    def test_public_query_during_scan_keeps_its_own_lifetime_and_receipt_history(self):
+        self.search()
+        self.deliver(direct())
+        request = START.post(ID, LOCAL.address)
+        self.assertEqual(self.deliver(request), [(HOST, b'\x60\x41' + request[2:4])])
+        self.clock.monotonic.return_value += 4
+        self.deliver(announce())
+        self.engine.picker_token = object()
+        self.share.nearby_hints(['receiver'])
+        self.assertEqual(self.deliver(request), [])
+        self.clock.monotonic.return_value += runtime.PEER_LIFETIME - .01
+        fresh = request[:2] + bytes([request[2] ^ 1, request[3]]) + request[4:]
+        self.assertEqual(self.deliver(fresh), [(HOST, b'\x60\x41' + fresh[2:4])])
+        self.clock.monotonic.return_value = 14 + runtime.PEER_LIFETIME
+        self.assertEqual(self.deliver(request), [])
+        self.assert_no_tcp()
+
+    def test_cross_role_identity_conflict_stays_blocked_on_close_until_expiry(self):
+        self.deliver(announce())
+        self.search()
+        self.deliver(direct(deviceId='other'))
+        for discovering in (True, False):
+            self.engine.discovering = discovering
+            self.share.sync_nearby_visibility()
+            for identity in (ID, 'other'):
+                self.assertEqual(self.deliver(START.post(identity, LOCAL.address)), [])
+        self.clock.monotonic.return_value += runtime.PEER_LIFETIME
+        self.deliver(announce())
+        request = START.post(ID, LOCAL.address)
+        self.assertEqual(self.deliver(request), [(HOST, b'\x60\x41' + request[2:4])])
+        self.assert_no_tcp()
+
+    def test_unrelated_metadata_bounds_and_unusable_service_ports(self):
+        self.search()
+        for service in ('tag:' + '界' * 20, 'port:0', 'port:65536', 'port:12,port:13',
+                        'port:１２', 'tag:\x00', 'tag:x,tag:y', 'no-pair'):
+            with self.subTest(service=service):
+                self.assertEqual(self.deliver(direct(serviceData=service)), [])
+                self.assertEqual(self.deliver(announce(serviceData=service)), [])
+                self.assertFalse(self.share.onehop_visible())
+                self.assert_no_tcp()
+        self.assertEqual(self.deliver(direct(serviceData='test:' + '界' * 19 + 'x')), [])
+        self.assertTrue(self.share.onehop_visible())  # 63 UTF-8 bytes
+        self.assert_no_tcp()
+
+    def test_direct_response_belongs_to_public_business_zero_query_only(self):
+        self.engine.trusted_only = True
+        self.search()  # The independent business-3 query can run here.
+        self.engine.trusted_only = False
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.search()
+        self.clock.monotonic.return_value += runtime.PEER_LIFETIME
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.search()
+        self.clock.monotonic.return_value += runtime.PEER_LIFETIME - 0.01
+        self.deliver(direct())
+        self.assertTrue(self.share.onehop_visible())
+        self.engine.picker_token = object()
+        self.deliver(direct())
+        self.assertFalse(self.share.onehop_visible())
+        self.assert_no_tcp()
+
+    def test_no_response_or_route_when_not_public_or_not_a_request(self):
+        for field in ('trusted_only', '_observer_sleep', 'busy'):
+            with self.subTest(field=field), patch.object(self.engine, field, True):
+                self.assertEqual(self.deliver(announce(serviceData='port:33651,')), [])
+                self.assert_no_tcp()
+        for invalid in (b'\x40' + announce()[1:], announce(mode=10, coapUri=f'coap://{HOST}/device_discover'),
+                        announce().replace(b'192.168.30.255', b'192.168.40.255')):
+            self.assertEqual(self.deliver(invalid), [])
+            self.assert_no_tcp()
+        self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
+
+    def test_classic_endpoint_survives_both_directions_without_refresh(self):
+        for beta in (True, False):
+            with self.subTest(beta=beta), patch.object(sys, '_androp_vendor_beta', beta):
+                self.search()
+                self.deliver(mobile(mode=0, serviceData='port:2468,'))
+                original, = self.share.peers.values()
+                started = self.clock.monotonic.return_value
+                self.clock.monotonic.return_value += 3
+                self.deliver(announce(serviceData='port:33651,'))
+                self.deliver(direct(serviceData='port:33651,'))
+                self.assertEqual(self.share._incoming_candidates(HOST), [original])
+                self.assertEqual((original['port'], original['last']), (2468, started))
+                self.clock.monotonic.return_value = started + runtime.PEER_LIFETIME
+                self.assert_no_tcp()
+
+
+class PickerCommands(unittest.IsolatedAsyncioTestCase):
+    async def test_sleep_and_close_clear_signals_and_do_not_restore_old_routes(self):
+        self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
+        events = self.enterContext(patch('engine.emit'))
+        engine = Engine()
+        share = engine.huawei
+        share.local, share.enabled, share.port = LOCAL, True, 12345
+        share.listener, share.identity, share.emit = Mock(), 'A' * 64, Mock()
+        await engine.command({'command': 'scan', 'value': True})
+        for command, stop in (('observer_sleep', True), ('scan', False)):
+            with self.subTest(command=command):
+                share.nearby_hints(['sender', 'receiver'])
+                share.datagram(record(direct()))
+                self.assertIn('huawei_onehop', events.call_args.kwargs['lan_signals'])
+                self.assertTrue(events.call_args.kwargs['huawei_sender_visible'])
+                self.assertIn('Huawei', events.call_args.kwargs['brand_hints'])
+                self.assertEqual(events.call_args.kwargs['peers'], [])
+                if command == 'observer_sleep':
+                    share.datagram(record(announce()))
+                await engine.command({'command': command, 'value': stop})
+                share.emit.reset_mock()
+                share.nearby_hints(['sender', 'receiver'])
+                await engine.command({'command': command, 'value': not stop})
+                share.datagram(record(direct()))
+                share.datagram(record(START.post(ID, LOCAL.address)))
+                engine.publish_peers()
+                fields = events.call_args.kwargs
+                self.assertFalse(fields.get('lan_signals') or fields.get('huawei_sender_visible'))
+                self.assertFalse(fields['brand_hints'] or fields['peers'])
+                self.assertFalse(any(c.args == ('huawei_datagram',) for c in share.emit.call_args_list))

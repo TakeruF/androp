@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.androp.dmsg42">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:allowBackup="false" android:debuggable="true" android:extractNativeLibs="true">
+        <activity android:name=".Probe" android:exported="true"/>
+    </application>
+</manifest>

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.androp.share42">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36"/>
+    <application android:debuggable="true" android:allowBackup="false">
+        <activity android:name=".Probe" android:exported="true"/>
+    </application>
+</manifest>

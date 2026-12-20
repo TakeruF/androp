@@ -779,6 +779,14 @@ class HuaweiProbeTests(unittest.TestCase):
             receiver.inspect_offer(SimpleNamespace(stdin=stream), opening, {}, lambda: None)
         self.assertEqual(stream.getvalue(), b"")
 
+    def test_standard_session_never_gets_an_ecology_reply(self):
+        receiver = load("huawei-receive-probe")
+        stream = io.BytesIO()
+        opening = auth.frame(8, 0, b'{"CODE":4,"DST_BUS_NAME":"IShareAuthSession"}\0')
+        with self.assertRaisesRegex(ValueError, "unsupported standard Huawei authentication"):
+            receiver.inspect_offer(SimpleNamespace(stdin=stream), opening, {}, lambda: None)
+        self.assertEqual(stream.getvalue(), b"")
+
     def test_receiver_advertisement_has_no_account_hash(self):
         packet = receiver_discovery.advertisement("192.168.99.2", 12345, "test", 1)
         value = json.loads(packet[packet.index(b"\xff", 6) + 1:])

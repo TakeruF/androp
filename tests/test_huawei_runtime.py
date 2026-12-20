@@ -152,6 +152,7 @@ class DiscoveryValidation(unittest.TestCase):
                 self.assertEqual(phases, [code] if code else [])
     def test_fresh_discovery_updates_endpoint_without_persistent_trust(self):
         engine = Engine(); runtime = engine.huawei
+        runtime.listener = object()
         runtime.local = LOCAL; runtime.enabled = True; runtime.port = 12345; runtime.identity = 'local-test'
         with patch.object(runtime, 'emit') as emitted:
             runtime.datagram({'local': LOCAL.address, 'host': HOST, 'port': 5684, 'data': base64.b64encode(packet()).decode()})
@@ -160,16 +161,20 @@ class DiscoveryValidation(unittest.TestCase):
         self.assertEqual(next(iter(runtime.peers.values()))['port'], 4455)
         self.assertEqual(engine.trusted_ids, set())
         self.assertEqual(sum(c.args[0] == 'huawei_datagram' for c in emitted.call_args_list), 3)  # two ACKs, one rate-limited reply
+    # Exercise 0xff in both the CoAP message ID and token. Neither is a payload marker.
+    @patch('huawei_runtime.secrets.token_bytes', new=lambda n: b'\xff' * n)
     def test_reply_to_phone_publishes_receiver_even_while_picker_is_open(self):
         engine = Engine(); runtime = engine.huawei; engine.discovering = True
+        runtime.listener = object()
         runtime.local = LOCAL; runtime.enabled = True; runtime.port = 12345; runtime.identity = 'local-test'
         with patch.object(runtime, 'emit') as emitted:
             runtime.datagram({'local': LOCAL.address, 'host': HOST, 'port': 5684, 'data': base64.b64encode(packet()).decode()})
         replies = [base64.b64decode(c.kwargs['data']) for c in emitted.call_args_list if c.args[0] == 'huawei_datagram' and len(base64.b64decode(c.kwargs['data'])) > 4]
         self.assertEqual(len(replies), 1)
-        value = json.loads(replies[0][replies[0].index(b'\xff') + 1:])
+        value = json.loads(replies[0][replies[0].index(b'\xff', 6) + 1:])
         self.assertEqual(value['mode'], 10); self.assertNotIn('coapUri', value)
-        self.assertEqual(json.loads(runtime.packet()[runtime.packet().index(b'\xff') + 1:])['mode'], 1)  # broadcasts still discover
+        broadcast = runtime.packet()
+        self.assertEqual(json.loads(broadcast[broadcast.index(b'\xff', 6) + 1:])['mode'], 1)  # broadcasts still discover
         with patch('huawei_runtime.time.monotonic', return_value=next(iter(runtime.peers.values()))['last'] + 10):
             self.assertEqual(runtime.visible_peers(), [])
 
@@ -332,12 +337,15 @@ class ApprovalIntegration(unittest.IsolatedAsyncioTestCase):
         module = huawei_runtime.protocol('huawei-transfer-probe')
         with (patch('huawei_runtime.protocol', return_value=module),
               patch.object(module.batch_files.Batch, 'from_paths', side_effect=prepare),
+              patch.object(asyncio.get_running_loop(), 'call_exception_handler') as unhandled,
               patch('engine.emit') as events, patch('huawei_runtime.subprocess.Popen') as launch):
             task = asyncio.create_task(engine.send(peer_id, ['unused'], 'Huawei', None))
             self.assertTrue(await asyncio.to_thread(entered.wait, 2))
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await task
+            await asyncio.sleep(0)
+            unhandled.assert_not_called()
         self.assertTrue(finished.is_set())
         self.assertFalse(staging[0].exists())
         launch.assert_not_called()

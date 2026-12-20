@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.androp.hbnentry">
+    <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+    <application android:testOnly="true" android:allowBackup="false"/>
+    <instrumentation android:name=".Probe" android:targetPackage="local.androp.hbnentry"/>
+</manifest>

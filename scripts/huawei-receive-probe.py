@@ -33,6 +33,12 @@ def inspect_offer(process, opening, result, save, private=None, receive=None, ex
         return packet
     header = auth.HEADER.unpack_from(opening)
     value = json.loads(opening[24:].rstrip(b'\0'))
+    if not isinstance(value, dict):
+        raise ValueError('unsupported receive session')
+    if header[1] == 8 and value.get('CODE') == 4 and value.get('DST_BUS_NAME') == 'IShareAuthSession':
+        # Standard authentication is not interchangeable with the Apple
+        # compatibility exchange. Never answer it with an ecology ACK.
+        raise ValueError('unsupported standard Huawei authentication')
     if header[1] != 8 or value.get('CODE') != 4 or value.get('DST_BUS_NAME') != 'IShareEcologyAuthSession':
         raise ValueError('unsupported receive session')
     private = private or rsa.generate_private_key(public_exponent=65537, key_size=2048)

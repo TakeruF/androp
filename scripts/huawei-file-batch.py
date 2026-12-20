@@ -146,11 +146,44 @@ class Batch:
 
 class IncomingBatch:
     """Metadata bounds from an explicitly accepted offer, with no local reference."""
-    def __init__(self, count, size):
+    def __init__(self, count, size, *, review_size=None):
         if type(count) is not int or type(size) is not int or not 1 <= count <= MAX_FILES or not 0 <= size <= MAX_RECEIVE_TOTAL:
             raise ValueError('incoming batch exceeds offer limits')
         self.count, self.size = count, size
+        self.review_size = review_size
         self.entries, self.name = (), b''
+
+    def reconcile_size(self, total, count, staging, result):
+        # Only a complete, immutable set of authenticated IDs can replace the
+        # offer. Never acknowledge a partial header above the agreed budget.
+        complete = count == self.count
+        delta = abs(total - self.size)
+        review = result['size_review'] = {
+            'size_relation': 'larger' if total > self.size else 'smaller',
+            'metadata_count': count, 'metadata_complete': complete,
+            'size_delta_bucket': ('under_1k' if delta < 1024 else 'under_1m' if delta < 1024**2
+                                  else 'under_10m' if delta < 10 * 1024**2 else 'at_least_10m'),
+            'review_outcome': 'unavailable',
+        }
+        def check_space():
+            if shutil.disk_usage(staging).free < total * 2 + 16 * 1024 * 1024:
+                review['review_outcome'] = 'disk'
+                raise OSError(errno.ENOSPC, 'not enough space for incoming files')
+        if not complete:
+            review['review_outcome'] = 'incomplete'
+        elif total > MAX_RECEIVE_TOTAL:
+            review['review_outcome'] = 'limit'
+        elif self.review_size is not None:
+            check_space()
+            outcome = self.review_size(self.size, total)
+            if outcome == 'accepted':
+                check_space()
+                self.size = result['accepted_total_bytes'] = total
+                review['review_outcome'] = outcome
+                return
+            if outcome in ('declined', 'timeout', 'cancelled'):
+                review['review_outcome'] = outcome
+        raise ValueError('batch metadata total differs from accepted offer')
 
 
 class IncomingFile:
@@ -440,7 +473,10 @@ def _receive(t, framing, process, key, batch, destination, result, save, staging
                     complete.add(i)
             total = sum(e.size for e in metadata.values())
             if total > batch.size or (len(metadata) == batch.count and total != batch.size):
-                raise ValueError('batch metadata total differs from accepted offer')
+                if not isinstance(batch, IncomingBatch):
+                    raise ValueError('batch metadata total differs from accepted offer')
+                batch.reconcile_size(total, len(metadata), staging, result)
+                save()
             control(2, trans, struct.pack('!' + 'H' * len(part), *part))
         elif settings and kind == 4 and trans == transaction and not result.get('file_received'):
             if len(payload) < 6:
