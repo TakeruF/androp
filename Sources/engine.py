@@ -1987,20 +1987,21 @@ class Engine:
             self.lyra_receiver=LyraReceiver(self,emit)
         if self.xiaomi_binding is not None and sys.argv[1:]==['--xiaomi-linked-engine']:
             self.launch(self.xiaomi_binding.watch(vars(sys).pop('_androp_xiaomi_input')))
-        # Start Huawei once the first host configuration has been processed.
-        self.huawei_enabled=False
-        self._huawei_start_pending=True
-        self.huawei.awaiting_enabled=getattr(sys,'_androp_vendor_beta',False) is True
-        self.read_state();self.launch(self.scanning())
-        if self.vivo is not None:self.launch(self.vivo.run())
-        emit('ready')
-        reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)
-        await asyncio.get_running_loop().connect_read_pipe(lambda:protocol,sys.stdin)
         try:
+            # Start Huawei once the first host configuration has been processed.
+            self.huawei_enabled=False
+            self._huawei_start_pending=True
+            self.huawei.awaiting_enabled=getattr(sys,'_androp_vendor_beta',False) is True
+            self.read_state();self.launch(self.scanning())
+            if self.vivo is not None:self.launch(self.vivo.run())
+            emit('ready')
+            reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)
+            await loop.connect_read_pipe(lambda:protocol,sys.stdin)
             while line:=await reader.readline():
                 try:self.launch(self.command(json.loads(line)))
                 except Exception:emit('error',detail='Invalid app command')
         finally:
+            self._huawei_start_pending=False
             self._observe_enabled=False
             if self.native_discovery is not None:self.native_discovery.sync()
             if self.lyra_receiver is not None:self.lyra_receiver.sync()

@@ -615,6 +615,30 @@ class RuntimeRecovery(unittest.IsolatedAsyncioTestCase):
                 run.assert_called_once()
                 self.assertEqual(starts, [(True, 'fixture')])
 
+    async def test_huawei_cannot_start_outside_host_run(self):
+        loop = asyncio.get_running_loop()
+        for connect_error in (None, OSError('fixture pipe failure')):
+            with self.subTest(connect_error=connect_error), patch('engine.emit'), \
+                 patch('engine.Keys', return_value=SimpleNamespace(public=None)):
+                engine = Engine()
+                reader = asyncio.StreamReader()
+                reader.feed_eof()
+                config = {'command': 'configure', 'huawei_enabled': True}
+                with patch.object(loop, 'connect_read_pipe', side_effect=connect_error), \
+                     patch.object(loop, 'add_signal_handler'), patch.object(loop, 'remove_signal_handler'), \
+                     patch('engine.asyncio.StreamReader', return_value=reader), patch.object(engine, 'scanning'), \
+                     patch.object(engine.huawei, 'run') as start:
+                    await engine.command(config)
+                    start.assert_not_called()
+                    if connect_error is None:
+                        await engine.run()
+                    else:
+                        with self.assertRaises(OSError):
+                            await engine.run()
+                    await engine.command(config)
+                    start.assert_not_called()
+                    self.assertFalse(engine.jobs)
+
     async def test_configuration_during_discovery_awaits(self):
         for phase, initial, expected in (('poll', True, False), ('poll', False, True),
                                          ('listen', True, False), ('steady', True, True)):

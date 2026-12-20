@@ -59,12 +59,12 @@ class XiaomiBeta(unittest.IsolatedAsyncioTestCase):
         self.honor = self.enterContext(patch.object(native_discovery, 'observe_honor_lan'))
         self.listen = self.enterContext(patch.object(LyraReceiver, '_listen'))
         self.model = engine.Engine()
+        self.huawei_run = self.enterContext(patch.object(self.model.huawei, 'run', new_callable=AsyncMock))
         loop = asyncio.get_running_loop()
         with patch.object(loop, 'connect_read_pipe', new_callable=AsyncMock), \
                 patch.object(loop, 'add_signal_handler'), patch.object(loop, 'remove_signal_handler'), \
                 patch.object(asyncio.StreamReader, 'readline', return_value=b''), \
-                patch.object(self.model, 'scanning', new_callable=AsyncMock), \
-                patch.object(self.model.huawei, 'run', new_callable=AsyncMock):
+                patch.object(self.model, 'scanning', new_callable=AsyncMock):
             await self.model.run()
         self.assertIsInstance(self.model.native_discovery, native_discovery.NativeDiscovery)
         self.assertIsInstance(self.model.lyra_receiver, LyraReceiver)
@@ -74,6 +74,7 @@ class XiaomiBeta(unittest.IsolatedAsyncioTestCase):
         await self.model.command({'command': 'enabled', 'value': False})
         await asyncio.gather(*self.model.jobs, return_exceptions=True)
         self.honor.assert_not_awaited()
+        self.huawei_run.assert_not_called()
 
     async def command(self, name, **fields):
         await self.model.command(dict(command=name, **fields))
