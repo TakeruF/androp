@@ -540,6 +540,78 @@ class DownloadsPublication(unittest.TestCase):
 
 
 class RuntimeRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_host_startup_waits_for_configuration(self):
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader()
+        with patch('engine.Keys', return_value=SimpleNamespace(public=None)), patch('engine.emit'):
+            engine = Engine()
+            starts = []
+
+            async def discover():
+                starts.append((engine.huawei_enabled, engine.name))
+                reader.feed_eof()
+
+            async def connect(*args):
+                await asyncio.sleep(0)
+                self.assertFalse(engine.huawei_enabled)
+                self.assertFalse(starts)
+                reader.feed_data(b'{"command":"configure","huawei_enabled":true,"name":"fixture"}\n'
+                                 b'{"command":"enabled","value":true}\n'
+                                 b'{"command":"configure","huawei_enabled":true,"name":"fixture"}\n')
+
+            with patch.object(loop, 'connect_read_pipe', side_effect=connect), \
+                 patch.object(loop, 'add_signal_handler'), patch.object(loop, 'remove_signal_handler'), \
+                 patch.object(engine, 'scanning'), patch('engine.asyncio.StreamReader', return_value=reader), \
+                 patch.object(engine.huawei, 'run', side_effect=discover) as run:
+                await asyncio.wait_for(engine.run(), 2)
+                run.assert_called_once()
+                self.assertEqual(starts, [(True, 'fixture')])
+
+    async def test_configuration_during_discovery_awaits(self):
+        for phase, initial, expected in (('poll', True, False), ('poll', False, True),
+                                         ('listen', True, False), ('steady', True, True)):
+            with self.subTest(phase=phase, initial=initial), patch('engine.emit'), \
+                 patch('engine.Keys', return_value=SimpleNamespace(public=None)):
+                engine = Engine()
+                runtime = engine.huawei
+                events, closed = [], []
+                loop = asyncio.get_running_loop()
+                runtime.emit = lambda kind, **kw: events.append((kind, kw.get('enabled')))
+
+                async def configure(value):
+                    await engine.command(dict(command='configure', huawei_enabled=value))
+                    await engine.command(dict(command='enabled', value=value))
+
+                async def poll(fn):
+                    self.assertIs(fn, huawei_runtime.interfaces)
+                    if phase == 'poll':
+                        await configure(expected)
+                    return [LOCAL]
+
+                async def listen():
+                    if phase == 'listen':
+                        await configure(False)
+                    runtime.children = SimpleNamespace(close=lambda: closed.append(True))
+                    runtime.listener = SimpleNamespace(stdout=True, fileno=lambda: 1)
+                    runtime.port = 1
+
+                async def pause(seconds):
+                    self.assertEqual(runtime.listener is not None, expected)
+                    raise asyncio.CancelledError
+
+                await configure(initial)
+                with patch('huawei_runtime.asyncio.to_thread', side_effect=poll), \
+                     patch.object(runtime, 'open_listener', side_effect=listen) as opened, \
+                     patch.object(loop, 'add_reader') as register, patch.object(loop, 'remove_reader'), \
+                     patch('huawei_runtime.asyncio.sleep', side_effect=pause):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await runtime.run()
+                self.assertEqual(opened.await_count, int(expected or phase == 'listen'))
+                self.assertEqual(register.call_count, int(expected))
+                self.assertEqual(('huawei_discovery', True) in events, expected)
+                self.assertEqual(('huawei_datagram', None) in events, expected)
+                self.assertEqual(len(closed), opened.await_count)
+
     async def test_transient_discovery_failure_does_not_cancel_active_send(self):
         engine = Engine(); runtime = engine.huawei; stopped = []; ready = asyncio.Event()
         future = asyncio.get_running_loop().create_future()
@@ -656,6 +728,8 @@ asyncio.run(Engine().run())
                 process = subprocess.Popen([sys.executable, '-u', '-c', code, sources, str(Path(identity.name) / 'id.pem')], stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 try:
+                    process.stdin.write(b'{"command":"configure","huawei_enabled":true}\n')
+                    process.stdin.flush()
                     deadline, ready, port = time.monotonic() + 10, False, None
                     while time.monotonic() < deadline:
                         if select.select([process.stdout], [], [], .5)[0]:

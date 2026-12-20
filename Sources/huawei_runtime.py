@@ -1467,11 +1467,18 @@ class HuaweiRuntime:
             while True:
                 addresses = None
                 try:
-                    allowed = self.engine.huawei_enabled
                     addresses = await asyncio.to_thread(interfaces)
                     current = next((a for a in addresses if a.interface == 'en0'), None)
-                    if (not allowed or current is None or
-                            (self.local and (self.local.address != current.address or self.local.network != current.network))):
+                    changed = (self.local is not None and current is not None and
+                               (self.local.address != current.address or self.local.network != current.network))
+                    opening = (self.engine.huawei_enabled and current is not None and not changed
+                               and self.listener is None)
+                    if opening:
+                        self.local = current
+                        await self.open_listener()
+                    # Either await can run configure. Retire a revoked listener before registration.
+                    allowed = self.engine.huawei_enabled
+                    if not allowed or current is None or changed:
                         self.enabled = False
                         if (allowed and current is None and not failure_reported
                                 and getattr(sys, '_androp_vendor_beta', False) is True):
@@ -1494,12 +1501,10 @@ class HuaweiRuntime:
                         await asyncio.sleep(1)
                         continue
                     self.local = current
-                    if self.listener is None:
-                        await self.open_listener()
-                        if self.listener.stdout:
-                            fd = self.listener.fileno()
-                            self.loop.add_reader(fd, self._accept_ready, self.listener)
-                            self._reader_fd = fd
+                    if opening and self.listener.stdout:
+                        fd = self.listener.fileno()
+                        self.loop.add_reader(fd, self._accept_ready, self.listener)
+                        self._reader_fd = fd
                     self.enabled = True
                     self.emit('huawei_discovery', enabled=True)
                     if not self.engine.busy and self.active is None:

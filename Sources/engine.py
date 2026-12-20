@@ -539,6 +539,7 @@ class Engine:
         self.trial=None
         self.destination_access=None
         self.huawei_enabled=True
+        self._huawei_start_pending=False
         self.union_candidates=None
         self.vivo=None
         self.vivo_requester=None
@@ -1836,6 +1837,9 @@ class Engine:
                 self.huawei_enabled=enabled
                 self._sync_receive_observer()
                 self.huawei.can_review_size=obj.get('huawei_size_review') is True
+                if self._huawei_start_pending:
+                    self._huawei_start_pending=False
+                    self.launch(self.huawei.run())
             elif command=='observer_sleep':
                 if _lan_beta() and type(obj.get('value')) is bool:
                     self._observer_sleep=obj['value']
@@ -1982,7 +1986,10 @@ class Engine:
             self.lyra_receiver=LyraReceiver(self,emit)
         if self.xiaomi_binding is not None and sys.argv[1:]==['--xiaomi-linked-engine']:
             self.launch(self.xiaomi_binding.watch(vars(sys).pop('_androp_xiaomi_input')))
-        self.read_state();self.launch(self.scanning());self.launch(self.huawei.run())
+        # Start Huawei once the first host configuration has been processed.
+        self.huawei_enabled=False
+        self._huawei_start_pending=True
+        self.read_state();self.launch(self.scanning())
         if self.vivo is not None:self.launch(self.vivo.run())
         emit('ready')
         reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)
