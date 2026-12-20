@@ -175,8 +175,8 @@ struct UpdateSettingsView: View {
         if updates.isAvailable {
             VStack(alignment: .leading, spacing: 8) {
                 Text(text("Updates", "更新")).font(.headline)
-                Toggle(text("Check for updates automatically", "自动检查更新"), isOn: Binding(get: { updates.automaticallyChecks }, set: updates.setAutomaticallyChecks))
-                Toggle(text("Install updates automatically", "自动安装更新"), isOn: Binding(get: { updates.automaticallyDownloads }, set: updates.setAutomaticallyDownloads))
+                Toggle(text("Check for updates automatically", "自动检查更新"), isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomaticallyChecks($0) }))
+                Toggle(text("Install updates automatically", "自动安装更新"), isOn: Binding(get: { updates.automaticallyDownloads }, set: { updates.setAutomaticallyDownloads($0) }))
                     .disabled(!updates.automaticallyChecks)
                 HStack {
                     Button(updates.readyVersion == nil ? text("Check for Updates…", "检查更新…") : text("Install Downloaded Update…", "安装已下载的更新…"), action: updates.checkForUpdates)

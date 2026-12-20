@@ -83,7 +83,7 @@ private func validateLivePhoto(image: URL, video: URL) async -> Bool {
             Task { await gate.finish(valid) }
         }
         let timeout = Task {
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
             if await gate.finish(false) { PHLivePhoto.cancelRequest(withRequestID: request) }
         }
         Task { await gate.setTimeout(timeout) }
@@ -146,9 +146,9 @@ private func movieInfo(_ url: URL) async throws -> MovieInfo {
     frameReader.add(frameOutput)
     guard frameReader.startReading() else { throw ConversionError.video }
     var frameTimes: [Int64] = []
-    let frameDeadline = ContinuousClock.now.advanced(by: .seconds(120))
+    let frameDeadline = DispatchTime.now() + .seconds(120)
     while let sample = frameOutput.copyNextSampleBuffer() {
-        guard ContinuousClock.now < frameDeadline, frameTimes.count < 1_000_000 else { throw ConversionError.deadline }
+        guard DispatchTime.now() < frameDeadline, frameTimes.count < 1_000_000 else { throw ConversionError.deadline }
         guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
         let time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard time.isNumeric, time.seconds.isFinite else { throw ConversionError.video }
@@ -302,9 +302,9 @@ private func remux(_ info: MovieInfo, to url: URL, identifier: String?, stillTim
     writer.startSession(atSourceTime: .zero)
     var finished = Set<Int>()
     var markerWritten = marker == nil
-    let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+    let deadline = DispatchTime.now() + .seconds(120)
     while finished.count < copyTracks.count || !markerWritten {
-        guard ContinuousClock.now < deadline else { throw ConversionError.deadline }
+        guard DispatchTime.now() < deadline else { throw ConversionError.deadline }
         guard writer.status == .writing, reader.status != .failed else { throw ConversionError.remux }
         var progressed = false
         for (index, track) in copyTracks.enumerated() where !finished.contains(index) && track.input.isReadyForMoreMediaData {
@@ -332,7 +332,7 @@ private func remux(_ info: MovieInfo, to url: URL, identifier: String?, stillTim
             markerWritten = true
             progressed = true
         }
-        if !progressed { try await Task.sleep(for: .milliseconds(2)) }
+        if !progressed { try await Task.sleep(nanoseconds: 2_000_000) }
     }
     guard reader.status == .completed else { throw ConversionError.remux }
     await writer.finishWriting()

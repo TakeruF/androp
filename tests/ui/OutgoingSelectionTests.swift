@@ -36,7 +36,7 @@ extension AppModel {
         input = FileHandle.nullDevice
         sendOriginalFiles(originals, userData: nil, error: &serviceError)
         precondition(serviceError == nil && Set(selectedFiles) == Set([first, second]))
-        peers = [peer, other]; engineReady = true; lastPeerUpdate = .now
+        peers = [peer, other]; engineReady = true; lastPeerUpdate = .now()
         let originalsPipe = Pipe(); input = originalsPipe.fileHandleForWriting
         send(to: peer)
         let originalID = outgoing[0].id
@@ -44,7 +44,7 @@ extension AppModel {
         send(to: other)
         updateTransfer(["id": originalID, "state": "failed"])
         retryOutgoing(originalID)
-        peers = [peer, other]; lastPeerUpdate = .now
+        peers = [peer, other]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let originalCommands = try readCommands(originalsPipe).filter { $0["command"] as? String == "send" }
         precondition(originalCommands.count == 3)
@@ -90,10 +90,10 @@ extension AppModel {
         precondition(outgoingActive && !outgoingComplete)
         precondition(outgoingTransfer(for: other)?.state == "preparing")
         // Retry only the failed recipient while its sibling continues sending.
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         let retryBatchPipe = Pipe(); input = retryBatchPipe.fileHandleForWriting
         retryOutgoing(firstID)
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let retryCommands = try readCommands(retryBatchPipe).filter { $0["command"] as? String == "send" }
         precondition(retryCommands.count == 1 && retryCommands[0]["peer"] as? String == peer.id)
@@ -109,7 +109,7 @@ extension AppModel {
         precondition(outgoingComplete)
         // Completed sends stay visible, and a newly discovered device is clickable.
         let later = Peer(id: "later-phone", name: "Later phone", brand: "OPPO", kind: .phone)
-        peers = [later]; lastPeerUpdate = .now
+        peers = [later]; lastPeerUpdate = .now()
         precondition(Set(visiblePeers.map(\.id)) == [peer.id, other.id, later.id])
         precondition(canSend(to: later))
         let laterPipe = Pipe(); input = laterPipe.fileHandleForWriting
@@ -132,11 +132,11 @@ extension AppModel {
         precondition(missingCommands.isEmpty)
         hiddenDevices = HiddenDevices()
 
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         transfers = [Transfer(id: "incoming", direction: "receive", state: "transferring")]
         precondition(!canSend(to: peer))
         transfers = []
-        lastPeerUpdate = .now.advanced(by: .seconds(-7))
+        lastPeerUpdate = .now() - .seconds(7)
         let stalePipe = Pipe(); input = stalePipe.fileHandleForWriting
         send(to: peer)
         let staleCommands = try readCommands(stalePipe)
@@ -223,7 +223,7 @@ extension AppModel {
 
             // A newly discovered route for the original identity can proceed.
             peers = [Peer(id: peer.id, name: "Refreshed phone", brand: peer.brand, kind: peer.kind)]
-            lastPeerUpdate = .now
+            lastPeerUpdate = .now()
             attemptOutgoingRetry()
             precondition(pendingRetryIDs.isEmpty)
             precondition(outgoing.first?.id != previousID)
@@ -248,7 +248,7 @@ extension AppModel {
             precondition(!pendingRetryIDs.isEmpty)
             cancelOrCloseRecipients()
             precondition(pendingRetryIDs.isEmpty)
-            peers = [peer]; lastPeerUpdate = .now
+            peers = [peer]; lastPeerUpdate = .now()
             attemptOutgoingRetry()
             let cancelledCommands = try readCommands(cancelledPipe)
             precondition(!cancelledCommands.contains { $0["command"] as? String == "send" })

@@ -16,7 +16,7 @@ VERSION=os.environ.get('ANDROP_VERSION',CONFIG['version'])
 BUILD=os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',VERSION) or not BUILD.isdigit():raise SystemExit('Invalid version/build number')
 APP_STORE='--app-store' in sys.argv
-MIN_OS=CONFIG['minimum_macos']
+MIN_OS=os.environ.get('ANDROP_MIN_OS',CONFIG['minimum_macos'])
 TARGET=platform.machine()+'-apple-macos'+MIN_OS
 SPARKLE=None
 if not APP_STORE:

@@ -8,6 +8,7 @@ Uses ANDROP_SIGN_IDENTITY when set; no installed application is changed.
 import argparse
 import json
 import os
+import platform
 from pathlib import Path
 import plistlib
 import shutil
@@ -50,7 +51,7 @@ def main():
         }))
         # The exact built converter is exercised as a second inherited child.
         shutil.copy2(options.app / 'Contents/MacOS/anDropLivePhoto', executable.parent / 'anDropLivePhoto')
-        run('swiftc', '-swift-version', '6', '-parse-as-library', '-target', 'arm64-apple-macos14.0',
+        run('swiftc', '-swift-version', '6', '-parse-as-library', '-target', f'{platform.machine()}-apple-macos14.0',
             ROOT / 'Sources/FileAccess.swift', ROOT / 'scripts/SandboxChecks.swift', '-o', executable)
         run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir',
             '--name', 'SandboxProbe', '--paths', ROOT / 'Sources', '--distpath', resources,

@@ -1,0 +1,65 @@
+name: Build anDrop for macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/macos-intel-actions]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS 12+ (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            arch: x86_64
+          - runner: macos-26
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      ANDROP_BUNDLE_ID: local.androp.ci
+      EXPECTED_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Verify native toolchain
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          test "$(python -c 'import platform; print(platform.machine())')" = "$EXPECTED_ARCH"
+          xcodebuild -version
+          swiftc --version
+      - name: Install dependencies
+        run: |
+          if [[ "$EXPECTED_ARCH" == x86_64 ]]; then
+            bash scripts/install-intel-deps.sh
+          else
+            python -m pip install --only-binary=:all: -r requirements.txt
+          fi
+          python -m pip check
+      - name: Build without the upstream updater
+        run: ANDROP_MIN_OS="$MACOSX_DEPLOYMENT_TARGET" python build.py --app-store
+      - name: Verify and archive
+        run: |
+          app=build/anDrop.app
+          codesign --verify --deep --strict "$app"
+          python scripts/check-runtime.py "$app" --minimum "$MACOSX_DEPLOYMENT_TARGET" --arch "$EXPECTED_ARCH"
+          ditto -c -k --keepParent "$app" "build/anDrop-$EXPECTED_ARCH.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anDrop-${{ matrix.arch }}
+          path: build/anDrop-${{ matrix.arch }}.zip
+          compression-level: 0
+          if-no-files-found: error
