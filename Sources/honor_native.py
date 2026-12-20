@@ -13,6 +13,7 @@ import secrets
 import socket
 import subprocess
 import time
+from collections import deque
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 
@@ -33,6 +34,8 @@ _MAX_RECHECKS = 4
 _REPLY_WINDOW = 2
 _INVITATION_TTL = 15
 _MAX_INVITATIONS = 8
+_RECENT_GETS = 32  # Covers 15 s even at HnNearby's initial 500 ms cadence.
+_REPLACED_GET_WINDOW = 1  # At most one normal HnNearby GET interval.
 _PICKER_CODES = frozenset('lan_honor_' + suffix for suffix in (
     'search', 'search_failed', 'peer', 'limited', 'response', 'only_shared', 'phone_search',
     'recheck', 'rechecked', 'recheck_failed', 'recheck_timeout', 'scope_opened', 'scope_limited',
@@ -176,6 +179,8 @@ class _Invitation:
     token: bytes
     expires: float
     advertised: DiscoveryOrigin | None
+    recent_gets: deque[bytes]
+    replaced_get: tuple[float, bytes] | None
 
 
 def _station_band(channel):
@@ -186,7 +191,7 @@ def _station_band(channel):
 class HonorResponder:
     """Authorize one unicast discovery reply, never a connection or file.
 
-    Keep only the last live query per on-link sender. Repeated phone GETs
+    Keep only the last live query per on-link sender. Distinct phone GETs
     refresh their CoAP token, but a different endpoint or advertisement
     cannot inherit an old confirmation. Nothing here authenticates a phone.
     """
@@ -226,7 +231,12 @@ class HonorResponder:
             # the phone's discovery burst ends or the receiver stops.
             self.discard_pending()
             return
-        expired = [ip for ip, row in self._pending.items() if row.expires <= now]
+        expired = []
+        for ip, row in self._pending.items():
+            if row.expires <= now:
+                expired.append(ip)
+            elif row.replaced_get and row.replaced_get[0] <= now:
+                row.replaced_get = None
         if expired:
             for ip in expired:
                 del self._pending[ip]
@@ -265,18 +275,31 @@ class HonorResponder:
         if prior is None and len(self._pending) + len(self._answered) >= _MAX_INVITATIONS:
             return
         token_end = 4 + (packet[0] & 0x0f)
-        # Compare only within this prompt, without keeping names, account
-        # fields or the advertisement. Never publish or persist this digest.
+        # Compare the advertisement without retaining its contents.
         fingerprint = hashlib.sha256(packet[token_end:]).digest()
+        # Include the source port and every GET byte, even with a reused MID
+        # or empty token. A duplicate never refreshes either deadline.
+        get_digest = hashlib.sha256(port.to_bytes(2, 'big') + packet).digest()
         now = time.monotonic()
-        if (prior and prior.expires > now and prior.link == link and prior.sock is sock
-                and prior.origin == origin and prior.fingerprint == fingerprint):
-            prior.token = packet[4:token_end]
-            prior.expires = now + _INVITATION_TTL
-            return
+        replaced_get = None
+        if prior and prior.expires > now and prior.link == link and prior.sock is sock:
+            if prior.origin == origin and prior.fingerprint == fingerprint:
+                if get_digest in prior.recent_gets:
+                    return
+                prior.recent_gets.append(get_digest)
+                prior.token = packet[4:token_end]
+                prior.expires = now + _INVITATION_TTL
+                return
+            # Suppress only a copy of the last displaced GET. Restrictions
+            # above always revoke. Never carry a handle or a reply target over.
+            if prior.replaced_get:
+                until, digest = prior.replaced_get
+                if now < until and get_digest == digest:
+                    return
+            replaced_get = (min(prior.expires, now + _REPLACED_GET_WINDOW), prior.recent_gets[-1])
         self._pending[address] = _Invitation(secrets.token_hex(16), origin, link, sock,
             fingerprint, packet[4:token_end], now + _INVITATION_TTL,
-            DiscoveryOrigin.from_record(raw))
+            DiscoveryOrigin.from_record(raw), deque([get_digest], maxlen=_RECENT_GETS), replaced_get)
         if not prior:
             self._diagnostic('query')
         self._publish()

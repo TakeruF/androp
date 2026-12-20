@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Local-only checks for the opt-in reply to a native HONOR Share search."""
 import asyncio
+from io import BytesIO
 import ipaddress
 import socket
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from test_honor_native import lan, query
+from test_honor_opening import hello
+import honor_contact as contact
 import honor_native as native
 from network_routes import LANAddress
 
@@ -34,8 +37,10 @@ class HonorReply(unittest.IsolatedAsyncioTestCase):
     def results(self):
         return [d['code'] for name, d in self.messages if name == 'honor_progress']
 
-    def observe(self, addr=None, **fields):
+    def observe(self, addr=None, *, mid=None, **fields):
         packet = query(**(dict(flags=b'\0', token=b'\xffexample') | fields))
+        if mid is not None:
+            packet = packet[:2] + mid.to_bytes(2, 'big') + packet[4:]
         self.reply.observe(packet, addr or self.addr, self.link, [self.link], self.sock)
 
     async def test_only_corresponding_confirmed_handle_replies_to_latest_query_once(self):
@@ -75,6 +80,174 @@ class HonorReply(unittest.IsolatedAsyncioTestCase):
         logged = str([data for name, data in self.messages if name != 'honor_candidates'])
         for secret in (self.addr[0], row['id'], 'example', 'new', str(self.addr[1])):
             self.assertNotIn(secret, logged)
+
+    async def test_delayed_duplicate_during_approval_cannot_replace_latest_get(self):
+        other = ('192.168.1.10', self.addr[1])
+        self.observe(mid=65535, token=b'old')
+        row, = self.rows()[-1]
+        self.observe(other, mid=0, token=b'current')
+
+        async def lookup(fn, *args):
+            if fn is self.routes:
+                # Message IDs can wrap. The other phone uses the same header.
+                self.observe(mid=0, token=b'current')
+                self.observe(mid=65535, token=b'old')
+            return fn(*args)
+
+        with patch.object(asyncio, 'to_thread', side_effect=lookup):
+            self.assertTrue(await self.reply.accept(row['id']))
+        self.sock.sendto.assert_called_once()
+        data, dest = self.sock.sendto.call_args.args
+        self.assertEqual(dest, self.addr)
+        self.assertEqual(data[4:4 + (data[0] & 15)], b'current')
+        self.assertEqual([r['address'] for r in self.rows()[-1]], [other[0]])
+        self.assertFalse(await self.reply.accept(row['id']))
+        self.sock.sendto.assert_called_once()
+
+    async def accept_during(self, chosen, *updates, before_send=None):
+        async def lookup(fn, *args):
+            if fn is self.routes:
+                for fields in updates:
+                    self.observe(**fields)
+            return fn(*args)
+
+        with patch.object(asyncio, 'to_thread', side_effect=lookup):
+            return await self.reply.accept(chosen['id'], before_send=before_send)
+
+    async def test_replaced_get_cannot_cancel_new_selection_during_approval(self):
+        old = dict(mid=10, token=b'old')
+        for change in ({'addr': (self.addr[0], 49322)}, {'wlan': 0}):
+            with self.subTest(change=change):
+                self.reply.clear()
+                self.messages.clear()
+                self.sock.reset_mock()
+                self.clock.monotonic.return_value = 100
+                self.observe(**old)
+                self.clock.monotonic.return_value = 100.5
+                self.observe(mid=11, token=b'new', **change)
+                (first,), (chosen,) = self.rows()
+                self.assertNotEqual(first, chosen)
+                self.assertFalse(await self.reply.accept(first['id']))
+
+                self.clock.monotonic.return_value = 100.6
+                self.assertTrue(await self.accept_during(chosen, old))
+                self.assertEqual(self.rows(), [[first], [chosen], []])
+                self.assertFalse(await self.reply.accept(chosen['id']))
+                self.sock.sendto.assert_called_once()
+                data, dest = self.sock.sendto.call_args.args
+                self.assertEqual((data[4:7], dest), (b'new', change.get('addr', self.addr)))
+
+    async def test_replaced_get_requires_exact_match_and_never_masks_restrictions(self):
+        old = dict(mid=10, token=b'old')
+        for change, revoked in (({'mid': 12}, False), ({'token': b'other'}, False),
+                                ({'addr': (self.addr[0], 49323)}, False), ({'wlan': 0}, False),
+                                ({'flags': b'\x04'}, True), ({'reply': True, 'flags': b'\x04'}, True),
+                                ({'wlan': 2}, True), ({'addr': (self.addr[0], 53)}, True)):
+            with self.subTest(change=change):
+                self.reply.clear()
+                self.observe(**old)
+                first, = self.rows()[-1]
+                self.observe((self.addr[0], 49322), mid=11, token=b'new')
+                chosen, = self.rows()[-1]
+
+                before = Mock()
+                self.assertFalse(await self.accept_during(chosen, old, old | change, before_send=before))
+                before.assert_not_called()
+                if revoked:
+                    self.assertEqual(self.rows()[-1], [])
+                else:
+                    replacement, = self.rows()[-1]
+                    self.assertNotIn(replacement, (first, chosen))
+        self.sock.sendto.assert_not_called()
+
+    async def test_replaced_get_expires_without_renewal_or_listener_handoff(self):
+        for switch, end, new_listener in ((100.5, 101.5, False), (114.75, 115, False),
+                                          (100.5, 100.7, True)):
+            with self.subTest(switch=switch, new_listener=new_listener):
+                self.reply.clear()
+                self.clock.monotonic.return_value = 100
+                self.observe(mid=10)
+                self.clock.monotonic.return_value = switch
+                self.observe(mid=11, wlan=0)
+                chosen, = self.rows()[-1]
+                self.clock.monotonic.return_value = switch + 0.1
+                self.observe(mid=10)
+                self.assertEqual(self.rows()[-1], [chosen])
+                if new_listener:
+                    self.sock = Mock()
+                self.clock.monotonic.return_value = end
+                self.observe(mid=10)
+                self.assertFalse(await self.reply.accept(chosen['id']))
+                self.sock.sendto.assert_not_called()
+
+    async def test_duplicate_does_not_renew_the_15_second_prompt(self):
+        self.observe(mid=10, token=b'')
+        row, = self.rows()[-1]
+        self.clock.monotonic.return_value = 114.999
+        self.observe(mid=10, token=b'')
+        self.assertEqual(self.rows(), [[row]])
+        self.clock.monotonic.return_value = 115
+        self.assertFalse(await self.reply.accept(row['id']))
+        self.assertEqual(self.results(), ['expired'])
+        self.assertEqual(self.rows()[-1], [])
+        self.sock.sendto.assert_not_called()
+
+    async def test_new_message_id_with_reused_empty_token_renews_prompt(self):
+        self.observe(mid=10, token=b'')
+        row, = self.rows()[-1]
+        self.clock.monotonic.return_value = 114.999
+        self.observe(mid=11, token=b'')
+        self.clock.monotonic.return_value = 115
+        self.assertTrue(await self.reply.accept(row['id']))
+        self.sock.sendto.assert_called_once()
+        data, dest = self.sock.sendto.call_args.args
+        self.assertEqual((data[:2], dest), (b'\x50\x45', self.addr))
+
+    async def test_duplicate_burst_keeps_one_reply_and_rejects_wrong_opening(self):
+        session = contact.HonorContact(self.emit, lambda: True)
+        # The phone uses the same advertisement for GET and 2.05. Use the
+        # fixture with a known public ID so a different opening must stop.
+        body = query(reply=True, wlan=0, flags=b'\0')[5:]
+
+        def receive(i):
+            packet = (b'\x58\x01' + i.to_bytes(2, 'big') + i.to_bytes(8, 'big')
+                      + b'\xbd\x01share_discover\xff' + body)
+            session.responder.observe(packet, self.addr, self.link, [self.link], self.sock)
+
+        for i in range(30):
+            self.clock.monotonic.return_value = 100 + i / 2
+            receive(i)
+        for i in reversed(range(30)):
+            receive(i)
+        (row,), = self.rows()
+        self.sock.sendto.assert_not_called()
+
+        loop = asyncio.get_running_loop()
+        unrelated, selected = Mock(), MagicMock()
+        self.enterContext(patch.object(contact, 'socket'))
+        self.enterContext(patch.object(contact, 'bind_interface'))
+        self.enterContext(patch.object(contact, 'interfaces', self.routes))
+        self.enterContext(patch.object(loop, 'sock_accept', side_effect=[
+            (unrelated, ('192.168.1.10', 40000)), (selected, (self.addr[0], 40001))]))
+        opening = BytesIO(hello())
+
+        def read(conn, limit):
+            self.assertIs(conn, selected)
+            return opening.read(limit)
+
+        self.enterContext(patch.object(loop, 'sock_recv', side_effect=read))
+        write = self.enterContext(patch.object(loop, 'sock_sendall'))
+        await session.accept(dict(command='honor_accept', id=row['id'], confirmed=True))
+        self.sock.sendto.assert_called_once()
+        data, dest = self.sock.sendto.call_args.args
+        self.assertEqual((data[4:12], dest), ((29).to_bytes(8, 'big'), self.addr))
+        unrelated.close.assert_called_once()
+        self.assertEqual(self.results(), ['sent', 'contact', 'origin_changed'])
+        write.assert_not_called()
+        selected.send.assert_not_called()
+        selected.sendall.assert_not_called()
+        self.assertIsNone(session.listener)
+        self.assertFalse(any(event == 'transfer' for event, _ in self.messages))
 
     async def test_excludes_restricted_stations_unrelated_sources_and_replies(self):
         for change in ({'flags': b'\x04'}, {'flags': b'\x05'}, {'wlan': 2}, {'wlan': 3},
