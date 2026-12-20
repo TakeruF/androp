@@ -18,7 +18,12 @@
 #include <sys/system_properties.h>
 #include <unistd.h>
 
+#ifdef COAP_DFILE_TCP
+#include "tcp_endpoint.h"
+#define HOME_DIR "/data/local/tmp/androp-combined-tcp42"
+#else
 #define HOME_DIR "/data/local/tmp/androp-combined42"
+#endif
 #define SOURCE HOME_DIR "/source/fixture.txt"
 #define DEST HOME_DIR "/received"
 enum { LIMIT = 512 };
@@ -26,7 +31,12 @@ static const char fixture[] = "anDropFixture";
 static const char *files[] = {SOURCE};
 static struct sockaddr_in msg_addr = {.sin_family = AF_INET, .sin_port = 63300,
                                       .sin_addr.s_addr = INADDR_LOOPBACK};
-static struct sockaddr_in file_addr = {.sin_family = AF_INET, .sin_port = 63127,
+#ifdef COAP_DFILE_TCP
+enum { FILE_PORT = 63128 }; // Receiver's dedicated loopback fixture endpoint.
+#else
+enum { FILE_PORT = 63127 };
+#endif
+static struct sockaddr_in file_addr = {.sin_family = AF_INET, .sin_port = FILE_PORT,
                                        .sin_addr.s_addr = INADDR_LOOPBACK};
 static uint8_t msg_random[16], file_random[16];
 typedef void (*Close)(int32_t);
@@ -213,19 +223,33 @@ static const char *listen_files(void) {
     file_send = (Send)dlsym(lib, "NSTACKX_DFileSendFiles");
     close_file = (Close)dlsym(lib, "NSTACKX_DFileClose");
     if (!server || !file_client || !storage || !file_send || !close_file) return "file_api";
+#ifdef COAP_DFILE_TCP
+    typedef int32_t (*SetCapabilities)(uint32_t, uint32_t);
+    SetCapabilities set = (SetCapabilities)dlsym(lib, "NSTACKX_DFileSetCapabilities");
+    if (!set || set(NSTACKX_CAPS_WLAN_CATAGORY, NSTACKX_WLAN_CAT_TCP)) return "set_tcp_capability";
+    if (!observe_endpoint(FILE_PORT, NO_ENDPOINT)) return "endpoint_preexists";
+#endif
     if (getrandom(file_random, sizeof file_random, 0) != sizeof file_random) return "file_random";
     if (mkdir(DEST, 0700)) return "file_directory";
     fs = server(&file_addr, sizeof file_addr, file_random, sizeof file_random, server_event);
     if (fs < 0) return "file_server";
+#ifdef COAP_DFILE_TCP
+    if (!observe_endpoint(FILE_PORT, TCP_LISTENER)) return "tcp_listener";
+#endif
     return storage(fs, DEST) ? "file_storage" : NULL;
 }
 
-static const char *transfer_file(void) {
+static const char *transfer_file(uint16_t port) {
     if (fs < 0 || fc >= 0) return "file_order";
     if (!matches(SOURCE)) return "file_source";
-    fc = file_client(&file_addr, sizeof file_addr, file_random, sizeof file_random, client_event);
+    struct sockaddr_in target = file_addr;
+    target.sin_port = port;
+    fc = file_client(&target, sizeof target, file_random, sizeof file_random, client_event);
     if (fc < 0) return "file_client";
     if (!wait_for(0, 1u << CONNECTED)) return "file_connect";
+#ifdef COAP_DFILE_TCP
+    if (!observe_endpoint(port, TCP_ACCEPTED) || !offline()) return "tcp_connection";
+#endif
     if (file_send(fc, files, 1, NULL)) return "file_send";
     if (!wait_for((1u << LIST) | (1u << RECEIVED), 1u << SENT)) return "file_events";
     return matches(DEST "/fixture.txt") ? NULL : "file_verify";
@@ -262,8 +286,34 @@ static const char *dispatch(const char *line, char *reply) {
     if (!offline()) return "network";
     if (!strcmp(line, "S")) return start_messages();
     if (!strcmp(line, "C")) return connect_messages();
+#ifdef COAP_DFILE_TCP
+    if (!strcmp(line, "W"))
+        return fs >= 0 && fc < 0 && !client_events &&
+            observe_endpoint(FILE_PORT, TCP_LISTENER) ? NULL : "unexpected_dfile_client";
+    if (!strcmp(line, "N")) {
+        struct stat info;
+        return fs < 0 && fc < 0 && !server_events && !client_events &&
+            lstat(DEST, &info) == -1 && errno == ENOENT &&
+            observe_endpoint(FILE_PORT, NO_ENDPOINT) ? NULL : "unexpected_dfile_start";
+    }
+    if (!strcmp(line, "L")) {
+        const char *failure = listen_files();
+        if (!failure) snprintf(reply, 2 * LIMIT + 1, "TCP_LISTEN %u", FILE_PORT);
+        return failure;
+    }
+    if (line[0] == 'F') {
+        char expected[16];
+        snprintf(expected, sizeof expected, "F%u", file_addr.sin_port);
+        if (strcmp(line, expected)) return "file_port";
+        uint16_t port = (uint16_t)strtoul(line + 1, NULL, 10);
+        const char *failure = transfer_file(port);
+        if (!failure) snprintf(reply, 2 * LIMIT + 1, "TCP_ACCEPTED %u", port);
+        return failure;
+    }
+#else
     if (!strcmp(line, "L")) return listen_files();
-    if (!strcmp(line, "F")) return transfer_file();
+    if (!strcmp(line, "F")) return transfer_file(FILE_PORT);
+#endif
     if (!strcmp(line, "Q")) return NULL;
     if (line[0] == '>' || line[0] == '<') return relay(line, reply);
     return "command";

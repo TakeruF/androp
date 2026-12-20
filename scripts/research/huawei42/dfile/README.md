@@ -16,6 +16,10 @@ bash scripts/research/huawei42/dfile/run.sh --approve-fixture-roundtrip
 2. [試験プログラム](probe.c) はゲスト内でループバックの利用可否と外部アドレスの有無を調べる。各方向で独立に 16 バイトの試験用乱数を用意し、公開 API に渡す。値は記録しない。試験用ポート 63127 と 63128 はループバック専用。
 3. ゲスト内で生成した `anDropFixture` を送信し、送信完了、一覧到着、受信完了とファイル全体の一致を確認する。折り返しでは実際に受信したファイルを送る。最後に元・中間・復路のファイルを Mac 側でも固定値と比較する。ゲストは試験後に破棄する。
 
+## DTCP 901 のポート通知と TCP 転送の追加試験
+
+リポジトリ直下から `bash scripts/research/huawei42/dfile/run.sh --approve-combined-tcp-fixture` を実行する。既存の DFile ライブラリに加え、`build/rom-huawei-42/dmsg/libnstackx_dmsg.so`、`build/huawei-research/communication_t2stack` のピン留め済み公開ソース、リポジトリの `.venv` が必要。試験 TLS で認証した対向モデルと実 DMsg1 を経由して、送信実装の `coap_dfile_tcp=True` を通す。拒否と容量不足で DFile が起動しないこと、承認後に通知された試験ポートの TCP 待受と受理済み TCP 接続、受信した 13 バイトの一致を確認する。対向モデルは実機試験を代替しない。
+
 ## 2026-12-19 の結果
 
 同じゲスト内の 1 プロセスでサーバーとクライアントを起動した。往路と復路の両方で送受信完了を確認し、元・中間・復路のファイルはすべて 13 バイトで一致した。各ファイルの SHA-256 は `dfc935044cbbecf8aad83eb9391e7d0be7fda9dc7dd51b34185b5a9e1246b193`。コールバックの種類を集計したビット列は両回とも `server=1e18 client=1e42`。試験ログはローカルの `build/rom-huawei-42/dfile/roundtrip.log` にある。

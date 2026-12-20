@@ -35,7 +35,7 @@ class Guest:
         self.finished = Event()
         self.started = False
 
-    def rpc(self, op, data=None):
+    def rpc(self, op, data=None, *, expected=b'OK'):
         with self.lock:
             if data is not None:
                 check(0 < len(data) <= 512 and op in ('>', '<'), 'message shape')
@@ -50,7 +50,9 @@ class Guest:
                 check(reply == suffix.encode(), 'guest bytes')
                 self.count += 1
                 return bytes.fromhex(reply.decode())
-            check(reply == b'OK', 'guest ' + op)
+            if expected is not None:
+                check(reply == expected, 'guest ' + op)
+            return reply
 
     @contextmanager
     def listen(self, port, preview):
@@ -114,7 +116,8 @@ def offer(guest, auth, decision, space, expected):
               'DMsg messages so far', guest.count, 'DFile started', guest.started, flush=True)
 
 
-def run(guest):
+@contextmanager
+def authenticated_pair(guest):
     class NativeTrial(Trial):
         def start_listening(self, local):
             check(local == LOCAL, 'bind address')
@@ -131,7 +134,11 @@ def run(guest):
         receiver.accept()
         sender.connect()
         print('PASS test TLS control, C frame parity and guest DMsg1 connection', flush=True)
-        auth = outgoing.authenticated, incoming.authenticated
+        yield outgoing.authenticated, incoming.authenticated
+
+
+def run(guest):
+    with authenticated_pair(guest) as auth:
         offer(guest, auth, False, 13, False)
         offer(guest, auth, True, 12, False)
         offer(guest, auth, True, 13, True)

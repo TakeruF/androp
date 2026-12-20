@@ -6,8 +6,10 @@ umask 077
 folder=androp-dfile42
 if [[ $# == 1 && $1 == --approve-combined-fixture ]]; then
     folder=androp-combined42
+elif [[ $# == 1 && $1 == --approve-combined-tcp-fixture ]]; then
+    folder=androp-combined-tcp42
 elif [[ $# != 1 || $1 != --approve-fixture-roundtrip ]]; then
-    echo 'Requires explicit --approve-fixture-roundtrip for two local 13-byte transfers.' >&2
+    echo 'Choose --approve-fixture-roundtrip, --approve-combined-fixture, or --approve-combined-tcp-fixture.' >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -36,13 +38,17 @@ while read -r hash name; do
 done < "$here/sha256.txt"
 (cd "$folder" && shasum -a 256 -c "$here/sha256.txt" >/dev/null)
 probe="$here/probe.c"
-if [[ $folder == androp-combined42 ]]; then
+flags=(-O2)
+if [[ $folder == androp-combined-tcp42 ]]; then
+    flags+=(-DCOAP_DFILE_TCP)
+fi
+if [[ $folder == androp-combined42 || $folder == androp-combined-tcp42 ]]; then
     probe="$here/../combined/probe.c"
     cp "$lab/../dmsg/libnstackx_dmsg.so" "$folder/"
     grep '  libnstackx_dmsg.so$' "$here/../dmsg/sha256.txt" > dmsg.sha256
     (cd "$folder" && shasum -a 256 -c ../dmsg.sha256)
 fi
-"$cc" -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -fPIE -pie -O2 "$probe" -ldl -o "$folder/probe"
+"$cc" -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -fPIE -pie "${flags[@]}" "$probe" -ldl -o "$folder/probe"
 launch_lab_avd AndropOemProbe 5628 "$api" &
 pid=$!
 guest() { lab_adb 5628 "$@"; }
@@ -82,6 +88,12 @@ done
 if [[ $folder == androp-combined42 ]]; then
     guest shell test -x "$target/probe"
     "$root/build/sandbox-venv/bin/python" -B "$here/../combined/transfer.py" --approve-combined-fixture
+    exit
+fi
+if [[ $folder == androp-combined-tcp42 ]]; then
+    guest shell test -x "$target/probe"
+    cd "$root"
+    PYTHONPATH=tests:Sources .venv/bin/python -B "$here/../combined/tcp_transfer.py" --approve-combined-tcp-fixture
     exit
 fi
 guest shell "cd $target && LD_LIBRARY_PATH=$target ./probe --approve-fixture-roundtrip"
