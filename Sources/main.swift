@@ -565,7 +565,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     // Hidden devices are filtered out of sending only; receiving is unaffected.
     var candidatePeers: [Peer] { hiddenDevices.visible(sortedPeers) }
     var sortedPeers: [Peer] {
-        peers.sorted { lhs, rhs in
+        // Mac-to-Mac transfers use AirDrop. Keep discovery and incoming requests intact.
+        peers.filter { !($0.kind == .computer && $0.brand == "Apple") }.sorted { lhs, rhs in
             let left = peerSubtitle(lhs) + peerTitle(lhs), right = peerSubtitle(rhs) + peerTitle(rhs)
             return left == right ? lhs.id < rhs.id : left.localizedStandardCompare(right) == .orderedAscending
         }
@@ -1519,7 +1520,7 @@ struct RecipientView: View {
                     ProgressView().controlSize(.small)
                     Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
                     // Otherwise a fully hidden list looks like a discovery failure.
-                    Text(model.peers.isEmpty
+                    Text(model.sortedPeers.isEmpty
                          ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
                          : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)

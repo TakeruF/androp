@@ -36,6 +36,13 @@ extension AppModel {
         input = FileHandle.nullDevice
         sendOriginalFiles(originals, userData: nil, error: &serviceError)
         precondition(serviceError == nil && Set(selectedFiles) == Set([first, second]))
+        let mac = Peer(id: "huawei:mac", name: "Office", brand: "Apple", kind: .computer)
+        let pc = Peer(id: "huawei:pc", name: "MacBook", brand: "Huawei", kind: .computer)
+        peers = [mac]; engineReady = true; lastPeerUpdate = .now()
+        precondition(sortedPeers.isEmpty && visiblePeers.isEmpty && !canSend(to: mac))
+        peers = [peer, pc, mac]
+        precondition(Set(visiblePeers.map(\.id)) == Set([peer.id, pc.id]))
+        precondition(canSend(to: pc) && canSend(to: peer) && !canSend(to: mac))
         peers = [peer, other]; engineReady = true; lastPeerUpdate = .now()
         let originalsPipe = Pipe(); input = originalsPipe.fileHandleForWriting
         send(to: peer)
