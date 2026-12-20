@@ -26,6 +26,14 @@ HBN の `HwNearby/com/huawei/nearby/j/g.smali` 1984–1996 は `HwConnection.con
 
 [Huawei の公開 Share Engine](https://developer.huawei.com/consumer/cn/share-kit/) は Android、Linux、Windows の統合と Bluetooth での発見・認証、P2P Wi-Fi による転送を案内する。[OneHop Kit の Linux 例](https://developer.huawei.com/consumer/en/codelab/onehopkit-device-linux/) は NFC と P2P を使う。今回の macOS から既存の LAN で純正アプリと初回セッションを作れる公開インターフェースは、調べた資料では確認できなかった。端末認証を代替する仕組み、Wi-Fi を切り替える操作、QR、スマホへの追加インストールはアプリに入れていない。
 
+### 第三者製 PC 向け Share Engine と macOS
+
+EMUI 10.1 以上を対象とする Windows 向けの公式例では、PC が専用の `SharekitServer.exe` を起動する。PC からは `SearchDevice`、`SendByHwShare` の順に進み、スマホの純正画面で受信を承認する。逆方向はスマホの純正共有画面で PC を選択し、PC 側で承認する。例の手順にスマホへのアプリ追加、QR、同一アカウントへのログイン、事前の Bluetooth ペアリングは出てこない。初対面での本人確認の画面や、ペアリングの保存と再利用の条件はこの例から確定できない。[Huawei Windows Codelab](https://developer.huawei.com/consumer/cn/codelab/ShareKit-Windows/)
+
+Linux では `StartShareService` と `TransFile` が機器の発見からファイル送信までの入口になる。受信側は SDK のプレビュー通知後に利用者の判断を待ち、`ConfirmRecvFile` または `RefuseRecvFile` を呼べる。公開デモは入力を促す表示の直後に無条件で承認するため、毎回の承認を確認する試験にはそのまま使えない。ソースを公開したリポジトリには別配布の `libsharekit.so` がなく、Linux 版には BlueZ と `wpa_supplicant` の P2P 対応が必要。公開された Bluetooth ドライバー例は広告とスキャン応答のデータを指定するが、macOS の `CBPeripheralManager.startAdvertising` が受け付けるのはローカル名とサービス UUID だけ。Apple の `includePeerToPeer` は Apple のピア間 Wi-Fi を有効にする。[Huawei Linux Codelab](https://developer.huawei.com/consumer/en/codelab/ShareEngine-Linux/)・[受信 API](https://developer.huawei.com/consumer/en/doc/connectivity-guides/client-dev-receiving-linux-0000001051385451/)・[Linux 受信デモ](https://github.com/huaweicodelabs/ShareEngine/blob/a9a083f53aa0dad2947a4eda77c7c373e10a89df/Linux-en/sharekitdrx.c#L42-L52)・[Apple Core Bluetooth](https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/CoreBluetooth_concepts/PerformingCommonPeripheralRoleTasks/PerformingCommonPeripheralRoleTasks.html)・[Apple TN3151](https://developer.apple.com/documentation/Technotes/tn3151-choosing-the-right-networking-api)
+
+Huawei が中国向けに案内する純正共有画面と Mac の「鸿蒙星河互联」の組み合わせは、スマホ側が HarmonyOS 6.0.0.112 以上。HBN 104.2.0.185 と macOS を対象にした公式 SDK、公開された接続・本人確認の入口、または両端で初回の本人確認と各転送の受取承認を観察した記録が、実装判断に必要となる。[Huawei の Apple 機器向け互換表](https://consumer.huawei.com/cn/support/content/zh-cn16118577/)
+
 ## アプリが扱う範囲
 
 - [huawei_runtime.py](../../../Sources/huawei_runtime.py) と [huawei_onehop.py](../../../Sources/huawei_onehop.py) は、ベータで「全員」公開中、待受が有効で、スリープ中・転送中でないときに処理する。同じ LAN の送信元、共有の形式、直近の探索時の端末識別子と送信元が一致するかを調べる。探索情報は信頼済み端末の登録には使わない。ポートのない直接応答は現在の探索でのみヒントを表示し、送信先や TCP の許可条件にしない。
