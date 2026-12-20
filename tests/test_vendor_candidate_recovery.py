@@ -58,7 +58,7 @@ extension AppModel {
             precondition(busy && !mayAnswerDiscovery && commands.isEmpty)
             if calls == 1 { feed("during") }
             if fixture["disable"] as? Bool == true { trustedOnly = true }
-            precondition(testMenu.items.count == 1 && banners == 0 && commands.isEmpty)
+            precondition(testMenu.items.count == 1 && banners.isEmpty && commands.isEmpty)
         }, status: { .authorized })
         for id in ["first", "second"] {
             updateTransfer(["id": id, "direction": "receive", "state": "complete", "files": [["path": path]]])
@@ -69,9 +69,26 @@ extension AppModel {
             feed("reply")
         }
         if fixture["normal"] as? Bool == true { feed("during") }
-        let result: [String: Any] = ["vivo": vivoRequests.count, "honor": honorRequests.count,
+        let oldVivo = vivoRequests, oldHonor = honorRequests
+        if fixture["after"] != nil {
+            precondition(banners.isEmpty)
+            if fixture["menuOpen"] != nil {
+                menuTracking = true
+                feed("menuOpen")
+                menuTracking = false
+            }
+            feed("after")
+            // A removed row must not authorize the remaining phone.
+            for (id, ip) in oldVivo where vivoRequests[id] == nil { allowVivoDiscovery(id: id, address: ip) }
+            for (id, ip) in oldHonor where honorRequests[id] == nil { allowHonorDiscovery(id: id, address: ip) }
+        }
+        var result: [String: Any] = ["vivo": vivoRequests.count, "honor": honorRequests.count,
             "rows": testMenu.items.compactMap { $0.representedObject as? String }.count,
-            "banners": banners, "commands": commands]
+            "banners": banners.count, "commands": commands]
+        if fixture["after"] != nil {
+            result["categories"] = banners.map { $0.content.categoryIdentifier }
+            result["current"] = banners.first.map { isCurrentDiscoveryBanner($0.identifier) } ?? false
+        }
         if let (vid, vip) = vivoRequests.first, let (hid, hip) = honorRequests.first {
             commands.removeAll()
             for _ in 0..<2 {
@@ -108,9 +125,9 @@ def compile_host(stage):
         start = main.index('{', main.index(signature)) + 1
         main = main[:start] + ' ' + body + main[main.index('\n    }', start):]
     start = main.index('        UNUserNotificationCenter.current().add(Self.discoveryBanner')
-    main = main[:start] + '''        banners += 1
+    main = main[:start] + '''        banners.append(Self.discoveryBanner(id: id))
     }
-    var banners = 0
+    var banners = [UNNotificationRequest]()
     let testMenu = NSMenu()
     var commands = [[String: Any]]()
 ''' + main[main.index('\n    }', start) + 6:]
@@ -168,13 +185,18 @@ class CandidateRecovery(unittest.TestCase):
         self.honor.responder.observe(query(flags=b'\0'), (SOURCE[0], 49444), LINK, [LINK], self.sock)
         self.assertEqual([e['event'] for e in self.events], ['vivo_candidates', 'honor_candidates'])
 
-    def run_host(self, **options):
+    def run_host(self, *, followup=None, **options):
         during, self.events = self.events, []
         refresh = dict(command='refresh_discovery_requests')
         asyncio.run(self.app.command(refresh))
+        reply = self.events
+        if followup:
+            self.events = []
+            followup()
+            options['after'] = self.events
         self.sock.sendto.assert_not_called()
         self.assertFalse(self.app.busy or self.app.decisions)
-        result = subprocess.run([self.program, self.photo], input=json.dumps(dict(during=during, reply=self.events, **options)),
+        result = subprocess.run([self.program, self.photo], input=json.dumps(dict(during=during, reply=reply, **options)),
                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
@@ -223,6 +245,61 @@ class CandidateRecovery(unittest.TestCase):
         result = self.run_host(normal=True)
         self.assertEqual((result['rows'], result['banners']), (2, 1))
         self.assertFalse(self.events)
+
+    def check_new_arrival(self, restored, arrival):
+        if restored == 'vivo':
+            self.honor.responder.discard_pending()
+        else:
+            self.vivo._clear()
+        self.clock.monotonic.return_value = 113
+
+        def followup():
+            self.clock.monotonic.return_value = 114
+            other = '192.168.88.33'
+            if arrival == 'vivo':
+                self.vivo._observe(QUERY, (other, SOURCE[1]), LINK, [LINK])
+            else:
+                self.honor.responder.observe(query(flags=b'\0'), (other, 49444), LINK, [LINK], self.sock)
+            self.clock.monotonic.return_value = 115
+            self.vivo._expire()
+            self.honor.responder._expire()
+
+        result = self.run_host(followup=followup)
+        self.assertEqual(result['commands'], [dict(command='refresh_discovery_requests')])
+        self.assertEqual((result['rows'], result[arrival]), (1, 1))
+        self.assertEqual((result['categories'], result['current']), ([arrival + '-discovery'], True))
+
+    def test_new_honor_banner_survives_restored_vivo_expiry(self):
+        self.check_new_arrival('vivo', 'honor')
+
+    def test_new_vivo_after_silent_vivo_recovery(self):
+        self.check_new_arrival('vivo', 'vivo')
+
+    def test_new_honor_after_silent_honor_recovery(self):
+        self.check_new_arrival('honor', 'honor')
+
+    def test_replayed_and_expiring_restored_rows_stay_quiet(self):
+        self.clock.monotonic.return_value = 105
+        self.vivo._observe(QUERY, ('192.168.88.33', SOURCE[1]), LINK, [LINK])
+
+        def followup():
+            asyncio.run(self.app.command(dict(command='refresh_discovery_requests')))
+            self.vivo._publish()
+            self.honor.responder._publish()
+            self.clock.monotonic.return_value = 115
+            self.vivo._expire()
+            self.honor.responder._expire()
+
+        result = self.run_host(followup=followup)
+        self.assertEqual((result['rows'], result['vivo'], result['banners']), (1, 1, 0))
+
+    def test_first_arrival_seen_in_menu_suppresses_later_group_alerts(self):
+        first = self.events[0]['candidates']
+        second = first + [dict(id='b' * 32, address='192.168.88.33')]
+        third = second + [dict(id='c' * 32, address='192.168.88.34')]
+        result = self.run_host(menuOpen=[dict(event='vivo_candidates', candidates=second)],
+                               after=[dict(event='vivo_candidates', candidates=third)])
+        self.assertEqual((result['vivo'], result['banners']), (3, 0))
 
 
 if __name__ == '__main__':

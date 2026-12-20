@@ -374,6 +374,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published private(set) var vivoListenerIssue: String?
     private var discoveryBannerID: String?
     private var lastDiscoveryBanner = -TimeInterval.infinity
+    private var discoveryFamiliesWithArrival = Set<DiscoveryFamily>()
     private var showingDiscoveryRequest: DiscoveryFamily?
     @Published private(set) var honorRequests: [String: String] = [:]
     @Published private(set) var honorStatus: (message: String, until: TimeInterval)?
@@ -475,10 +476,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         return UNNotificationRequest(identifier: id, content: content, trigger: nil)
     }
 
-    private func announceDiscoveryRequest(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    private func announceDiscoveryRequest(for arrival: DiscoveryFamily? = nil,
+                                          now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         // A shared network can have many phones. Notify quietly once for the
         // group and throttle new groups, including across short interruptions.
-        guard notificationsAllowed, !menuTracking, let family = pendingDiscovery, mayAnswerDiscovery,
+        guard notificationsAllowed, !menuTracking, mayAnswerDiscovery,
+              let family = arrival ?? pendingDiscovery, !requests(for: family).isEmpty,
               discoveryBannerID == nil, now - lastDiscoveryBanner >= 60,
               transferWindow?.isKeyWindow != true, window?.isKeyWindow != true else { return }
         let id = family.category + "-" + UUID().uuidString
@@ -501,6 +504,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func refreshDiscoveryMenu() {
         let family = mayAnswerDiscovery ? pendingDiscovery : nil
         let hasRequest = family != nil
+        discoveryFamiliesWithArrival = discoveryFamiliesWithArrival.filter { !requests(for: $0).isEmpty }
         if let id = discoveryBannerID, !isCurrentDiscoveryBanner(id) { clearDiscoveryBanner() }
         if family != showingDiscoveryRequest, let button = item?.button {
             showingDiscoveryRequest = family
@@ -559,7 +563,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let previous = requests(for: family)
         defer {
             refreshDiscoveryMenu()
-            if announce && previous.isEmpty && !requests(for: family).isEmpty { announceDiscoveryRequest() }
+            // A silent refresh doesn't count as the group's first arrival.
+            // Replays and removals must not turn restored rows into alerts.
+            if announce, requests(for: family).keys.contains(where: { previous[$0] == nil }),
+               discoveryFamiliesWithArrival.insert(family).inserted {
+                announceDiscoveryRequest(for: family)
+            }
         }
         if family == .vivo { vivoRequests.removeAll() } else { honorRequests.removeAll() }
         guard let rows = raw as? [[String: String]], rows.count <= 8, mayAnswerDiscovery else { return }
