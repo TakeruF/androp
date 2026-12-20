@@ -861,6 +861,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                      "可见范围受限。请在「荣耀分享」中选择「所有人可见」（如有，最长 10 分钟），并保持此列表打开。")
         }
         guard peers.isEmpty else { return nil }
+        // A reply from one phone doesn't resolve another phone's search.
+        if lanSignals.contains("honor_searching") {
+            return L("An HONOR device is searching nearby. To receive on the phone, close its send screen and keep HONOR Share on.",
+                     "收到荣耀设备的搜索请求。如要用手机接收文件，请退出发送页面并保持「荣耀分享」开启。")
+        }
         if lanSignals.contains("honor_rechecked") {
             return L("An HONOR device responded again. Waiting for a compatible file receiver.",
                      "已再次收到荣耀设备的响应。仍在等待兼容的文件接收服务。")
@@ -876,10 +881,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if lanSignals.contains("vivo_suite") {
             return L("vivo Office Kit responded. To send from the phone, close this list and open vivo Share on the phone.",
                      "已检测到 vivo 办公套件。若要从手机发送，请关闭此列表，在手机上打开「vivo 互传」。")
-        }
-        if lanSignals.contains("honor_searching") {
-            return L("An HONOR device is searching nearby. To receive on the phone, close its send screen and keep HONOR Share on.",
-                     "收到荣耀设备的搜索请求。如要用手机接收文件，请退出发送页面并保持「荣耀分享」开启。")
         }
         return nil
     }
