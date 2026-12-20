@@ -1,16 +1,47 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Successive one-shot HONOR replies on one TCP port. Only TCP uses loopback."""
 import asyncio
+import errno
 import ipaddress
 import socket
+import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from test_honor_native import query
 from test_honor_opening import hello
 import honor_contact as contact
 import honor_native as native
-from network_routes import LANAddress
+from network_routes import LANAddress, bind_interface
+
+
+class LoopbackTCP(socket.socket):
+    """Check the real production interface pin before any Darwin bind."""
+
+    def check_pin(self):
+        if sys.platform == 'darwin':
+            index = socket.if_nametoindex('lo0')
+            if (not index or socket.if_indextoname(index) != 'lo0'
+                    or self.getsockopt(socket.IPPROTO_IP, 25) != index
+                    or self.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT)):
+                raise AssertionError('expected an exclusive lo0 socket')
+
+    def bind(self, endpoint):
+        host, port = endpoint
+        if host != '127.0.0.1' and not (sys.platform == 'darwin' and host == '0.0.0.0'):
+            raise AssertionError('unexpected bind address')
+        if port and (port == 5700 or port != contact._CONTROL_PORT):
+            raise AssertionError('expected the test-assigned port')
+        self.check_pin()
+        super().bind(endpoint)
+        self.check_pin()
+
+    def listen(self, backlog):
+        self.check_pin()
+        if self.getsockname()[0] != '127.0.0.1' and not getattr(self, 'wildcard_owner', False):
+            raise AssertionError('the reservation must never listen')
+        super().listen(backlog)
+        self.check_pin()
 
 
 class HonorContactLifecycle(unittest.IsolatedAsyncioTestCase):
@@ -22,7 +53,7 @@ class HonorContactLifecycle(unittest.IsolatedAsyncioTestCase):
             self.enterContext(patch.object(module, 'interfaces', return_value=[self.link]))
             self.enterContext(patch.object(module, '_link', return_value=self.link))
             self.enterContext(patch.object(module, '_source', lambda ip, *_: ip == self.host))
-        self.enterContext(patch.object(contact, 'bind_interface'))
+        self.enterContext(patch.object(socket, 'socket', LoopbackTCP))
         self.enterContext(patch.object(native, 'wifi_channel', return_value=None))
         self.clock = self.enterContext(patch.object(native, 'time'))
         self.clock.monotonic.return_value = 100
@@ -56,6 +87,8 @@ class HonorContactLifecycle(unittest.IsolatedAsyncioTestCase):
         self.diagnostics.clear()
         replies = self.udp.sendto.call_count
         with socket.socket() as phone, patch.object(contact, '_CONTROL_PORT', port):
+            bind_interface(phone, 'lo0')
+            phone.bind((self.host, 0))
             phone.settimeout(2)
 
             def on_reply(packet, target):
@@ -63,9 +96,13 @@ class HonorContactLifecycle(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(packet[4:4 + len(token)], token)
                 endpoint = self.session.listener.getsockname()
                 self.assertEqual(endpoint[0], self.host)
+                self.assertGreater(endpoint[1], 0)
                 if port:
                     self.assertEqual(endpoint[1], port)
+                self.session.listener.check_pin()
+                phone.check_pin()
                 phone.connect(endpoint)
+                phone.check_pin()
                 phone.sendall(hello(summary=device.hex().encode()))
                 return len(packet)
 
@@ -108,14 +145,77 @@ class HonorContactLifecycle(unittest.IsolatedAsyncioTestCase):
         third = self.discover(b'UVWXYZ', b'three')
         await self.exchange(third, port, b'three', b'UVWXYZ', 'hello')
 
-    async def test_live_listener_still_blocks_the_discovery_reply(self):
+    async def assert_occupied(self, host, reuse):
         with socket.socket() as owner:
-            owner.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            owner.bind((self.host, 0))
+            bind_interface(owner, 'lo0')
+            owner.wildcard_owner = host == '0.0.0.0'
+            owner.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, int(reuse))
+            owner.bind((host, 0))
             owner.listen(1)
-            with patch.object(contact, '_CONTROL_PORT', owner.getsockname()[1]):
+            endpoint = owner.getsockname()
+            self.assertGreater(endpoint[1], 0)
+            with patch.object(contact, '_CONTROL_PORT', endpoint[1]):
                 await self.session.accept(self.discover(b'ABCDEF', b'one'))
+            self.assertEqual(self.udp.sendto.call_count, 0)
             self.assertEqual(self.progress, ['port_busy'])
-            self.udp.sendto.assert_not_called()
+            owner.check_pin()
+            self.assertEqual(owner.getsockname(), endpoint)
             self.assertIsNone(self.session.listener)
             self.assertIsNone(self.session.job)
+
+    async def test_live_listener_still_blocks_the_discovery_reply(self):
+        await self.assert_occupied(self.host, True)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Darwin IP_BOUND_IF')
+    async def test_wildcard_listener_blocks_the_discovery_reply(self):
+        await self.assert_occupied('0.0.0.0', False)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Darwin IP_BOUND_IF')
+    async def test_reusable_wildcard_listener_blocks_the_discovery_reply(self):
+        await self.assert_occupied('0.0.0.0', True)
+
+    async def test_darwin_wildcard_conflict_never_reaches_listen(self):
+        # Model the observed Darwin asymmetry. A specific bind with reuse
+        # would succeed and divert connections from the existing wildcard.
+        listener, guard = Mock(), MagicMock()
+        guard.__enter__.return_value = guard
+        guard.bind.side_effect = OSError(errno.EADDRINUSE, 'wildcard occupied')
+
+        def bind(endpoint):
+            if endpoint[0] != self.host or not listener.setsockopt.called:
+                raise OSError(errno.EADDRINUSE, 'occupied')
+
+        listener.bind.side_effect = bind
+        with (patch.object(sys, 'platform', 'darwin'), patch.object(contact, 'bind_interface'),
+              patch.object(socket, 'socket', side_effect=[listener, guard])):
+            await self.session.accept(self.discover(b'ABCDEF', b'one'))
+        self.assertEqual(self.udp.sendto.call_count, 0)
+        self.assertEqual(self.progress, ['port_busy'])
+        listener.listen.assert_not_called()
+        listener.close.assert_called_once()
+        guard.bind.assert_called_once_with(('0.0.0.0', contact._CONTROL_PORT))
+        guard.listen.assert_not_called()
+        guard.__exit__.assert_called_once()
+
+    async def test_darwin_reservation_held_until_listen_failure(self):
+        listener, guard = Mock(), MagicMock()
+        guard.__enter__.return_value = guard
+        listener.bind.side_effect = [OSError(errno.EADDRINUSE, 'busy'), None]
+
+        def fail_listen(backlog):
+            guard.bind.assert_called_once_with(('0.0.0.0', contact._CONTROL_PORT))
+            guard.__exit__.assert_not_called()
+            guard.close.assert_not_called()
+            raise OSError(errno.EADDRINUSE, 'busy')
+
+        listener.listen.side_effect = fail_listen
+        with (patch.object(sys, 'platform', 'darwin'), patch.object(contact, 'bind_interface') as pin,
+              patch.object(socket, 'socket', side_effect=[listener, guard])):
+            await self.session.accept(self.discover(b'ABCDEF', b'one'))
+        pin.assert_any_call(guard, 'lo0')
+        listener.listen.assert_called_once()
+        listener.close.assert_called_once()
+        guard.listen.assert_not_called()
+        guard.__exit__.assert_called_once()
+        self.udp.sendto.assert_not_called()
+        self.assertEqual(self.progress, ['port_busy'])

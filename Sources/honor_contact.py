@@ -6,9 +6,12 @@ Only the selected address can present a clear channel 8 opening on TCP
 the sender summary or capabilities. An opening does not authenticate a peer.
 """
 import asyncio
+from contextlib import ExitStack
+import errno
 import re
 import socket
 import subprocess
+import sys
 
 from honor_ble import FrameStream, decode_fields, decode_number
 from honor_native import HonorResponder
@@ -22,6 +25,30 @@ _REFRESH = 3
 _OPEN_WAIT = 1.5
 _MAX_OPENING = 4096
 _PREFIX = b'\x7f\x80\x80\x80'  # module 0, clear, no parameters
+
+
+def _listen(sock, link):
+    bind_interface(sock, link.interface)
+    endpoint = (link.address, _CONTROL_PORT)
+    if sys.platform != 'darwin':
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    with ExitStack() as stack:
+        try:
+            sock.bind(endpoint)
+        except OSError as exc:
+            if sys.platform != 'darwin' or exc.errno != errno.EADDRINUSE:
+                raise
+            # On Darwin, a specific bind with REUSEADDR can steal traffic
+            # from a wildcard listener. Reserve that exact wildcard first,
+            # without listening, and hold it through the TIME_WAIT retry.
+            guard = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            bind_interface(guard, link.interface)
+            guard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            guard.bind(('0.0.0.0', endpoint[1]))
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(endpoint)
+        sock.setblocking(False)
+        sock.listen(2)
 
 
 def classify_opening(frame, *, advertised=None):
@@ -124,13 +151,7 @@ class HonorContact:
             # Own the fixed port before telling the phone about this Mac.
             # Never redirect the phone to a different program's listener.
             sock = self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            bind_interface(sock, link.interface)
-            # We close the opening first. Allow a fresh approval to bind
-            # during TCP TIME_WAIT, without enabling SO_REUSEPORT.
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((link.address, _CONTROL_PORT))
-            sock.setblocking(False)
-            sock.listen(2)
+            _listen(sock, link)
             target = link, phone, advertised
 
         try:
