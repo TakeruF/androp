@@ -31,6 +31,12 @@ ITEM = SHARE / 'ui/ContentUsersItemView'
 RECEIVE = NEARBY / 'DTCP/session/RecvSession$j'
 FILES = SDK / 'DTCP/fileinfo/FileShareInfo'
 PAIR = (dtcp.OfferedFile('資料📄.pdf', 13), dtcp.OfferedFile('説明.txt', 7))
+VIDEO = (dtcp.OfferedFile('clip.mp4', 12),)
+THUMB = bytes.fromhex('ffd8 ffc0 000b 08 0001 0001 01 01 11 00 ffd9')
+
+
+def video_offer():
+    return dtcp.encode_preview(VIDEO, local_version=901, peer_version=901, thumbnail=THUMB)
 
 
 def offer(items):
@@ -138,7 +144,8 @@ def fixtures():
     fields = dict(pair.split(':', 1) for pair in frame['extendServiceData'].split(','))
     values = {'TYPE': frame['type'], 'NAME': frame['devicename'], 'VERSION': int(fields['nbVer']),
               'SUMMARY': fields['summary']}
-    for name, data in [('PAIR', offer(PAIR)), ('LIMIT', offer(batch(500))),
+    for name, data in [('VIDEO', video_offer()), ('THUMB', THUMB),
+                       ('PAIR', offer(PAIR)), ('LIMIT', offer(batch(500))),
                        ('EMPTY', empty_list_frame(0)), ('OVER', empty_list_frame(50_001))]:
         values[name] = base64.b64encode(data).decode()
     lines = ['package com.huawei.nearbysdk;', 'final class EntryData {']
@@ -437,6 +444,13 @@ class Entry(unittest.TestCase):
                      'if-eqz p4, :cond_b6', ':cond_b6\niget-object', '->y(', 'if-nez v3, :cond_f5',
                      '0x190', 'if-lt v2, p2, :cond_f5', 'PreviewInfoActivity;', 'previewSessionID',
                      ':cond_f5\niget-object', 'n0;->C(')
+
+    def test_video_preview_input(self):
+        raw = video_offer()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), '81e84bf28986e26ad89b73f92bc5bb990cf90bb8e35a98249eb559c6806dd70f')
+        data = io.BytesIO(raw)
+        self.assertEqual(dtcp.read_preview(data, local_version=901, peer_version=901).files, VIDEO)
+        self.assertEqual(data.read(), b'')
 
     def test_real_mac_preview_inputs(self):
         raw = offer(PAIR)

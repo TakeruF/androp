@@ -161,8 +161,37 @@ public final class EntryProbe {
         check(Arrays.equals(raw, bytes.toByteArray()), "SDK re-encoding");
     }
 
+    private static void video(byte[] raw) throws Exception {
+        Object offer = decode(raw);
+        Object copy = parcel(offer, Class.forName(INFO + "BaseShareInfo"));
+        Object info = read(copy, "getPreviewInfo");
+        check(Class.forName(INFO + "MediaPreviewInfo").isInstance(info)
+              && Integer.valueOf(901).equals(read(info, "getPeerDtcpVersion"))
+              && Integer.valueOf(1).equals(read(info, "getFileNum"))
+              && Integer.valueOf(1).equals(read(info, "getVideoNum"))
+              && Integer.valueOf(0).equals(read(info, "getImageNum"))
+              && Integer.valueOf(0).equals(read(info, "getApkNum"))
+              && Arrays.equals(Base64.getDecoder().decode(EntryData.THUMB),
+                               (byte[]) read(info, "getThumbnail")), "video preview");
+        List<?> items = (List<?>) read(copy, "getFileItemList");
+        check(items.size() == 1, "video item count");
+        Object item = items.get(0);
+        check("clip.mp4".equals(read(item, "getFileName"))
+              && "clip.mp4".equals(read(item, "getFilePath"))
+              && Long.valueOf(12).equals(read(item, "getFileSize"))
+              && "video/mp4".equals(read(item, "getMimeType")), "video item");
+        var bytes = new ByteArrayOutputStream();
+        var output = new DataOutputStream(bytes);
+        output.writeLong((long) read(info, "getFileSize"));
+        output.writeInt((int) read(copy, "getInfoType"));
+        copy.getClass().getMethod("writeToDTCPStream", DataOutputStream.class, int.class)
+                .invoke(copy, output, 901);
+        check(Arrays.equals(raw, bytes.toByteArray()), "video SDK re-encoding");
+    }
+
     public static String run() throws Exception {
         callbacks();
+        video(Base64.getDecoder().decode(EntryData.VIDEO));
         byte[] pair = Base64.getDecoder().decode(EntryData.PAIR);
         preview(pair, 2);
         preview(Base64.getDecoder().decode(EntryData.LIMIT), 500);

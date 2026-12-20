@@ -7,6 +7,7 @@ drive HMTP for a single ordinary offer. Callers supply the native file I/O.
 This module never opens a connection or substitutes for Nearby authentication.
 See scripts/research/huawei-nearby.md and scripts/research/huawei42/dtcp.md.
 """
+from functools import partial
 import secrets
 import struct
 
@@ -72,7 +73,7 @@ def _require_blocks(sender_version, receiver_version):
 def encode_preview(files, *, peer_version, thumbnail=None, envelope=True, local_version=LOCAL_VERSION):
     _check_pair(local_version, peer_version)
     body = encode_file_share(files, has_counts=min(local_version, peer_version) >= 400,
-                             thumbnail=thumbnail)
+                             thumbnail=thumbnail, allow_single_video=local_version == peer_version == 901)
     if not envelope:
         return body
     if len(body) + 12 > MAX_PREVIEW:
@@ -351,8 +352,11 @@ class Sender(_HMTP, honor_dtcp.Sender):
     """DTCP file sender. The caller starts HMTP only after DfileStartServerOk."""
 
     def __init__(self, files, *, authenticated, user_approved, thumbnail=None, local_version=700):
+        encoder = None
+        if type(local_version) is int and local_version == 901 and thumbnail is not None:
+            encoder = partial(encode_preview, local_version=901, peer_version=901)
         super().__init__(files, authenticated=authenticated, user_approved=user_approved,
-                         thumbnail=thumbnail)
+                         thumbnail=thumbnail, _encode_preview=encoder)
         self._init_version(local_version)
         if local_version == 500 and not self.preview.total_size:
             raise DTCPError('DTCP 500 requires a positive HMTP transfer size')
@@ -435,14 +439,15 @@ def _advance_901(session, cmd, expected):
     return session.state
 
 
-def send_901(cmd, data, files, *, authenticated, user_approved, transfer):
+def send_901(cmd, data, files, *, authenticated, user_approved, transfer, thumbnail=None):
     """Send one ordinary 901 offer over two bound DMsg streams.
 
     The caller owns the authenticated streams, snapshots, deadlines and
     cancellation. transfer(port, preview) uses that same peer and must return
     True only after the DFile sender reports completion. This is local success.
     """
-    sender = Sender(files, authenticated=authenticated, user_approved=user_approved, local_version=901)
+    sender = Sender(files, authenticated=authenticated, user_approved=user_approved,
+                    local_version=901, thumbnail=thumbnail)
     if cmd is data or data is None or not callable(transfer):
         raise DTCPError('Separate DMsg channels and DFile sender required')
     _advance_901(sender, cmd, ('session_id',))

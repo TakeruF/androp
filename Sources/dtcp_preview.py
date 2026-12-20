@@ -182,10 +182,12 @@ def media_counts(files):
     return None
 
 
-def encode_file_share(files, *, has_counts, thumbnail=None):
+def encode_file_share(files, *, has_counts, thumbnail=None, allow_single_video=False):
     """Encode a FileShareInfo body. The optional thumbnail is a locally generated JPEG."""
     total = validated_total(files)
     counts = media_counts(files) if thumbnail is not None else None
+    if thumbnail is not None and allow_single_video and len(files) == 1 and _mime(files[0]).startswith('video/'):
+        counts = (0, 1, 0)
     if counts:
         dimensions = jpeg_size(thumbnail)
         if not dimensions or max(dimensions) > 256 or len(thumbnail) > MAX_THUMBNAIL:

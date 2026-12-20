@@ -86,12 +86,13 @@ class _Session:
 class Sender(_Session):
     """One DTCP 700 file batch. Only bind_data and send_preview return Data bytes."""
 
-    def __init__(self, files, *, authenticated, user_approved, thumbnail=None):
+    def __init__(self, files, *, authenticated, user_approved, thumbnail=None, _encode_preview=None):
         super().__init__(authenticated=authenticated)
         if user_approved is not True:
             raise DTCPError('Explicit consent required')
         files = tuple(files)
-        self._offer = encode_preview(files, thumbnail=thumbnail)
+        encoder = encode_preview if _encode_preview is None else _encode_preview
+        self._offer = encoder(files, thumbnail=thumbnail)
         self._preview = Preview(sum(item.size for item in files), files)
         self._announced_port = None
 
