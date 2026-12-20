@@ -4,6 +4,7 @@ Protocol-reference licenses: mtapy-LICENSE (GPL-3.0), CatShare-LICENSE (MIT).
 These two references are not bundled runtime dependencies. See NOTICE.md.
 Sparkle 2.10.0: MIT and bundled third-party notices; see Sparkle-LICENSE.txt.
 
+dnspython 2.9.2: ISC
 stream-unzip 0.0.101: See component license
 stream-inflate 0.0.43: See component license
 pycryptodome 4.3.0: BSD-2-Clause AND Unlicense AND MIT

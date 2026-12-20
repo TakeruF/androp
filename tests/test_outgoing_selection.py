@@ -46,6 +46,10 @@ class OutgoingSelectionTests(unittest.TestCase):
             presentation = 'NSApp.activate(ignoringOtherApps: true)\n            alert.window.makeKeyAndOrderFront(nil)'
             self.assertEqual(source.count(presentation), 1)
             source = source.replace(presentation, 'petalTestAlerts.append(alert)')
+            receive_alert = ('NSApp.activate(ignoringOtherApps: true)\n'
+                             '        decide(t, accept: alert.runModal() == .alertFirstButtonReturn)')
+            self.assertEqual(source.count(receive_alert), 1)
+            source = source.replace(receive_alert, 'selectionTestReceiveAlerts.append(t.id)')
             notification = 'UNUserNotificationCenter.current().add(request)'
             self.assertEqual(source.count(notification), 1)
             source = source.replace(notification, 'selectionTestPostNotification(request)')
@@ -57,6 +61,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             source = ('let selectionTestDefaults = UserDefaults(suiteName: CommandLine.arguments[2])!\n'
                       'var selectionTestTransferMenuOpens = 0\n'
                       'var petalTestRunning = false\nvar petalTestAlerts: [NSAlert] = []\n'
+                      'var selectionTestReceiveAlerts: [String] = []\n'
                       'var selectionTestNotifications: [(String, String)] = []\n'
                       'var selectionTestNotificationRequests: [UNNotificationRequest] = []\n'
                       'func selectionTestPostNotification(_ request: UNNotificationRequest, '

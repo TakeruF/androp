@@ -661,6 +661,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = NSHomeDirectory()
         environment["TMPDIR"] = NSTemporaryDirectory()
+        environment["ANDROP_BUNDLE_ID"] = Bundle.main.bundleIdentifier
         environment["ANDROP_SANDBOXED"] = "1"
         p.environment = environment
         let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
@@ -717,6 +718,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。")
             }
         }
+        if receiving && destinationReady && !trustedOnly { configuration["lyra_name"] = displayName }
         command(configuration)
         command(["command": "enabled", "value": receiveSwitchIsOn])
     }
@@ -821,11 +823,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         if t.state != previous || t.state == "request" {
             if t.state == "request" {
-                sendNotification(t, category: "receive", title: L("Files from \(t.peer)", "来自 \(t.peer) 的文件"), body: L("Accept \(fileCountLabel(t.count))?", "接收 \(t.count) 个文件？"))
-                if !notificationsAllowed {
-                    let alert = NSAlert(); alert.messageText = L("\(fileCountLabel(t.count)) from \(t.peer)", "来自 \(t.peer) 的 \(t.count) 个文件"); alert.informativeText = L("Save these files to your selected folder?", "将这些文件保存到所选文件夹？"); alert.addButton(withTitle: L("Accept", "接收")); alert.addButton(withTitle: L("Decline", "拒绝"))
-                    NSApp.activate(ignoringOtherApps: true); decide(t, accept: alert.runModal() == .alertFirstButtonReturn)
-                }
+                if previous != "request" { requestReceiveApproval(id: id) }
             } else if t.state == "complete" {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
                 if t.direction == "receive" { refreshPhotosAuthorization() }
@@ -1269,6 +1267,36 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             UNNotificationCategory(identifier: "manage", actions: [UNNotificationAction(identifier: "manage", title: L("Show Transfers", "查看传输")), UNNotificationAction(identifier: "cancel", title: L("Cancel", "取消"))], intentIdentifiers: [], options: [.customDismissAction])
         ]
     }
+    private func requestReceiveApproval(id: String) {
+        // Settings may have changed since launch. Do not post a second prompt
+        // when a notification is merely delayed by Focus.
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let authorized = settings.authorizationStatus == .authorized
+            let alerts = settings.alertSetting == .enabled && settings.alertStyle != .none
+            Task { @MainActor [weak self] in
+                self?.presentReceiveRequest(id: id, authorized: authorized, alerts: alerts)
+            }
+        }
+    }
+    private func presentReceiveRequest(id: String, authorized: Bool, alerts: Bool) {
+        notificationsAllowed = authorized
+        guard let t = transfers.first(where: { $0.id == id && $0.state == "request" }) else { return }
+        guard authorized && alerts else { showReceiveAlert(id: id); return }
+        sendNotification(t, category: "receive", title: L("Files from \(t.peer)", "来自 \(t.peer) 的文件"),
+                         body: L("Accept \(fileCountLabel(t.count))?", "接收 \(t.count) 个文件？"))
+    }
+    private func showReceiveAlert(id: String) {
+        guard let t = transfers.first(where: { $0.id == id && $0.state == "request" }) else { return }
+        let alert = NSAlert()
+        alert.messageText = L("\(fileCountLabel(t.count)) from \(t.peer)", "来自 \(t.peer) 的 \(t.count) 个文件")
+        alert.informativeText = t.count == 1
+            ? t.name + " · " + ByteCountFormatter.string(fromByteCount: t.total, countStyle: .file)
+            : L("Save these files to your selected folder?", "将这些文件保存到所选文件夹？")
+        alert.addButton(withTitle: L("Accept", "接收"))
+        alert.addButton(withTitle: L("Decline", "拒绝"))
+        NSApp.activate(ignoringOtherApps: true)
+        decide(t, accept: alert.runModal() == .alertFirstButtonReturn)
+    }
     private func setupNotifications() {
         let center = UNUserNotificationCenter.current(); center.delegate = self
         center.setNotificationCategories(notificationCategories())
@@ -1314,7 +1342,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { [weak self] error in
-            guard error == nil else { return }
+            guard error == nil else {
+                if category == "receive" {
+                    Task { @MainActor [weak self] in self?.showReceiveAlert(id: identifier) }
+                }
+                return
+            }
             Task { @MainActor [weak self] in
                 // A progress post already in flight must also honor OFF.
                 if isProgress, self?.showProgressNotifications == false {

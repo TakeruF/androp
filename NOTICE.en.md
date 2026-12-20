@@ -10,6 +10,7 @@ anDrop is distributed under GPL-3.0-only, without warranty. The full project lic
 
 - [mtapy](https://github.com/est/mtapy), by est and contributors, GPL-3.0. Reference revision: `b771d752914c3e8af718f9f5f1374478a760eaae`. An earlier receiver prototype used its protocol module. The current engine implements its own protocol helpers and does not import or bundle mtapy. Its license is retained in `ThirdPartyNotices/mtapy-LICENSE` to document that lineage.
 - [CatShare](https://github.com/kmod-midori/CatShare), Copyright 2025 Midori Kochiya, MIT. Reference revision: `067348d3d9207206e120b2afe2837c6101f73f41`. Consulted as a protocol reference. Its original notice is retained in `ThirdPartyNotices/CatShare-LICENSE`.
+- [TabletConnect](https://github.com/E7G/TabletConnect/tree/ee07bd5576b20cb2f880dc302116da4435b755e5), by E7G and contributors, GPL-3.0. Consulted for the Lyra LAN sender wire format.
 
 The application implementation was developed and modified on 2026-10-16: native macOS discovery and GATT, menu bar controls, Finder sharing, notifications, localization, same-LAN transfer orchestration and file handling. These references are acknowledgements, not claims of endorsement.
 

@@ -4,6 +4,7 @@
 """anDrop local interoperability engine. JSON-lines IPC with its native host.
 No cloud, saved peer credentials, or USB transport. One transfer at a time.
 """
+import lyra_discovery
 import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
 from pathlib import Path
 from peer_metadata import parse_peer_metadata, peer_identifier
@@ -260,6 +261,10 @@ class Engine:
     def __init__(self):
         self.trusted_only=False;self.trusted_ids=set();self.auto_accept_trusted=True
         self.destination=str(Path.home()/'Downloads');self.name='anDrop Mac';self.keys=Keys();self.session=None
+        self.lyra_task=None
+        self.lyra_listener=None
+        self.lyra_name=None
+        self.lyra_peers={}
         self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
         self.outgoing={}
         self.destination_access=None
@@ -308,14 +313,18 @@ class Engine:
         # permits metadata only; receipt and the download endpoint stay gated.
         return self.scan_enabled and (self.may_receive(central) or any(x.startswith('sender:') for x in self.trusted_ids))
     async def approve_receive(self,s,metadata):
-        if s.get('protocol')=='huawei':
+        if s.get('protocol')=='lyra':
+            identity=None  # Public sharing never establishes persistent trust.
+        elif s.get('protocol')=='huawei':
             # Set only by the receive handshake after proving possession of the
             # peer RSA key. Discovery names, IPs and senderId never authorize it.
             identity=valid_trust_identifier(s.get('device_identifier'))
             if not identity or not identity.startswith('huawei-key:'):identity=None
         else:identity=sender_identifier(metadata.get('senderId'))
         if identity:s['device_identifier']=identity
-        enabled=lambda:self.huawei_enabled if s.get('protocol')=='huawei' else self.scan_enabled
+        def enabled():
+            if s.get('protocol')=='lyra':return bool(self.lyra_name and not self.trusted_only)
+            return self.huawei_enabled if s.get('protocol')=='huawei' else self.scan_enabled
         if not enabled() or not self.may_receive(s['central'],identity):
             emit('diagnostic',detail='receive_untrusted_sender')
             return False
@@ -540,16 +549,32 @@ class Engine:
             await asyncio.gather(*tasks,return_exceptions=True)
             if udp:udp.close()
             if asyncio.current_task() not in s.get('superseded_tasks',()):await self.reset(s)
+    def sync_lyra_scan(self):
+        if not self.scan_enabled or not self.discovering:
+            if self.lyra_task:self.lyra_task.cancel()
+            self.lyra_task=None
+            self.lyra_peers.clear()
+        elif self.lyra_task is None or self.lyra_task.done():
+            def observed(candidate):
+                if self.lyra_task is task and self.scan_enabled and self.discovering:
+                    expiry=time.monotonic()+min(candidate.ttl,PEER_TTL)
+                    if candidate.name and (candidate.peer_id in self.lyra_peers or len(self.lyra_peers)<32):
+                        self.lyra_peers[candidate.peer_id]=(candidate,expiry)
+            task=self.launch(lyra_discovery.observe(observed))
+            self.lyra_task=task
+
     def clear_peers(self):
         self.peers.clear();self.devices.clear();emit('peers',peers=[])
     def prune_peers(self):
         now=time.monotonic()
+        self.lyra_peers={k:v for k,v in self.lyra_peers.items() if v[1]>now}
         for identifier in list(self.peers):
             if now-self.peers[identifier]['last']>=PEER_TTL:
                 self.peers.pop(identifier,None);self.devices.pop(identifier,None)
     def publish_peers(self):
         self.prune_peers()
         emit('peers',peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
+             + [dict(id=k,name=c.name,kind='phone',brand='Xiaomi') for k,(c,_) in self.lyra_peers.items()]
              + (self.huawei.visible_peers() if self.huawei_enabled and self.discovering else []))
     def discovered(self,device,ad):
         if not self.scan_enabled or not self.discovering:return
@@ -602,6 +627,10 @@ class Engine:
         label=peer_label[:200] if isinstance(peer_label,str) and peer_label else self.peers.get(peer_id,{}).get('name','Android')
         s={'id':identifier,'direction':'send','peer':label}
         self.prune_peers()
+        if self.scan_enabled and self.discovering and peer_id in self.lyra_peers:
+            from lyra_sender import send_selected
+            await send_selected(self,s,self.lyra_peers[peer_id][0],paths,t)
+            return
         if not self.scan_enabled or not self.discovering or peer_id not in self.devices:
             self.publish_peers();self.update(s,'failed',detail=t('This device is no longer discoverable. Enable sharing on it and choose it again.','此设备已无法被发现。请在对方设备上开启互传后重新选择。'));return
         device=self.devices[peer_id]  # Keep the selected route while the chooser closes.
@@ -781,6 +810,10 @@ class Engine:
         try:
             command=obj.get('command')
             if command=='configure':
+                new_name=obj.get('lyra_name') if not obj.get('trusted_only') and obj.get('destination') else None
+                if self.lyra_listener and (new_name!=self.lyra_name or obj.get('destination')!=self.destination):
+                    self.lyra_listener.cancel()
+                self.lyra_name=None
                 LANG=obj.get('language','en')
                 self.trusted_only=bool(obj.get('trusted_only',False))
                 self.auto_accept_trusted=bool(obj.get('auto_accept_trusted',True))
@@ -793,15 +826,18 @@ class Engine:
                     if self.destination_access: self.destination_access.close()
                     self.destination_access=access
                     self.destination=obj['destination']
+                self.lyra_name=new_name
                 self.name=obj.get('name',self.name);self.read_state()
                 self.huawei_enabled=bool(obj.get('huawei_enabled',self.scan_enabled))
             elif command=='enabled':
                 self.scan_enabled=bool(obj.get('value'))
+                self.sync_lyra_scan()
                 if not self.scan_enabled:self.clear_peers()
             elif command=='scan':
                 value=bool(obj.get('value'))
                 if not value or not self.discovering:self.clear_peers()
                 self.discovering=value
+                self.sync_lyra_scan()
             elif command=='subscribe':
                 if obj.get('uuid')=='9895' and self.may_access_control(obj.get('central')):self.notify('ready',obj.get('central'))
             elif command=='write':await self.receive_write(obj)
@@ -863,6 +899,8 @@ class Engine:
     async def run(self):
         loop=asyncio.get_running_loop();main_task=asyncio.current_task()
         loop.add_signal_handler(signal.SIGTERM,main_task.cancel)
+        from lyra_listen import supervise
+        self.launch(supervise(self,emit,t))
         self.read_state();self.launch(self.scanning());self.launch(self.huawei.run());emit('ready')
         reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)
         await asyncio.get_running_loop().connect_read_pipe(lambda:protocol,sys.stdin)

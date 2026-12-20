@@ -13,7 +13,7 @@ parser.add_argument("--python-notices",type=Path,help="Python installer document
 parser.add_argument("--python-standalone-licenses",type=Path,help="licenses directory from the matching python-build-standalone archive")
 args=parser.parse_args()
 root=Path(__file__).parent/'ThirdPartyNotices';root.mkdir(exist_ok=True)
-names=['stream-unzip','stream-inflate','pycryptodome','aiohttp','aiohappyeyeballs','aiosignal','attrs','frozenlist','multidict','propcache','yarl','idna','bleak','pyobjc-core','pyobjc-framework-Cocoa','pyobjc-framework-CoreBluetooth','pyobjc-framework-libdispatch','cryptography','cffi','pycparser','altgraph','packaging','macholib','pyinstaller-hooks-contrib','pyinstaller','setuptools']
+names=['dnspython','stream-unzip','stream-inflate','pycryptodome','aiohttp','aiohappyeyeballs','aiosignal','attrs','frozenlist','multidict','propcache','yarl','idna','bleak','pyobjc-core','pyobjc-framework-Cocoa','pyobjc-framework-CoreBluetooth','pyobjc-framework-libdispatch','cryptography','cffi','pycparser','altgraph','packaging','macholib','pyinstaller-hooks-contrib','pyinstaller','setuptools']
 lines=['Dependency inventory from the anDrop build environment.','PyInstaller is used under its bootloader exception.','Protocol-reference licenses: mtapy-LICENSE (GPL-3.0), CatShare-LICENSE (MIT).','These two references are not bundled runtime dependencies. See NOTICE.md.','Sparkle 2.10.0: MIT and bundled third-party notices; see Sparkle-LICENSE.txt.','']
 for name in names:
  try:d=m.distribution(name)
