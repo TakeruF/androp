@@ -64,7 +64,20 @@ build/sandbox-venv/bin/python -B scripts/research/huawei42/control_trial.py
 bash scripts/research/huawei42/dfile/run.sh --approve-combined-fixture
 ```
 
-## ベータの検証
+## ベータ 14036 の初回接続診断
+
+HBN の `libnf_onehop.so` にある `MainCtrl` 宛ての分岐（0x37e18）から Wi-Fi P2P 情報の処理（0x37efc）へ進む例を確認した。実機で共有先をタップした直後にこれが届くかは不明。Mac の通常の診断で、次の段階を区別できる。
+
+| 診断 | 確認できた段階 |
+|---|---|
+| `huawei_service_msg_seen` | サービス通知の外枠を検出 |
+| `huawei_onehop_mainctrl` | 共有モジュールの有効な外枠が MainCtrl 宛てで、直近の探索相手と一致 |
+| `huawei_onehop_start`、`huawei_onehop_reply` | DMsg の開始要求または応答の形式を認識 |
+| `huawei_onehop_receipt` | 配送確認の送出を要求 |
+
+[合成通知の試験](../../../tests/test_huawei_onehop_entry.py)で、MainCtrl への自動応答と接続開始がなく、本文や付加データが診断に入らないことを確認した。診断は重複を抑制する。上記のどの段階でも、初回認証・転送承認・ファイル保存の成功は判断できない。
+
+## ベータ 14029 の検証
 
 Python 1,340 件、Swift 131 件が成功。Apple Silicon、macOS 14 以降。本体と共有拡張のビルド番号は 14029、ローカル署名、未公証。ZIP 展開後に署名、サンドボックス、72 本の Mach-O、待受とオフライン自己診断を確認した。ZIP 内のエンジンと試験したソースの `huawei_onehop`、`huawei_runtime`、`huawei_dtcp` をコンパイルしたコードも照合した。Huawei のライブラリと Android 試験コードは同梱していない。
 
