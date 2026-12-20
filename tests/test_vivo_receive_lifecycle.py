@@ -2,6 +2,7 @@
 """Crossed VivoShare status frames on one in-memory, user-selected channel."""
 import asyncio
 from contextlib import nullcontext
+import errno
 import hashlib
 from ipaddress import IPv4Network
 from pathlib import Path
@@ -36,7 +37,7 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
         self.offer = offer(2, ascii_names=True)
         self.task_id = self.offer['id']
 
-    async def transfer(self, reply, *, ack_fault=None):
+    async def transfer(self, reply, *following, ack_fault=None):
         app = self.app
         link = LANAddress('en0', '192.168.1.1', IPv4Network('192.168.1.0/24'))
         phone, port = '192.168.1.2', 8084
@@ -48,7 +49,7 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
         incoming.put_nowait(await read(text(self.offer)))
         # The phone has sent its interrupt independently. Deliver it only when
         # the Mac writes its own status, after the archive watcher has stopped.
-        delayed = await read(reply)
+        delayed = [await read(raw) for raw in (reply, *following)]
         sent, transfers, receipts, at_ack = [], [], [], []
         prompt = asyncio.Event()
 
@@ -59,15 +60,20 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
                     prompt.set()
             elif fields.get('lan_step') == 'receipt':
                 receipts.append(fields['lan_outcome'])
+                if fields['lan_outcome'] == 'failed':
+                    self.receipt_failure = fields
 
         async def send_str(raw):
             sent.append(engine.parse_wire(raw))
             if sent[-1][:3] == ('action', 2, 'status'):
-                incoming.put_nowait(delayed)
+                for frame in delayed:
+                    incoming.put_nowait(frame)
             elif sent[-1][:3] == ('ack', 2, 'status'):
                 at_ack.append((app.session['state'], app.busy))
                 if ack_fault == 'closed':
                     raise ConnectionResetError()
+                if ack_fault == 'unreachable':
+                    raise OSError(errno.ENETUNREACH, 'synthetic')
                 if ack_fault == 'stalled':
                     await asyncio.Future()
 
@@ -99,6 +105,7 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(Path(record['path']).read_bytes(), body)
             self.assertEqual(record['sha256'], hashlib.sha256(body).hexdigest())
         self.assertEqual(sent[2], ('action', 2, 'status', dict(taskId=self.task_id, type='1')))
+        self.unread = incoming.qsize()
         return transfers[-1]['state'], receipts, sent[3:], at_ack
 
     async def test_crossed_interrupt_is_acknowledged_without_losing_verified_files(self):
@@ -106,13 +113,45 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, ('cancelled', ['start', 'cancelled'], [('ack', 2, 'status', {})],
                                   [('cancelled', True)]))
 
+    async def test_first_relevant_status_wins(self):
+        current, old, ack = interrupt(self.task_id), interrupt('old'), 'ack:2:status'
+        cancelled = ('cancelled', ['start', 'cancelled'], [('ack', 2, 'status', {})],
+                     [('cancelled', True)])
+        received = ('complete', ['start', 'ok'], [], [])
+        for replies, expected, unread in (
+                ((current, ack), cancelled, 1), ((ack, current), received, 1),
+                ((old, current), cancelled, 0), ((old, ack), received, 0)):
+            with self.subTest(replies=replies):
+                self.assertEqual(await self.transfer(*replies), expected)
+                self.assertEqual(self.unread, unread)
+
+    async def test_ack_write_error_is_not_an_invalid_receipt(self):
+        with patch.object(sys, '_androp_vendor_beta', True, create=True):
+            result = await self.transfer(interrupt(self.task_id), ack_fault='unreachable')
+        self.assertEqual(result, ('cancelled', ['start', 'cancelled', 'failed'],
+                                  [('ack', 2, 'status', {})], [('cancelled', True)]))
+        self.assertEqual(self.receipt_failure['errno'], errno.ENETUNREACH)
+        self.assertEqual(self.receipt_failure['failure_kind'], 'unreachable')
+
+    async def test_unrelated_interrupts_have_a_frame_limit(self):
+        old = interrupt('old')
+        result = await self.transfer(old, old, old, 'ack:2:status')
+        self.assertEqual(result, ('complete', ['start', 'ok'], [], []))
+        result = await self.transfer(old, old, old, old, interrupt(self.task_id))
+        self.assertEqual(result, ('complete', ['start', 'other'], [], []))
+        self.assertEqual(self.unread, 1)
+
+    async def test_unrelated_interrupt_alone_cannot_confirm_receipt(self):
+        result = await self.transfer(interrupt('old'))
+        self.assertEqual(result, ('complete', ['start', 'timeout'], [], []))
+
     async def test_ack_disconnect_does_not_restore_completion(self):
         result = await self.transfer(interrupt(self.task_id), ack_fault='closed')
         self.assertEqual(result, ('cancelled', ['start', 'cancelled', 'closed'],
                                   [('ack', 2, 'status', {})], [('cancelled', True)]))
 
     async def test_stalled_ack_releases_session_for_fresh_selection(self):
-        result = await self.transfer(interrupt(self.task_id), ack_fault='stalled')
+        result = await self.transfer(interrupt('old'), interrupt(self.task_id), ack_fault='stalled')
         self.assertEqual(result, ('cancelled', ['start', 'cancelled', 'timeout'],
                                   [('ack', 2, 'status', {})], [('cancelled', True)]))
         self.offer['id'] = self.task_id = 'second-selection'
@@ -122,14 +161,21 @@ class VivoReceiveLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_current_numeric_interrupt_gets_an_ack(self):
         valid = interrupt(self.task_id)
-        for reply in (interrupt('old'), interrupt(self.task_id, '3'), interrupt(self.task_id, 3.0),
-                      valid.replace('action:2:', 'action:1:'), valid.replace('action:', 'ack:'),
-                      valid.replace('"type":3', '"type":2,"type":3')):
+        for reply in (interrupt(''), interrupt(None), interrupt('bad id'), interrupt('a' * 257),
+                      interrupt('old', '3'), interrupt(self.task_id, '3'), interrupt(self.task_id, 3.0),
+                      valid.replace(':2:', ':02:'), valid.replace(':2:', ':２:'),
+                      'ack:02:status', 'ack:2:status?', 'ack:2:status?{"taskId":"old"}',
+                      valid.replace('action:2:', 'action:1:'), valid.replace('action:', 'ack:')):
             with self.subTest(reply=reply):
-                state, receipts, sent, at_ack = await self.transfer(reply)
-                self.assertEqual(state, 'complete')  # Local save only.
-                self.assertNotIn('ok', receipts)
-                self.assertFalse(sent or at_ack)
+                result = await self.transfer(reply, valid)
+                self.assertEqual(result, ('complete', ['start', 'other'], [], []))
+                self.assertEqual(self.unread, 1)
+
+    async def test_duplicate_status_key_stops_before_later_receipt(self):
+        duplicate = interrupt(self.task_id).replace('"type":3', '"type":2,"type":3')
+        result = await self.transfer(duplicate, 'ack:2:status')
+        self.assertEqual(result, ('complete', ['start', 'invalid'], [], []))
+        self.assertEqual(self.unread, 1)
 
     async def test_normal_phone_receipt_needs_no_reply(self):
         result = await self.transfer('ack:2:status')

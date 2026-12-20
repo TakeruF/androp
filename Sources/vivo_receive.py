@@ -8,6 +8,7 @@ never treat it (or any name or sender ID in the offer) as a trusted device.
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
+import re
 import socket
 import ssl
 import uuid
@@ -24,6 +25,7 @@ from vivo_native import _link, _source
 from vivo_pc import PC_OFFER_BYTES, ApprovalTimeout, pc_control_message, receive_pc_offer, require_pc_open
 
 _FINISHED = ('complete', 'declined', 'cancelled', 'failed')
+_RECEIPT_FRAME_LIMIT = 4
 
 
 class _Trace(LANTrace):
@@ -74,25 +76,40 @@ async def _receipt(ws, trace, *, task_id=None, on_interrupt=None):
     # connection cannot undo a completed, validated save on this Mac.
     try:
         async with asyncio.timeout(2):
-            message = pc_control_message(await ws.receive(), trace.control)
-            # The phone's interrupt can cross our success status after the
-            # archive watcher exits. Commit cancellation before the ACK write,
-            # keeping the verified files and the original receipt deadline.
-            payload = message[3]
-            if (message[:3] == ('action', 2, 'status') and on_interrupt is not None
-                    and task_id is not None and payload.get('taskId') == task_id
-                    and type(payload.get('type')) is int and payload['type'] == 3):
+            # Buffered frames may not yield to the deadline. Skip only a
+            # well-formed interrupt for a different PC task, without replying.
+            for _ in range(_RECEIPT_FRAME_LIMIT):
+                frame = await ws.receive()
+                try:
+                    payload = pc_control_message(frame, trace.control)[3]
+                except (ValueError, RecursionError):
+                    trace('receipt', 'invalid')
+                    return
+                # The shared parser normalizes decimal indices such as "02".
+                raw = frame.data if isinstance(frame.data, str) else frame.data.decode('utf-8')
+                head, sep, body = raw.partition('?')
+                if head == 'ack:2:status' and not payload and (not sep or body):
+                    trace('receipt', 'ok')
+                    return
+                sender_task = payload.get('taskId')
+                if (head != 'action:2:status' or on_interrupt is None or task_id is None
+                        or type(payload.get('type')) is not int or payload['type'] != 3
+                        or not isinstance(sender_task, str)
+                        or not re.fullmatch(r'[A-Za-z0-9_.-]{1,256}', sender_task)):
+                    break
+                if sender_task != task_id:
+                    continue
+                # Commit cancellation before the ACK write, keeping the verified files.
                 on_interrupt()
                 await ws.send_str(wire('ack', 2, 'status'))
                 return
+            trace('receipt', 'other')
     except TimeoutError:
         trace('receipt', 'timeout')
     except ConnectionError:
         trace('receipt', 'closed')
-    except Exception:
-        trace('receipt', 'invalid')
-    else:
-        trace('receipt', 'ok' if message == ('ack', 2, 'status', {}) else 'other')
+    except Exception as error:
+        trace('receipt', 'failed', error=error)
 
 
 async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
