@@ -4,6 +4,8 @@
 
 调查日期：2026-10-17 JST。对象为调查时的 anDrop 工作树及已有本地 OShare 反编译资料（记录版本17.2.36）。前半是修改前静态调查，后半记录实现与实机反馈。其他 Android 厂商显示尚未确认。
 
+[14004 测试版的小米、vivo 和荣耀试验](../scripts/research/offline-transfers.md#14004-のファイル形式試験)分别检查文件类型声明和缩略图请求。图标和相册显示仍需实机验证。
+
 ## 结论
 
 **Mac→OPPO 可以声明类型，但批准前通知使用 BLE 初始请求中加密的 `type`。仅修改后续 WebSocket `sendRequest.mimeType` 无法修复初始通知。** 最初遗漏这一层，使 build11015 在用户 PDF 复测中显示未改善；后续 BLE 修正见末尾。

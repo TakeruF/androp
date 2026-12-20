@@ -4,7 +4,22 @@
 
 Investigation date: **2026-10-16**. Tested with the existing OPPO Find X9 Pro on Chinese ColorOS 17 / Android 17, sharing service 17.2.36. A follow-up passive test included an OPPO tablet with the same sharing/account name. Version 0.1.1 uses the observed brand and category metadata in its recipient UI.
 
-## Results
+## Brand hints in development builds (2026-12-14)
+
+These rules use [sharing app analysis](../scripts/research/lan-compatibility.md) and synthetic advertisements. Only the earlier OPPO observations below are physical-device evidence. The chooser never uses a display name to pick a logo. Brand hints cannot establish trust or enable sending.
+
+| Advertisement | Display rule |
+| --- | --- |
+| OShare receiver, format 11 | On 3333, mask `0x18` gives OPPO for `0x08` or realme for `0x10`. On 8181, `0x08` suggests OnePlus. |
+| OShare 6667 | With 24-byte 6666 starting with decimal 17 and 20-byte 6667, mask the final 6666 byte with `0x1c`. Values 4, 8 and 16 suggest OPPO, OnePlus and realme. |
+| Full Union UUID, one 6-byte record and one revision-one 27-byte record in one callback | The short record’s key low byte (decimal) maps 10/11/42 to OPPO/realme/OnePlus, 20/21/22 to vivo/iQOO/JOVI and 140 to HONOR. Some iQOO builds use 20. |
+| Mi Share 5.5 | Xiaomi family codes 30–39 except 32 require two matching token bytes. Only 31 with response key `2210` or `0A0F` narrows this to REDMI or POCO respectively. Shared or unknown keys such as `2410` and `FFFF` keep the Xiaomi logo. |
+
+A complete OnePlus 8181 receiver record in format 11 with a 3334 name can appear as a selectable device. A realme 3333 receiver in format 8 with the realme flag gets a stable discovery ID. When you choose either experimental route, anDrop checks service 9999 for read, write and notification characteristics before making an offer. A matching service does not establish identity. Real-device transfers remain unverified.
+
+Incomplete 8181, independent 6667 and Union signals appear only as temporary logos while the chooser has no recipients. A conflict in the same advertisement suppresses the individual logo. See the [diagnostic tool](../scripts/research/union-mac/README.md) for broader scan results.
+
+## Original OPPO results
 
 | Information | Finding | Limit |
 | --- | --- | --- |
@@ -13,6 +28,12 @@ Investigation date: **2026-10-16**. Tested with the existing OPPO Find X9 Pro on
 | Phone/tablet category | **Phone and tablet distinguished in simultaneous passive discovery** | A broad category, not a product model |
 | Exact hardware model | **Not obtained through the examined wireless sharing path** | No model field in the observed advertisement or sharing status response |
 | Model over USB/ADB | Available as a local diagnostic baseline | Not a solution for anDrop's normal connection-free discovery |
+
+## Optional download information in 1.4.0-beta (14006)
+
+After a receiver has been selected, the first permitted LAN download can carry a Dalvik User-Agent. The diagnostic event `peer_platform` keeps only an Android major version from 8 to 20 and, if it matches exactly, one of `PLG110`, `PD2224`, `V2219`, `I2501i`, `REDMI K90` or `Redmi K90`. The Mac never requests this information separately. A missing or unrecognized header supplies no platform information. No raw header, OS build or unknown model is stored. The match is self-reported and has no effect on discovery, authorization, brand selection or transfers.
+
+Local tests supplied synthetic headers. They cannot establish which phones actually send one. If discovery fails before a download starts, this method supplies no model or OS. The tester can add the phone model and OS to a [diagnostic report](diagnostics.en.md) explicitly.
 
 ## Physical-device evidence
 

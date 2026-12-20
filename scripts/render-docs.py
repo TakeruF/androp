@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix='androp-docs-') as temp:
         'CFBundleVersion': str(RELEASE['build']),
     }))
     shutil.copytree(ROOT / 'Resources/BrandLogos', app / 'Resources/BrandLogos')
+    shutil.copytree(ROOT / 'Resources/FileIcons', app / 'Resources/FileIcons')
     shutil.copyfile(ROOT / 'AppIcon.icns', app / 'Resources/AppIcon.icns')
     source = (ROOT / 'Sources/main.swift').read_text()
     source = source.split('let app = NSApplication.shared')[0]
@@ -52,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='androp-docs-') as temp:
         'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor',
         '-module-cache-path', str(stage / 'module-cache'),
         *[str(ROOT / 'Sources' / name) for name in
-          ['AppUpdates.swift', 'FileAccess.swift', 'FinderReveal.swift', 'PhotosImporter.swift', 'Localization.swift', 'Peer.swift', 'ReceiveAccessPolicy.swift', 'TransferProgress.swift', 'Diagnostics.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift']],
+          ['AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'PhotosImporter.swift', 'Localization.swift', 'Peer.swift', 'ReceiveAccessPolicy.swift', 'TransferProgress.swift', 'Diagnostics.swift', 'DiagnosticTrace.swift', 'HuaweiLANDiscovery.swift', 'TransferTrial.swift','AdvertisementRotation.swift','RadioTrialBeacon.swift', 'BrandLogos.swift']],
         str(generated), '-o', str(executable),
     ], check=True)
     # This renders views to PNGs without starting the app delegate, Bluetooth,

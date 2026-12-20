@@ -2,6 +2,37 @@
 
 [简体中文](usage.md) · English
 
+## Brand icons while searching
+
+In development builds, a row of logos without device names indicates nearby sharing signals. Choose a recipient tile to start a transfer. If a Lyra device supplies no usable name, its tile reads **Xiaomi Share**. Skip it if you cannot identify the intended phone. The logos come from broadcast fields. A shared code can show Xiaomi for a REDMI or POCO device, or vivo for an iQOO device. Changing a device’s sharing name does not affect the logo.
+
+## Send feedback from anDrop Beta
+
+In build 14022, use the regular send or receive steps below. If the other device does not appear, wait about 20 seconds before choosing **Logs & Feedback…** from the Mac’s paper plane menu. Allow 25 seconds when looking for an HONOR phone. For intermittent problems, export one log soon after both a success and a failure.
+
+**New Email with Log…** attaches the JSON to a draft for review. For webmail, drag the file into a message or click **Save to Downloads** and look in **Downloads → anDrop Logs**. To share just one transfer, use **Show Logs** in its history entry. See the [Chinese feedback guide](../scripts/research/connect-lab/beta.zh-CN.md).
+
+## Xiaomi, vivo and HONOR in the beta
+
+### Xiaomi, REDMI and POCO
+
+Build 14022 of 1.4.0-beta can try Xiaomi Share in both directions over Lyra. Testing so far has used local simulations only. Connect both devices to the same trusted Wi-Fi and allow anDrop to access the local network. The Mac stays connected to that network. No QR code, Xiaomi sign-in or Location permission is required.
+
+- **From the Mac** — Unlock the phone, turn on **Xiaomi Share** and allow nearby discovery. Select files in Finder and choose **Share → anDrop**. Look for the phone marked **Wi-Fi · Unverified** in the regular picker. Check the recipient before clicking, as the offer includes file names and sizes. Accept the files on the phone.
+- **From the phone** — Close the Mac send picker, turn on receiving, select **Everyone** and check that the save folder is available. In the phone’s built-in share sheet, choose **Xiaomi Share** and select the Mac’s sharing name. Review the offer on the Mac. Every transfer requires approval. Decline unexpected requests.
+- **If a device is missing** — Keep the phone’s sharing screen open. For sending, reopen the Mac picker and wait about 20 seconds. For receiving, keep the picker closed. Campus and guest networks may restrict multicast discovery or communication between devices. Try a trusted network that allows both. If a final receipt is missing, check the receiving device for saved files before retrying.
+
+### Bluetooth sharing, vivo and HONOR
+
+Connect the Mac and phone to the same trusted Wi-Fi. No QR code or temporary hotspot is needed. Set Mac receiving to **Everyone** and open the normal send picker. Keep the phone unlocked with sharing enabled. A LAN reply alone cannot verify a phone or start a transfer. Choose a selectable recipient to continue. Restore your preferred visibility on both devices after testing.
+
+- **vivo / iQOO** — Keep the picker open for about 20 seconds. The Mac sends a PC search and one discovery notice. Office Kit can respond even if no compatible file receiver is available.
+- **HONOR** — To receive on the phone, leave its send screen and keep HONOR Share enabled. If the Mac reports restricted visibility or says the phone is looking for a recipient, keep the picker open while switching the phone to receive. On supported Chinese models, choose **所有人可见** in HONOR Share for up to 10 minutes. The Mac retries automatically for up to 25 seconds total. Reopen the picker if the search has ended.
+
+Tiles marked **Check & send** use the 互传联盟 Bluetooth service check. The Mac proceeds only if a compatible LAN service is available on that Bluetooth connection. It stops before sending if the phone only offers Wi-Fi Direct. The picker can recognize some tablets. An icon alone cannot establish the exact model or transfer support.
+
+To send from vivo Share, close the Mac send picker and enable receiving for **Everyone**. Open the paper plane menu while the phone searches for a computer. The **vivo Share** entry expires 15 seconds after the latest request. Check the address against your phone’s Wi-Fi IPv4 address. Choose **Allow Once** to share the Mac’s sharing name and a temporary ID. Select this Mac on the phone within 30 seconds. The phone’s identity remains unverified. Check the file details and approve receipt separately on the Mac. For another transfer, repeat these steps. You can cancel on the phone while the Mac is waiting for approval. Real-device compatibility is still unconfirmed.
+
 ## Send and receive
 
 Enable Bluetooth and Wi-Fi on both devices and join the same local network. Receiving is enabled whenever anDrop is running. Quit anDrop to stop receiving.

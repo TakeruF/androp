@@ -15,4 +15,6 @@ Copyright (c) 2026 anDrop contributors。anDrop按GPL-3.0-only分发，不担保
 
 ThirdPartyNotices/README.txt记录实际开发包版本，旁边为原许可／声明，包括Sparkle2.10.0（MIT与内含第三方）、Python、aiohttp依赖、Bleak、PyObjC、cryptography依赖、PyInstaller/native运行库。
 
-icon.swift生成原创anDrop图标。Resources/BrandLogos来自各官方站，版权商标归权利人，排除GPL授权；见[来源](Resources/BrandLogos/README.md)及manifest.json，不主张背书或通用再分发许可。手机／平板／电脑角标运行时用Apple SF Symbols，不以独立源码素材再分发。
+icon.swift生成原创anDrop图标。Resources/BrandLogos来自各厂商官网及维基共享资源（REDMI），版权商标归权利人，排除GPL授权；见[来源](Resources/BrandLogos/README.md)及manifest.json，不主张背书或通用再分发许可。手机／平板／电脑角标运行时用Apple SF Symbols，不以独立源码素材再分发。
+
+`Resources/FileIcons` 下的 10 个基础图标来自所提供的 `078 文件格式图标集/svg/图标2.svg` 中 y=924 的一行（含 y=926 的文件夹）。基础文件图标中的标记均水平居中，垂直位置以 PDF 标记为准。ZIP 专用图标沿用该行的纸张轮廓和折角，结合 `图标.svg` 中 ZIP-File 的拉链，调整了颜色、比例和位置。文件夹沿用原始轮廓，配色取自 macOS 默认文件夹的浅蓝色。项目不主张拥有这些素材的再分发许可。

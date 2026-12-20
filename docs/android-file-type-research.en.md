@@ -4,6 +4,8 @@
 
 Investigation: 2026-10-17 JST. Scope: the then-current anDrop worktree and existing local OShare decompilation recorded as17.2.36. Initial sections describe pre-change static findings; implementation and physical feedback follow. Other Android vendors' presentation is unverified.
 
+[Beta 14004 tests for Xiaomi, vivo and HONOR](../scripts/research/offline-transfers.md#14004-のファイル形式試験) cover MIME declarations and preview requests separately. Phone icons and gallery behavior still need real-device checks.
+
 ## Result
 
 **Mac→OPPO can declare types, but pre-approval notifications use the encrypted `type` in the initial BLE request. Changing only the later WebSocket `sendRequest.mimeType` cannot fix that first notification.** Missing this stage left build 11015's PDF display unchanged in the user's retest; the BLE correction is recorded below.
