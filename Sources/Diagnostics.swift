@@ -590,6 +590,24 @@ final class DiagnosticsStore {
         var events: [Event]
         var host: DiagnosticHost?
         var surroundings: [Event]?
+
+        // vivo_receive._receipt commits cancellation before replying to the
+        // phone. Only that single ACK can fail after a fully saved interruption.
+        func interruptedReceiptFailure(in recent: [Event]) -> Event? {
+            guard let context, context.direction == "receive", context.peerBrand == "vivo",
+                  context.fileCount > 0, context.savedCount == context.fileCount,
+                  let end = events.last, end.event == "transfer", end.state == "cancelled",
+                  end.direction == "receive", let run = end.run, run > 0, let finish = end.offsetMs,
+                  let stop = events.dropLast().last, stop.event == "diagnostic", stop.code == "lan_trace",
+                  stop.direction == "receive", stop.phase == "transferring",
+                  stop.lanStep == "receipt", stop.lanOutcome == "cancelled",
+                  recent.dropLast().last == end, let reply = recent.last,
+                  reply.run == run, let offset = reply.offsetMs, offset >= finish,
+                  reply.event == "diagnostic", reply.direction == "receive", reply.state == nil,
+                  reply.code == "lan_trace", reply.phase == "cancelled", reply.lanStep == "receipt",
+                  ["closed", "timeout", "failed"].contains(reply.lanOutcome) else { return nil }
+            return reply
+        }
     }
     // Wi-Fi cleanup finishes after the transfer snapshot has been frozen.
     // Keep that outcome with this operation even after recent.json rolls over.
@@ -710,7 +728,7 @@ final class DiagnosticsStore {
             // A reused ID may still have a snapshot of a different operation.
             // Detect aliases before requiring the store's canonical UUID form.
             let history = Dictionary(grouping: events) { Self.transferID($0.transfer) }
-            func operation(_ key: String) -> (events: [Event], context: Context?)? {
+            func operation(_ key: String) -> (events: [Event], context: Context?, receiptFailure: Event?)? {
                 guard Self.transferID(key) == key, id == nil || id == key else { return nil }
                 let frozen = id == nil ? savedSnapshot(key) : snapshot
                 let recent = history[key] ?? []
@@ -719,10 +737,11 @@ final class DiagnosticsStore {
                 guard let last = related.last, context == nil || context?.transfer == key,
                       let direction = context?.direction ?? last.direction,
                       direction == "send" || direction == "receive" else { return nil }
+                let receiptFailure = frozen?.interruptedReceiptFailure(in: recent)
                 func matches(_ records: [Event]) -> Bool {
                     guard let index = records.lastIndex(of: last), !records[..<index].contains(where: terminal),
                           records[(index + 1)...].allSatisfy({
-                              frozen != nil && Self.isFollowUp($0, after: last, direction: direction)
+                              frozen != nil && ($0 == receiptFailure || Self.isFollowUp($0, after: last, direction: direction))
                           }) else { return false }
                     return records.allSatisfy {
                         $0.transfer == key && $0.run == last.run && ($0.direction == nil || $0.direction == direction) &&
@@ -738,11 +757,16 @@ final class DiagnosticsStore {
                         guard !fileManager.fileExists(atPath: folder.appendingPathComponent(prefix + key + ".json").path) else { return nil }
                     }
                 }
-                return (related, context)
+                return (related, context, receiptFailure)
             }
             if let id {
                 if let source = operation(id) {
                     report.context = source.context
+                    // Keep the ACK error visible without changing the frozen outcome.
+                    if let failure = source.receiptFailure {
+                        if report.events.count == 150 { report.events.remove(at: 8) }
+                        report.events.append(failure)
+                    }
                     if let nearby = snapshot?.surroundings ?? surroundings[id], !nearby.isEmpty {
                         report.surroundings = nearby.filter(Self.isSurrounding)
                     }
