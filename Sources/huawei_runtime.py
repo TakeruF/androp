@@ -498,6 +498,11 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
             peer['legacy_query'] = True
             if allow_nearby and business == 0 and port is not None and 'coapUri' in value:
                 peer['legacy_port_query'] = True
+            elif (value.get('bType') == 0 and port is not None and 'coapUri' not in value
+                  and by_number.get(3) == local.address.encode() and not token_size and 12 not in by_number
+                  and 'nbVer:9' in fields and _share_summary_shape(extension)
+                  and type(value.get('seqNo')) is int and 0 <= value['seqNo'] <= 65535):
+                peer['sequenced_reply'] = True
         elif (allow_nearby and business == 0 and value['mode'] in (0, 10)
               and 'coapUri' not in value and by_number.get(3) == local.address.encode()
               and not token_size and 12 not in by_number):
@@ -789,6 +794,7 @@ class HuaweiRuntime:
         self._legacy_pending = {}
         self._legacy_replies = {}
         self._legacy_searches = {}
+        self._sequenced_replies = {}
         self._consumed_nearby_replies = {}
         self._legacy_sequence = None
         self._nearby_summary = None
@@ -964,6 +970,14 @@ class HuaweiRuntime:
         self._expire_peers(peer['last'])
         previous = self.peers.get(peer['id'])
         legacy_direct = peer.pop('legacy_direct', False)
+        if peer.pop('sequenced_reply', False):
+            first = self._legacy_repeat_since(self._sequenced_replies, data, peer['last'])
+            if first is not None:
+                # Only finish a missed first answer. Never renew the route or wake TCP.
+                if previous and previous.get('unanswered_non') == hashlib.sha256(data).digest():
+                    self._answer_discovery(peer, previous, confirmable, legacy_query=True, search_started=first)
+                return
+            peer['unanswered_non'] = hashlib.sha256(data).digest()
         if peer.pop('legacy_port_query', False):
             first = self._legacy_repeat_since(self._legacy_searches, data, peer['last'])
             if first is not None:
@@ -1071,6 +1085,10 @@ class HuaweiRuntime:
             if (previous is None or previous['port'] != peer['port']
                     or previous.get('legacy', False) != legacy):
                 self.emit('diagnostic', detail='huawei_peer_discovered', phase='discovery')
+        elif ('unanswered_non' in peer and previous['port'] == peer['port']
+              and previous['kind'] == peer['kind']):
+            # The current route wins. Keep only the missed answer, never a fallback.
+            previous['unanswered_non'] = peer['unanswered_non']
         elif legacy_direct:
             # The lookup ID binds host and deviceId. Keep one complete reply
             # for the same endpoint, without refreshing or moving the primary.
@@ -1124,6 +1142,7 @@ class HuaweiRuntime:
             if legacy:
                 reply = self.legacy_packet(peer['host'], discovering=False, nearby=nearby)
                 self.send_datagram(peer['host'], reply)
+                self.peers.get(peer['id'], {}).pop('unanswered_non', None)
                 if nearby:
                     self._nearby_fact('huawei_nearby_coap_sent', peer['last'])
                 if getattr(sys, '_androp_vendor_beta', False) is True and legacy_query:
@@ -1147,6 +1166,10 @@ class HuaweiRuntime:
     def _supersede_share_queries(self, host, route=None):
         # Remember supersession even after a one-shot TCP query is consumed.
         # A matching picker response can coexist with an active public route.
+        # New activity on this host also retires any deferred unicast answer.
+        for peer in self.peers.values():
+            if peer['host'] == host:
+                peer.pop('unanswered_non', None)
         for entry in self._share_discoveries.values():
             if entry.query_host == host and (not entry.observed or entry.route != route):
                 entry.query_host = None
@@ -1389,6 +1412,7 @@ class HuaweiRuntime:
         self._share_discoveries.clear()
         for key, peer in list(self.peers.items()):
             peer.pop('legacy_reply', None)
+            peer.pop('unanswered_non', None)
             if peer.get('legacy_fallback'):
                 del self.peers[key]
         self._onehop_query = self._onehop_hint = None
@@ -1493,6 +1517,7 @@ class HuaweiRuntime:
                         self.incoming_queries.clear()
                         self._legacy_replies.clear()
                         self._legacy_searches.clear()
+                        self._sequenced_replies.clear()
                         self._consumed_nearby_replies.clear()
                         self.responses.clear()
                         self.legacy_announcement = None
