@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Receive one user-selected VivoShare PC offer, with no persistent pairing.
+
+The ConnBase selection identifies which local phone to contact. The phone
+generates its own TLS certificate. Pin that leaf for the approved download,
+never treat it (or any name or sender ID in the offer) as a trusted device.
+"""
+import asyncio
+from contextlib import asynccontextmanager
+import hashlib
+import socket
+import ssl
+import uuid
+
+from aiohttp import (ClientSession, ClientTimeout, DummyCookieJar, Fingerprint,
+                     TCPConnector, TraceConfig, WSServerHandshakeError)
+
+from engine import (LANTrace, SEND_IDLE_TIMEOUT, archive_issue, connection_error_fields, connect_receive_channel,
+                    t, transfer_error_detail, transfer_failure_fields)
+from motion_photos import materialize_received
+from network_routes import bind_interface, interfaces
+from vivo_connbase import DEFAULT_SHARE_PORT, ShareRequest
+from vivo_native import _link, _source
+from vivo_pc import PC_OFFER_BYTES, ApprovalTimeout, pc_control_message, receive_pc_offer, require_pc_open
+
+_FINISHED = ('complete', 'declined', 'cancelled', 'failed')
+
+
+class _Trace(LANTrace):
+    step = 'local_route'
+
+    def __call__(self, step, outcome, **fields):
+        self.step = step
+        super().__call__(step, outcome, **fields)
+
+
+def _connector(link, phone, port):
+    def create(info):
+        family, kind, protocol, _, endpoint = info
+        if family != socket.AF_INET or endpoint != (phone, port):
+            raise ValueError('Unexpected VivoShare endpoint')
+        sock = socket.socket(family, kind, protocol)
+        try:
+            bind_interface(sock, link.interface)
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+    # X300 Pro starts a one-second finish timer when the last download
+    # disconnects. HTTP EOF precedes CRC checks, fsync and the WSS status.
+    # Retain the idle GET through the validation and status deadlines. The
+    # session belongs to one selection and closes both sockets on every exit.
+    return TCPConnector(family=socket.AF_INET, local_addr=(link.address, 0),
+                        keepalive_timeout=SEND_IDLE_TIMEOUT + 15, socket_factory=create)
+
+
+def _client(link, phone, port):
+    # aiohttp's WebSocket handshake follows HTTP redirects by default. Stop
+    # before any redirected request, even if it stays on the original host.
+    async def reject_redirect(*_):
+        raise ValueError('Redirected VivoShare handshake')
+
+    policy = TraceConfig()
+    policy.on_request_redirect.append(reject_redirect)
+    timeout = ClientTimeout(total=None, sock_connect=8, sock_read=35)
+    return ClientSession(connector=_connector(link, phone, port), timeout=timeout,
+                         cookie_jar=DummyCookieJar(), trust_env=False,
+                         auto_decompress=False, headers={'Accept-Encoding': 'identity'},
+                         trace_configs=[policy])
+
+
+async def _receipt(ws, trace):
+    # PD2224 h6.b replies "ack:2:status" then disconnects. A closing
+    # connection cannot undo a completed, validated save on this Mac.
+    try:
+        reply = await asyncio.wait_for(ws.receive(), 2)
+        message = pc_control_message(reply, trace.control)
+    except TimeoutError:
+        trace('receipt', 'timeout')
+    except ConnectionError:
+        trace('receipt', 'closed')
+    except Exception:
+        trace('receipt', 'invalid')
+    else:
+        trace('receipt', 'ok' if message == ('ack', 2, 'status', {}) else 'other')
+
+
+async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
+    """Called only after Allow Once and a matching phone-initiated TCP request."""
+    if engine.busy or not engine.scan_enabled or engine.trusted_only or engine._observer_sleep:
+        return
+    session = dict(id=uuid.uuid4().hex, direction='receive', protocol='vivo_pc', brand='vivo',
+                   peer=t('vivo Share (unverified)', 'vivo 互传（身份未验证）'),
+                   task=asyncio.current_task(), central='')
+    engine.session = session
+    trace = _Trace(session)
+    destination = engine.destination
+    saved = []
+    phase = 'connect'
+    declined = False
+
+    def diagnostic(code, **fields):
+        emit('diagnostic', detail=code, transfer_id=session['id'], phase=phase, **fields)
+
+    async def check_route():
+        links = await asyncio.to_thread(interfaces)
+        if (engine.session is not session or not engine.scan_enabled or engine.trusted_only
+                or engine._observer_sleep or session.get('cancel_requested')
+                or engine.destination != destination):
+            raise asyncio.CancelledError
+        if _link(links) != link or not _source(phone, link, links):
+            trace('local_route', 'missing')
+            raise ConnectionError('VivoShare route changed')
+
+    async def approve(files):
+        nonlocal declined
+        # No identifier can match a saved trust record. Supply only the
+        # validated manifest to the normal decision UI, never senderId.
+        session['count'] = len(files)
+        session['total'] = sum(size for _, size in files)
+        trace('approval', 'start')
+        # receive_pc_offer owns the approval deadline. The ordinary engine
+        # timer would expire first and turn a missing decision into a decline.
+        accepted = await engine.approve_receive(session, {
+            'fileName': files[0][0], 'totalSize': session['total']}, timeout=None, validated_files=files)
+        if not accepted and session.get('state') != 'request':
+            raise asyncio.CancelledError
+        if accepted:
+            require_pc_open(ws)
+        # Phone cancellation can interrupt this await while the Mac still
+        # shows the request. Only a completed local decision can decline it.
+        declined = not accepted
+        trace('approval', 'ok' if accepted else 'declined')
+        return accepted
+
+    def report_failure(error):
+        diagnostic('receive_failed', **transfer_failure_fields(error, connection=connection_error_fields(error)))
+
+    def stop(error=None):
+        nonlocal phase
+        # Withdraw a pending request before the final write. Keep the session
+        # busy through teardown and report its outcome only once.
+        if session.get('state') in _FINISHED:
+            return
+        if error is None:
+            if not declined:
+                trace(trace.step, 'cancelled')
+            engine.update(session, 'declined' if declined else 'cancelled', files=saved)
+            return
+        if isinstance(error, ApprovalTimeout):
+            trace('approval', 'timeout')
+            phase = 'request'
+            diagnostic('receive_failed', **transfer_failure_fields(error))
+            engine.update(session, 'failed', detail=t(
+                'The file request expired. Send the files again from the phone and accept on this Mac.',
+                '接收请求已过期。请在手机上重新发送，并在这台 Mac 上确认接收。'), files=saved)
+            return
+        if isinstance(error, WSServerHandshakeError):
+            trace('websocket', 'peer_error', http_status=error.status)
+        elif trace.step == 'archive':
+            trace('archive', archive_issue(error), error=error)
+        else:
+            trace.failure(trace.step, error)
+        report_failure(error)
+        engine.update(session, 'failed', detail=transfer_error_detail(error), files=saved)
+
+    async def connect():
+        await check_route()
+        trace('websocket', 'start')
+        # VivoShare uses a fresh self-signed server certificate. This first
+        # encrypted channel is restricted to the user's selected peer.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return await client.ws_connect(origin + '/websocket', ssl=context,
+                                       protocols=('v1.vs.vivo.com.cn',), max_msg_size=PC_OFFER_BYTES)
+
+    @asynccontextmanager
+    async def download(params):
+        nonlocal phase
+        await check_route()
+        require_pc_open(ws)
+        phase = 'download'
+        trace('http_download', 'start')
+        diagnostic('receive_download_start')
+        engine.update(session, 'transferring', count=session['count'], total=session['total'], completed=0)
+        async with client.get(origin + '/download', params=params, ssl=pin, allow_redirects=False) as response:
+            trace('http_download', 'ok' if response.status == 200 else 'peer_error', http_status=response.status)
+            if response.status == 200:
+                trace('archive', 'start')
+            yield response
+
+    try:
+        engine.read_state()
+        engine.update(session, 'verifying')
+        # One port for both WSS and HTTPS. Never guess, scan, or retry on
+        # another port if the phone did not announce its alternate listener.
+        port = request.port if request.port is not None else DEFAULT_SHARE_PORT
+        origin = f'https://{phone}:{port}'
+        async with _client(link, phone, port) as client:
+            async with await connect_receive_channel(connect, diagnostic) as ws:
+                if (ws.get_extra_info('peername') != (phone, port)
+                        or ws.get_extra_info('sockname')[0] != link.address):
+                    trace('websocket', 'peer_mismatch')
+                    raise ConnectionError('Unexpected VivoShare peer')
+                leaf = ws.get_extra_info('ssl_object').getpeercert(binary_form=True)
+                if not leaf:
+                    raise ssl.SSLError('Missing VivoShare certificate')
+                pin = Fingerprint(hashlib.sha256(leaf).digest())
+                trace('websocket', 'ok')
+                diagnostic('receive_connected')
+                phase = 'negotiate'
+                diagnostic('receive_negotiating')
+                ok = await receive_pc_offer(ws, download, destination, approve,
+                                            lambda n, size: engine.progress(session, n, size), saved,
+                                            trace=trace, on_withdraw=stop, on_local_stop=stop)
+                if not ok:
+                    stop()
+                    return
+                await _receipt(ws, trace)
+                phase = 'save'
+                diagnostic('receive_save_start')
+                saved = await materialize_received(saved, diagnostic)
+                engine.complete_received_files(session, saved, session['count'], session['total'])
+                await engine.reset(session)
+    except ApprovalTimeout as error:
+        stop(error)
+    except asyncio.CancelledError:
+        if session.get('state') not in _FINISHED:
+            trace(trace.step, 'cancelled')
+            engine.update(session, 'cancelled', files=saved)
+    except Exception as error:
+        # A failed refusal write is still diagnostic evidence. It cannot
+        # change the decision already shown on this Mac.
+        if session.get('state') == 'declined':
+            report_failure(error)
+        else:
+            stop(error)
+    finally:
+        if engine.session is session:
+            await engine.reset(session)
