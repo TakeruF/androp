@@ -491,6 +491,14 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
             peer['nearby_check_only'] = True
         elif include_queries and value['mode'] == 1 and not confirmable:
             peer['legacy_query'] = True
+        elif (allow_nearby and business == 0 and value['mode'] in (0, 10)
+              and 'coapUri' not in value and by_number.get(3) == local.address.encode()
+              and not token_size and 12 not in by_number):
+            # Only an addressed 4.0 CON or sequenced t2stack NON can outlive
+            # an overlapping current-format route. HBN NONs are hints above.
+            sequence = value.get('seqNo')
+            if confirmable or (type(sequence) is int and 0 <= sequence <= 65535):
+                peer['legacy_direct'] = True
     return peer, confirmable, data[2:4]
 
 
@@ -716,6 +724,7 @@ class HuaweiRuntime:
         self._incoming = None
         self._awaiting_discovery = None
         self._legacy_pending = {}
+        self._legacy_replies = {}
         self._legacy_sequence = None
         self._nearby_summary = None
         self._nearby_query_at = None
@@ -887,7 +896,15 @@ class HuaweiRuntime:
                     recent[key] = now
                     self._discovery_shapes = recent
                     self.emit('diagnostic', detail='huawei_discovery_shape', phase='discovery', coap_shape=shape)
+        self._expire_peers(peer['last'])
         previous = self.peers.get(peer['id'])
+        legacy_direct = peer.pop('legacy_direct', False)
+        if legacy_direct and self._repeated_legacy_reply(data, peer['last']):
+            # A retransmission can require an ACK even after its route was
+            # superseded. It cannot refresh a peer or cancel a newer query.
+            if confirmable:
+                self.send_datagram(peer['host'], b'\x60\x00' + message_id)
+            return
         legacy = peer.get('legacy', False)
         nearby = peer.get('nearby_coap', False)
         if nearby:
@@ -928,19 +945,28 @@ class HuaweiRuntime:
                                for p in self.peers.values())):
                     return
                 peer['nearby_scan'] = self._nearby_scan
-        elif peer['port'] is not None:
+        removed_fallback = False
+        if not nearby or peer['port'] is None:
             for key, item in list(self.peers.items()):
-                if item.get('nearby_coap') and item['host'] == peer['host']:
-                    self.peers.pop(key)
+                if item['host'] != peer['host']:
+                    continue
+                if item.get('nearby_coap'):
+                    if peer['port'] is not None:
+                        self.peers.pop(key)
+                elif key != peer['id']:
+                    # A new sender retires the saved reply on either side of
+                    # the switch. Leave independently advertised routes alone.
+                    if item.get('legacy_fallback'):
+                        del self.peers[key]
+                        removed_fallback = True
+                    else:
+                        item.pop('legacy_reply', None)
+                        legacy_direct = False
         self._supersede_share_queries(peer['host'], peer['id'])
         legacy_query = peer.pop('legacy_query', False)
         pending = self._legacy_pending.get(peer['host'])
         if pending and (not legacy_query or pending[1] != peer['id'] or pending[3] != nearby):
             self._legacy_pending.pop(peer['host'], None)
-        # A device can answer both queries. Never let its older reply move a
-        # current route to a different port or prolong the current route's TTL.
-        if previous and peer['last'] - previous['last'] >= PEER_LIFETIME:
-            previous = None
         query_only = peer['port'] is None
         if query_only:
             # Isolated from outgoing endpoints. Portless packets cannot extend
@@ -951,6 +977,8 @@ class HuaweiRuntime:
                 self.incoming_queries.pop(min(self.incoming_queries, key=lambda k: self.incoming_queries[k]['last']))
             if self.engine.discovering:
                 self.engine.scan_diagnostic('huawei_query_only')
+                if removed_fallback:
+                    self.engine.publish_peers()
             elif prior is None or peer['last'] - prior['last'] >= PEER_LIFETIME:
                 self.emit('diagnostic', detail='huawei_query_only', phase='discovery')
         elif not legacy or previous is None or previous.get('legacy'):
@@ -958,6 +986,13 @@ class HuaweiRuntime:
             if (previous is None or previous['port'] != peer['port']
                     or previous.get('legacy', False) != legacy):
                 self.emit('diagnostic', detail='huawei_peer_discovered', phase='discovery')
+        elif legacy_direct:
+            # The lookup ID binds host and deviceId. Keep one complete reply
+            # for the same endpoint, without refreshing or moving the primary.
+            if peer['port'] == previous['port'] and peer['kind'] == previous['kind']:
+                previous['legacy_reply'] = peer
+            else:
+                previous.pop('legacy_reply', None)
         if len(self.peers) > 64:
             self.peers.pop(min(self.peers, key=lambda k: self.peers[k]['last']))
         if self._awaiting_discovery and self._awaiting_discovery.host == peer['host']:
@@ -1002,6 +1037,16 @@ class HuaweiRuntime:
         for entry in self._share_discoveries.values():
             if entry.query_host == host and (not entry.observed or entry.route != route):
                 entry.query_host = None
+
+    def _repeated_legacy_reply(self, data, now):
+        # The validated datagram includes both addresses, MID and payload.
+        # Remember copies independently of the route and HBN discovery budget.
+        key = hashlib.sha256(data).digest()
+        last = self._legacy_replies.pop(key, None)
+        self._legacy_replies[key] = now
+        if len(self._legacy_replies) > 128:
+            self._legacy_replies.pop(next(iter(self._legacy_replies)))
+        return last is not None and 0 <= now - last < PEER_LIFETIME
 
     def _share_discovery(self, data, now):
         # A delayed copy must not retire a newer sender or reopen a picker
@@ -1184,12 +1229,26 @@ class HuaweiRuntime:
         else:
             self._nearby_query_at = None
             self._nearby_scan = None
+
+    def _expire_peers(self, now):
+        for key, peer in list(self.peers.items()):
+            if now - peer['last'] >= PEER_LIFETIME:
+                reply = peer.get('legacy_reply')
+                query = self.incoming_queries.get(peer['host'])
+                if (reply and 0 <= now - reply['last'] < PEER_LIFETIME
+                        and not (query and query['id'] != key and now - query['last'] < PEER_LIFETIME)):
+                    reply['legacy_fallback'] = True
+                    self.peers[key] = reply
+                else:
+                    del self.peers[key]
+
     def visible_peers(self):
         now = time.monotonic()
+        self._expire_peers(now)
         self.incoming_queries = {k: p for k, p in self.incoming_queries.items() if now - p['last'] < PEER_LIFETIME}
         self.peers = {k: p for k, p in self.peers.items()
-                      if now - p['last'] < PEER_LIFETIME and (not p.get('nearby_coap') or (
-                          self._nearby_picker_active() and p['nearby_scan'] is self.engine.picker_token))}
+                      if not p.get('nearby_coap') or (
+                          self._nearby_picker_active() and p['nearby_scan'] is self.engine.picker_token)}
         return [{k: p[k] for k in ('id', 'name', 'brand', 'kind')} for p in self.peers.values()]
     def cancel(self):
         self.cancel_receive()
@@ -1209,6 +1268,10 @@ class HuaweiRuntime:
     def _close_listener(self):
         self._onehop.clear()
         self._share_discoveries.clear()
+        for key, peer in list(self.peers.items()):
+            peer.pop('legacy_reply', None)
+            if peer.get('legacy_fallback'):
+                del self.peers[key]
         self._onehop_query = self._onehop_hint = None
         self._legacy_pending.clear()
         self._legacy_sequence = None
@@ -1294,6 +1357,7 @@ class HuaweiRuntime:
                         if self.active or self.senders: self.cancel()
                         self.peers.clear()
                         self.incoming_queries.clear()
+                        self._legacy_replies.clear()
                         self.responses.clear()
                         self.legacy_announcement = None
                         self.nearby_announcements.clear()
