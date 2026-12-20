@@ -1309,7 +1309,7 @@ class HuaweiRuntime:
             future = self.engine.decisions.get(session['id'])
             if future is not None and not future.done(): future.set_result(False)
 
-    def _close_listener(self):
+    def _close_listener(self, *, keep_queued=False):
         self._onehop.clear()
         self._share_discoveries.clear()
         for key, peer in list(self.peers.items()):
@@ -1323,9 +1323,16 @@ class HuaweiRuntime:
         self._nearby_query_at = None
         self._nearby_scan = None
         self._nearby_publish_at = self._nearby_check_at = float('-inf')
+        # A failed accept can rebind immediately. Retire its queued opening
+        # and always retire a discovery wait tied to this listener. An active
+        # transfer already owns its stream.
+        if (self._incoming and self.active is None and not self._incoming.cancelling()
+                and (not keep_queued or self._awaiting_discovery is not None)):
+            self._incoming.cancel()
         if self._awaiting_discovery:
             self._awaiting_discovery.check_started = None
             self._awaiting_discovery.response = None
+            self._awaiting_discovery = None
         if self._reader_fd is not None:
             self.loop.remove_reader(self._reader_fd)
             self._reader_fd = None
@@ -1348,7 +1355,7 @@ class HuaweiRuntime:
             self.emit('diagnostic', detail='huawei_runtime_stopped', phase='connect', **failure_fields(error))
             return
         if (not self.enabled or not self.engine.huawei_enabled or self.engine.busy or self.active
-                or (self._incoming and not self._incoming.done())):
+                or (self._incoming and not self._incoming.done() and not self._incoming.cancelling())):
             stream.close()
             if (self.engine.busy or self.active or self._incoming) and time.monotonic() - self._last_busy >= 2:
                 self._last_busy = time.monotonic()
@@ -1383,6 +1390,7 @@ class HuaweiRuntime:
         failure_reported = False
         try:
             while True:
+                addresses = None
                 try:
                     allowed = self.engine.huawei_enabled
                     addresses = await asyncio.to_thread(interfaces)
@@ -1428,7 +1436,12 @@ class HuaweiRuntime:
                     # A transient interface/listener failure must not disable
                     # Huawei discovery until the application is restarted.
                     self.enabled = False
-                    self._close_listener()
+                    # A transient poll error can overtake a successful accept.
+                    # With discovery disabled, receive() can only use an
+                    # already validated, unexpired route for the TCP source.
+                    transient_poll = addresses is None and isinstance(
+                        error, (BlockingIOError, InterruptedError, TimeoutError, subprocess.TimeoutExpired))
+                    self._close_listener(keep_queued=transient_poll)
                     # Discovery is independent of an active outgoing transfer.
                     # A failed interface query must not kill its worker or approval.
                     if not failure_reported:
@@ -1560,7 +1573,7 @@ class HuaweiRuntime:
             try:
                 self._check_nearby_source(waiting)
                 await asyncio.wait_for(waiting.event.wait(), DISCOVERY_GRACE)
-                if self.enabled and self.engine.huawei_enabled:
+                if self._awaiting_discovery is waiting and self.enabled and self.engine.huawei_enabled:
                     candidates = self._incoming_candidates(host)
                     if not candidates and waiting.response and self._may_publish_nearby():
                         candidates = [waiting.response]
@@ -1570,7 +1583,8 @@ class HuaweiRuntime:
                 children.close()
                 raise
             finally:
-                self._awaiting_discovery = None
+                if self._awaiting_discovery is waiting:
+                    self._awaiting_discovery = None
         if not candidates or self.engine.busy or not self.engine.huawei_enabled:
             self.emit('diagnostic', detail='huawei_incoming_rejected', phase='busy' if self.engine.busy else 'undiscovered_peer')
             children.close(); return
