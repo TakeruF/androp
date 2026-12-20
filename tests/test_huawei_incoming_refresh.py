@@ -138,7 +138,7 @@ class IncomingRefresh(unittest.IsolatedAsyncioTestCase):
         await task
         self.read.assert_not_called()
         self.assertFalse(self.share._incoming_candidates(HOST))
-        self.assertIn(('huawei_incoming_rejected', 'undiscovered_peer'), self.facts)
+        self.assertIn(('huawei_incoming_rejected', 'huawei_hbn_no_tcp_route'), self.facts)
 
     async def test_recent_hbn_notice_constrains_identity_without_creating_candidate(self):
         self.share.datagram(record(announce(deviceId='different synthetic route')))

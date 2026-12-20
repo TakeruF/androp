@@ -208,9 +208,10 @@ def _lan_source(host, local):
 
 class _DiscoveryObservation(ValueError):
     """Recognized LAN envelope with no supported route. Only fixed codes may be raised."""
-    def __init__(self, code, *, service=None, route=None, query=False):
+    def __init__(self, code, *, service=None, route=None, query=False, hbn=False):
         super().__init__(code)
         self.service, self.route, self.query = service, route, query
+        self.hbn = hbn
 
 
 @dataclass
@@ -429,7 +430,8 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
                 raise ValueError('discovery address or business mismatch')
             addressed = query or by_number.get(3) == local.address.encode()
             raise _DiscoveryObservation('huawei_summary_no_port' if not query and not ports else None,
-                                        route=onehop.route_id(host, identity) if addressed else None, query=query)
+                                        route=onehop.route_id(host, identity) if addressed else None,
+                                        query=query, hbn=hbn_non)
     # nStackX serializes the sender's current mode even in a unicast reply.
     # A phone searching for a PC can reply in mode 1 without a service port.
     # Carry this shape only to the one-shot TCP source check below.
@@ -810,6 +812,7 @@ class HuaweiRuntime:
         self._nearby_facts = {}
         self._onehop = _OneHopReceiver(PEER_LIFETIME)
         self._share_discoveries = {}
+        self._hbn_discoveries = {}
         self._onehop_query = None
         self._onehop_hint = None
         self._last_busy = float('-inf')
@@ -893,6 +896,8 @@ class HuaweiRuntime:
             now = time.monotonic()
             if shape is not None:
                 self.sync_nearby_visibility()
+                if observation.hbn and observation.route is not None:
+                    self._observe_hbn_discovery(data, host, now)
             if observation.query:
                 query, repeated = self._share_discovery(data, now)
                 if repeated and query.query_host != host:
@@ -1313,6 +1318,7 @@ class HuaweiRuntime:
         self._onehop.clear()
         self._onehop_query = self._onehop_hint = None
         self._nearby_publish_at = float('-inf')
+        self._hbn_discoveries = {key: (None, at) for key, (_, at) in self._hbn_discoveries.items()}
         if self._awaiting_discovery is not None:
             self._awaiting_discovery.legacy_blocked = True
         for host, (_, _, _, nearby, public) in list(self._legacy_pending.items()):
@@ -1447,6 +1453,7 @@ class HuaweiRuntime:
     def _close_listener(self, *, keep_queued=False):
         self._onehop.clear()
         self._share_discoveries.clear()
+        self._hbn_discoveries.clear()
         for key, peer in list(self.peers.items()):
             peer.pop('legacy_reply', None)
             peer.pop('unanswered_non', None)
@@ -1499,7 +1506,7 @@ class HuaweiRuntime:
             return
         children = Processes()
         children.append(stream)
-        task = self.engine.launch(self.receive(stream, children))
+        task = self.engine.launch(self.receive(stream, children, accepted_listener=listener))
         self._incoming = task
 
         def finished(completed):
@@ -1698,7 +1705,28 @@ class HuaweiRuntime:
             self._legacy_pending.pop(host, None)
         return candidates
 
-    async def receive(self, process, children):
+    def _observe_hbn_discovery(self, data, host, now):
+        # Keep diagnostics independent of routing and OneHop receipts.
+        history = self._hbn_discoveries
+        key = hashlib.sha256(data).digest()
+        self._hbn_discoveries = history = {
+            k: entry for k, entry in history.items() if 0 <= now - entry[1] < PEER_LIFETIME}
+        if key not in history:
+            if len(history) >= 64:
+                history.pop(next(iter(history)))
+            history[key] = (host if self._may_publish_nearby() else None, now)
+
+    def _has_hbn_discovery(self, host):
+        # Only correlate the two transport sources for diagnostics. The UDP
+        # observation carries no TCP endpoint or authenticated device identity.
+        now = time.monotonic()
+        return self._may_publish_nearby() and any(source == host and 0 <= now - at < PEER_LIFETIME
+                                                 for source, at in self._hbn_discoveries.values())
+
+    async def receive(self, process, children, *, accepted_listener=None):
+        # Capture the owner at accept time, including before the first task turn.
+        if accepted_listener is None:
+            accepted_listener = self.listener
         # Kernel TCP source must be a currently discovered LAN peer; payload fields
         # cannot redirect this session to a different host.
         try:
@@ -1753,7 +1781,11 @@ class HuaweiRuntime:
                 if self._awaiting_discovery is waiting:
                     self._awaiting_discovery = None
         if not candidates or self.engine.busy or not self.engine.huawei_enabled:
-            self.emit('diagnostic', detail='huawei_incoming_rejected', phase='busy' if self.engine.busy else 'undiscovered_peer')
+            phase = 'busy' if self.engine.busy else 'undiscovered_peer'
+            if (not candidates and not self.engine.busy and accepted_listener is not None
+                    and accepted_listener is self.listener and self._has_hbn_discovery(host)):
+                phase = 'huawei_hbn_no_tcp_route'
+            self.emit('diagnostic', detail='huawei_incoming_rejected', phase=phase)
             children.close(); return
         peer = max(candidates, key=lambda p: p['last'])
         session = {'id': uuid.uuid4().hex, 'direction': 'receive', 'peer': peer['name'], 'brand': peer['brand'],

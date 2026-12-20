@@ -205,9 +205,39 @@ class LegacyRouting(unittest.IsolatedAsyncioTestCase):
             await self.finish(first, second)
         self.assertIsNone(waiting.response)
         self.read.assert_not_called()
-        self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected', phase='undiscovered_peer')
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected', phase='huawei_hbn_no_tcp_route')
         self.assertEqual((old.poll(), new.poll()), (0, 0))
         self.assertFalse(self.share._incoming_candidates(HOST))
+
+    async def test_new_listener_hbn_record_does_not_label_old_queued_stream(self):
+        old, task = self.accept()
+        # A transient poll may preserve a queued stream before its first turn.
+        self.share._close_listener(keep_queued=True)
+        self.listen(23456)
+        self.share.datagram(record(direct(serviceData='port:33651,')))
+        with patch.object(runtime, 'DISCOVERY_GRACE', .01):
+            await task
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected',
+                                        phase='undiscovered_peer')
+        self.assertNotIn('huawei_hbn_no_tcp_route', [c.kwargs.get('phase')
+                         for c in self.share.emit.call_args_list])
+        self.read.assert_not_called()
+        self.assertEqual(old.poll(), 0)
+        self.assert_stopped()
+
+    async def test_busy_precedes_hbn_diagnostic(self):
+        self.share.datagram(record(direct(serviceData='port:33651,')))
+        self.engine.busy = True
+        stream = Mock()
+        stream.peer_address.return_value = HOST
+        children = runtime.Processes()
+        children.append(stream)
+        await self.share.receive(stream, children)
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected', phase='busy')
+        self.assertNotIn('huawei_hbn_no_tcp_route', [c.kwargs.get('phase')
+                         for c in self.share.emit.call_args_list])
+        self.read.assert_not_called()
+        self.assertTrue(children.stopped.is_set())
 
     async def test_listener_failure_does_not_interrupt_an_active_stream(self):
         loop = asyncio.get_running_loop()

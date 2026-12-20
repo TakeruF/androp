@@ -142,29 +142,38 @@ class ReceiptHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.share.active)
 
     async def test_receipt_during_tcp_grace_ends_as_undiscovered_without_reading(self):
-        self.deliver(announce(serviceData='port:33651,'), 0)
-        request = with_mid(OK.post(ID, LOCAL.address), 42)
-        ack = [(HOST, b'\x60\x41\x00\x2a')]
-        self.assertEqual(self.deliver(request, 0), ack)
-        stream = Mock()
-        stream.peer_address.return_value = HOST
-        children = runtime.Processes()
-        children.append(stream)
-        self.share.receiver = Mock()
-        with patch.object(runtime, 'DISCOVERY_GRACE', .01):
-            task = asyncio.create_task(self.share.receive(stream, children))
-            await asyncio.sleep(0)
-            waiting = self.share._awaiting_discovery
-            self.assertEqual(self.deliver(request, 1.1), ack)
-            self.assertFalse(waiting.event.is_set())
-            await task
-        self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected',
-                                        phase='undiscovered_peer')
-        self.share.receiver.transfer.auth.read_frame.assert_not_called()
-        self.share.receiver.inspect_offer.assert_not_called()
-        self.assertTrue(children.stopped.is_set())
-        self.assertIsNone(self.share._awaiting_discovery)
-        self.assertIsNone(self.share.active)
+        for correlated in (False, True):
+            with self.subTest(hbn_record=correlated):
+                self.share = runtime.HuaweiRuntime(self.engine, Mock())
+                self.share.local, self.share.enabled = LOCAL, True
+                self.share.listener, self.share.identity, self.share.port = Mock(), 'A' * 64, 12345
+                self.deliver(announce(serviceData='port:33651,'), 0)
+                if not correlated:
+                    # Preserve the original undiscovered-peer control while
+                    # leaving the OneHop route and receipt unchanged.
+                    self.share._hbn_discoveries.clear()
+                request = with_mid(OK.post(ID, LOCAL.address), 42)
+                ack = [(HOST, b'\x60\x41\x00\x2a')]
+                self.assertEqual(self.deliver(request, 0), ack)
+                stream = Mock()
+                stream.peer_address.return_value = HOST
+                children = runtime.Processes()
+                children.append(stream)
+                self.share.receiver = Mock()
+                with patch.object(runtime, 'DISCOVERY_GRACE', .01):
+                    task = asyncio.create_task(self.share.receive(stream, children))
+                    await asyncio.sleep(0)
+                    waiting = self.share._awaiting_discovery
+                    self.assertEqual(self.deliver(request, 1.1), ack)
+                    self.assertFalse(waiting.event.is_set())
+                    await task
+                phase = 'huawei_hbn_no_tcp_route' if correlated else 'undiscovered_peer'
+                self.share.emit.assert_any_call('diagnostic', detail='huawei_incoming_rejected', phase=phase)
+                self.share.receiver.transfer.auth.read_frame.assert_not_called()
+                self.share.receiver.inspect_offer.assert_not_called()
+                self.assertTrue(children.stopped.is_set())
+                self.assertIsNone(self.share._awaiting_discovery)
+                self.assertIsNone(self.share.active)
 
     def test_retry_cannot_spend_another_slot_or_renew_the_original_budget(self):
         gate = wire.Receiver(10)
