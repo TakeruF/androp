@@ -125,9 +125,10 @@ class HonorHandoff(unittest.IsolatedAsyncioTestCase):
             return read(n)
 
         stream.read = Mock(side_effect=receive)
+        # Keep the debug threshold raised through restoration of the real clock.
+        self.enterContext(patch.object(self.loop, 'slow_callback_duration', 60))
         with (patch.object(self.loop, 'sock_accept', timed_accept),
               patch.object(self.loop, 'time', lambda: start + elapsed),
-              patch.object(self.loop, 'slow_callback_duration', 60),
               patch.object(contact, '_REFRESH', 60), patch.object(contact, 'interfaces', routes),
               patch.object(asyncio, 'timeout_at', wraps=asyncio.timeout_at) as timer):
             await self.session.accept(self.select())
