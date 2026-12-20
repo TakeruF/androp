@@ -125,6 +125,9 @@ class HonorContact:
             # Never redirect the phone to a different program's listener.
             sock = self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             bind_interface(sock, link.interface)
+            # We close the opening first. Allow a fresh approval to bind
+            # during TCP TIME_WAIT, without enabling SO_REUSEPORT.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((link.address, _CONTROL_PORT))
             sock.setblocking(False)
             sock.listen(2)
