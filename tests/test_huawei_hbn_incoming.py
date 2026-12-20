@@ -130,3 +130,35 @@ class HbnIncoming(unittest.IsolatedAsyncioTestCase):
         self.prepare.assert_awaited_once()
         children.close.assert_called_once_with()
         self.engine.approve_receive.assert_not_called()
+
+    async def test_late_unsequenced_notice_does_not_displace_an_incoming_refresh(self):
+        self.enterContext(patch.object(runtime, 'LEGACY_REFRESH_DELAY', .005))
+        self.share.announce()
+        service = 'port:2468,'
+        self.deliver(announce(serviceData=service))
+        plain = direct(serviceData=service)
+        sequenced = direct(mode=10, seqNo=7, serviceData=service)
+        self.assertFalse(self.share._incoming_candidates(HOST))
+        self.prepare.side_effect = OSError('fixture stops before staging')
+
+        def after_search(event, **fields):
+            self.emit(event, **fields)
+            if fields.get('detail') == 'huawei_legacy_query_seq':
+                self.deliver(sequenced)
+                self.deliver(plain)
+
+        with patch.object(self.share, 'emit', after_search):
+            transfer, _, children = self.opening()
+            await transfer
+            self.prepare.assert_awaited_once()
+            self.emit.assert_any_call('diagnostic', detail='huawei_peer_discovered', phase='receive')
+            self.assertEqual(self.rejections(), [])
+            children.close.assert_called_once_with()
+            self.assertFalse(self.share.visible_peers() or self.share.incoming_queries)
+
+            self.prepare.reset_mock()
+            self.clock.monotonic.return_value += 4
+            transfer, stream, children = self.opening()
+            await transfer
+            self.assertEqual(self.rejections()[-1]['phase'], 'huawei_hbn_no_tcp_route')
+            self.assert_closed_without_offer(stream, children)

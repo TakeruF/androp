@@ -66,6 +66,14 @@ class _DiscoveryWait:
     legacy_blocked: bool = False
 
 
+@dataclass
+class _DiscoveryReplies:
+    started: float
+    onehop: bool
+    peer_id: str | None
+    other_at: float | None
+
+
 def receive_error_phase(error):
     # Only fixed local messages become fixed tokens; never log remote metadata,
     # file paths, exception text or thumbnails in the public diagnostic report.
@@ -925,7 +933,7 @@ class HuaweiRuntime:
                     query.observed = True
                 if repeated and not self._onehop.can_repeat_public(host, observation.route, now):
                     return
-                if self._reply_due(host, 0, now):
+                if self._reply_due(host, 0, now, onehop=True, peer_id=observation.route):
                     reply = self.legacy_packet(host, discovering=False, onehop_reply=True)
                     # A business-0 CON may predate public visibility. Both
                     # posts are tokenless, so ignore type and MID by skipping
@@ -1123,11 +1131,15 @@ class HuaweiRuntime:
                 previous.pop('legacy_reply', None)
         if len(self.peers) > 64:
             self.peers.pop(min(self.peers, key=lambda k: self.peers[k]['last']))
-        if self._awaiting_discovery and self._awaiting_discovery.host == peer['host']:
-            self._awaiting_discovery.event.set()
+        wakes_tcp = waiting is not None and waiting.host == peer['host']
+        if wakes_tcp:
+            waiting.event.set()
         if confirmable:
             self.send_datagram(peer['host'], b'\x60\x00' + message_id)
-        self._answer_discovery(peer, previous, confirmable, legacy_query)
+        # The direct reply already supplies the waiting TCP stream's route.
+        # Reserve the extra publication for independent discovery activity.
+        allow_extra = not (wakes_tcp and legacy_direct and not self._nearby_picker_active())
+        self._answer_discovery(peer, previous, confirmable, legacy_query, allow_extra=allow_extra)
         if self.engine.discovering and not query_only:
             if legacy:
                 self.engine.scan_diagnostic('huawei_legacy_peer')
@@ -1152,16 +1164,18 @@ class HuaweiRuntime:
         return not any(entry.query_host == host and entry.route != route and now - entry.first_seen < PEER_LIFETIME
                        for entry in self._share_discoveries.values())
 
-    def _answer_discovery(self, peer, previous, confirmable, legacy_query, *, search_started=None):
+    def _answer_discovery(self, peer, previous, confirmable, legacy_query, *, search_started=None, allow_extra=True):
         legacy = peer.get('legacy', False)
         nearby = peer.get('nearby_coap', False)
         query_only = peer['port'] is None
         # Allow the modern response even if the same phone just requested the older format.
         business = NEARBY_BUSINESS if nearby else (0 if legacy else 5)
+        public_endpoint = business == 0 and not query_only and self._may_publish_nearby()
         if (self.listener is not None and self.active is None and not self.engine.busy
                 and (not nearby or self._may_publish_nearby())
                 and not (nearby and not confirmable and not query_only)
-                and self._reply_due(peer['host'], business, peer['last'])):
+                and self._reply_due(peer['host'], business, peer['last'],
+                                    peer_id=peer['id'] if public_endpoint else None, allow_extra=allow_extra)):
             # Always answer as a receiver (PUBLISH_MODE_PROACTIVE): phones do not
             # list a mode-1 discoverer, even while our own recipient picker is open.
             if legacy:
@@ -1227,13 +1241,26 @@ class HuaweiRuntime:
         entry = self._share_discoveries[key] = _ShareDiscovery(now)
         return entry, False
 
-    def _reply_due(self, host, business, now):
-        route = host, business
-        if route in self.responses and now - self.responses[route] < 2:
-            return False
-        self.responses[route] = now
+    def _reply_due(self, host, business, now, *, onehop=False, peer_id=None, allow_extra=True):
+        key = host, business
+        prior = self.responses.get(key)
+        other_at = None
+        if prior:
+            same_format = onehop == prior.onehop
+            last = prior.started if same_format else prior.other_at
+            if last is not None and now - last < 2:
+                return False
+            if now - prior.started < 2:
+                # A public endpoint with the same advertised identity can
+                # receive both formats without extending the shared interval.
+                if not allow_extra or peer_id is None or peer_id != prior.peer_id:
+                    return False
+                prior.other_at = now
+                return True
+            other_at = prior.other_at if same_format else prior.started
+        self.responses[key] = _DiscoveryReplies(now, onehop, peer_id, other_at)
         if len(self.responses) > 64:
-            self.responses.pop(min(self.responses, key=self.responses.get))
+            self.responses.pop(min(self.responses, key=lambda entry: self.responses[entry].started))
         return True
 
     def send_datagram(self, host, data):

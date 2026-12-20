@@ -727,6 +727,114 @@ class HbnDiscovery(unittest.TestCase):
             self.assert_no_tcp()
         self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
 
+    def test_same_device_gets_non_and_con_replies_in_either_order(self):
+        self.search()
+        shared_service = 'port:2468,'
+        hbn = announce(serviceData=shared_service)
+        for hbn_first, sequence in ((True, {}), (False, {}), (True, {'seqNo': 7})):
+            with self.subTest(hbn_first=hbn_first, sequenced=bool(sequence)):
+                start = self.clock.monotonic.return_value + 12
+                self.clock.monotonic.return_value = start
+                classic = mobile(mode=10, serviceData=shared_service, **sequence)
+                if sequence:
+                    classic = b'\x50' + classic[1:]
+                order = (hbn, classic) if hbn_first else (classic, hbn)
+                expected = {
+                    hbn: [b'\x50\x02'],
+                    classic: ([b'\x40\x02'] if sequence else [b'\x60\x00', b'\x40\x02']),
+                }
+                for index, packet in enumerate(order):
+                    self.clock.monotonic.return_value = start + .1 * index
+                    self.assertEqual([(host, raw[:2]) for host, raw in self.deliver(packet)],
+                                     [(HOST, header) for header in expected[packet]])
+                    if packet == hbn and index == 0:
+                        self.assert_no_tcp()
+                peer, = self.share.visible_peers()
+                route = self.share.peers[peer['id']]
+                self.assertEqual((route['host'], route['port'], route['last']),
+                                 (HOST, 2468, start + (.1 if hbn_first else 0)))
+                self.clock.monotonic.return_value = start + .2
+                self.assertEqual(self.deliver(hbn), [])
+                self.assertEqual(self.deliver(classic),
+                                 [] if sequence else [(HOST, b'\x60\x00' + classic[2:4])])
+                self.assertEqual(self.share._incoming_candidates(HOST), [route])
+                self.clock.monotonic.return_value = route['last'] + runtime.PEER_LIFETIME
+                self.assert_no_tcp()
+
+    def test_short_interval_different_device_does_not_get_both_reply_formats(self):
+        self.search()
+        for hbn_first in (True, False):
+            with self.subTest(hbn_first=hbn_first):
+                self.clock.monotonic.return_value += 12
+                hbn = announce(deviceId='other fixture', serviceData='port:2468,')
+                classic = mobile(mode=10, serviceData='port:2468,')
+                first, second = (hbn, classic) if hbn_first else (classic, hbn)
+                self.assertIn(b'\x50\x02' if hbn_first else b'\x40\x02',
+                              [raw[:2] for _, raw in self.deliver(first)])
+                self.clock.monotonic.return_value += .1
+                self.assertEqual(self.deliver(second),
+                                 [(HOST, b'\x60\x00' + classic[2:4])] if hbn_first else [])
+
+    def test_extra_reply_does_not_extend_the_shared_interval(self):
+        for hbn_first in (False, True):
+            with self.subTest(hbn_first=hbn_first):
+                start = self.clock.monotonic.return_value + 12
+
+                def packet(hbn, device, mid):
+                    fields = {'deviceId': device, 'serviceData': 'port:2468,'}
+                    raw = announce(**fields) if hbn else mobile(mode=10, **fields)
+                    return with_mid(raw, mid)
+
+                def headers(raw, at):
+                    self.clock.monotonic.return_value = at
+                    return [data[:2] for _, data in self.deliver(raw)]
+
+                hbn_reply, classic_reply = [b'\x50\x02'], [b'\x60\x00', b'\x40\x02']
+                primary, extra = (hbn_reply, classic_reply) if hbn_first else (classic_reply, hbn_reply)
+                self.assertEqual(headers(packet(hbn_first, 'device A', 1), start), primary)
+                self.assertEqual(headers(packet(not hbn_first, 'device A', 2), start + 1.9), extra)
+                self.assertEqual(headers(packet(hbn_first, 'device B', 3), start + 1.95),
+                                 [] if hbn_first else [b'\x60\x00'])
+                self.assertEqual(headers(packet(hbn_first, 'device B', 4), start + 2.1), primary)
+                self.assertEqual(headers(packet(not hbn_first, 'device B', 5), start + 2.2),
+                                 [b'\x60\x00'] if hbn_first else [])
+
+    def test_both_reply_formats_share_one_history_slot_per_host(self):
+        first_hbn = announce(deviceId='device-0')
+        for index in range(33):
+            host = f'192.168.30.{index + 3}'
+            fields = {'deviceId': f'device-{index}', 'wlanIp': host}
+            classic = mobile(mode=10, **fields)
+            hbn = announce(coapUri=f'coap://{host}/device_discover', **fields)
+            self.assertEqual([raw[:2] for _, raw in self.deliver(classic, host)], [b'\x60\x00', b'\x40\x02'])
+            self.assertEqual([raw[:2] for _, raw in self.deliver(hbn, host)], [b'\x50\x02'])
+
+        self.clock.monotonic.return_value += .1
+        self.assertEqual(self.deliver(first_hbn), [])
+        self.assertEqual(len(self.share.responses), 33)
+
+    def test_existing_publication_still_answers_during_tcp_grace(self):
+        waiting = self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, asyncio.Event())
+        classic = mobile(mode=0, serviceData='port:2468,')
+        self.assertEqual([raw[:2] for _, raw in self.deliver(classic)], [b'\x60\x00', b'\x40\x02'])
+        self.assertTrue(waiting.event.is_set())
+        self.clock.monotonic.return_value += .1
+        self.assertEqual([raw[:2] for _, raw in self.deliver(announce())], [b'\x50\x02'])
+
+    def test_searches_keep_the_extra_reply_during_tcp_grace(self):
+        for picker in (False, True):
+            with self.subTest(picker=picker):
+                self.clock.monotonic.return_value += 12
+                if picker:
+                    self.search()
+                self.assertEqual([raw[:2] for _, raw in self.deliver(announce())], [b'\x50\x02'])
+                waiting = self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, asyncio.Event())
+                self.clock.monotonic.return_value += .1
+                classic = mobile(mode=0 if picker else 1, serviceData='port:2468,')
+                self.assertEqual([raw[:2] for _, raw in self.deliver(classic)],
+                                 [b'\x60\x00', b'\x40\x02'] if picker else [b'\x40\x02'])
+                self.assertTrue(waiting.event.is_set())
+
     def test_classic_endpoint_survives_both_directions_without_refresh(self):
         for beta in (True, False):
             with self.subTest(beta=beta), patch.object(sys, '_androp_vendor_beta', beta):
@@ -744,6 +852,44 @@ class HbnDiscovery(unittest.TestCase):
 
 
 class PickerCommands(unittest.IsolatedAsyncioTestCase):
+    async def test_send_uses_the_independent_advertisement_after_a_picker_reopens(self):
+        self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
+        self.enterContext(patch('engine.Keys'))
+        self.enterContext(patch('engine.BookmarkAccess'))
+        self.enterContext(patch('engine.emit'))
+        now = self.enterContext(patch.object(runtime, 'time')).monotonic
+        launch = self.enterContext(patch.object(runtime.subprocess, 'Popen', side_effect=ConnectionRefusedError))
+        engine = Engine()
+        engine.read_state = Mock()
+        engine.destination = self.enterContext(tempfile.TemporaryDirectory())
+        selected = Path(engine.destination) / 'fixture.txt'
+        selected.write_bytes(b'fixture')
+        share = engine.huawei
+        share.enabled, share.local = True, LOCAL
+        share.listener, share.identity, share.port = object(), 'fixture', 12345
+        service = 'port:2468,'
+        for start in (10, 22):
+            with self.subTest(start=start):
+                engine.discovering, engine.picker_token = True, object()
+                now.return_value = start
+                share.announce()
+                share.datagram(record(direct(serviceData=service)))
+                self.assertEqual(share.visible_peers(), [])
+                now.return_value += .1
+                share.datagram(record(with_mid(mobile(mode=10, serviceData=service), start)))
+                share.datagram(record(direct(serviceData='port:33651,')))
+                row, = share.visible_peers()
+                launch.reset_mock()
+                await engine.send(row['id'], [selected], row['name'], preserve_originals=True)
+                launch.assert_called_once()
+                args = launch.call_args.args[0]
+                self.assertEqual(args[args.index('--peer-ip') + 1], HOST)
+                self.assertEqual(args[args.index('--port') + 1], '2468')
+                self.assertIn('--protocol-v2-identity', args)
+                engine.discovering, engine.picker_token = False, None
+                share.sync_nearby_visibility()
+                self.assertFalse(share.onehop_visible())
+
     async def test_late_hbn_copy_during_tcp_grace_preserves_only_the_new_opening(self):
         self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
         events = self.enterContext(patch('engine.emit'))
