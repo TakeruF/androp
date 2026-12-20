@@ -85,7 +85,7 @@ import UniformTypeIdentifiers
             }
         }
         guard !urls.isEmpty else { titleLabel.stringValue = L("Choose files to share. URL and text sharing are not supported.", "请选择文件共享，不支持 URL 或文本共享。"); return }
-        var components = URLComponents(); components.scheme = "androp"; components.host = "share"
+        var components = URLComponents(); components.scheme = shareURLScheme; components.host = "share"
         do { components.queryItems = try urls.map { URLQueryItem(name: "bookmark", value: try FileBookmarks.encode($0)) } }
         catch { titleLabel.stringValue = L("Could not grant access to the shared files. Share them again.", "无法授予共享文件的访问权限，请重新共享。"); return }
         let extensionBundle = Bundle(for: ShareViewController.self)

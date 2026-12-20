@@ -2,12 +2,14 @@
 
 [简体中文](README.md) · English
 
-Collected on 2026-10-16–17 from the manufacturers’ own websites and their linked asset hosts. These are the actual header/brand graphics, not text rendered in an approximate font. All artwork is displayed at its original aspect ratio, without recoloring, on a neutral circle.
+The files were collected in October and December 2026. REDMI comes via Wikimedia Commons. The other files come from manufacturer websites and their asset hosts. The app preserves each wordmark’s proportions and uses white templates for OPPO, OnePlus, REDMI and vivo on colored circles.
 
 | Brand | Asset | Official page | Original source |
 | --- | --- | --- | --- |
 | OPPO | `oppo.svg` | [Official site](https://www.oppo.com/cn/) | [Source](https://www.oppo.com/cn/) |
 | Xiaomi | `xiaomi.png` | [Official site](https://www.mi.com/jp/) | [Source](https://i02.appmifile.com/i18n/scm/favicon.png) |
+| REDMI | `redmi.svg` | [Official site](https://www.mi.com/global/product-list/phone/redmi/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:REDMI_logo_%28red%29.svg) |
+| POCO | `poco.svg` | [Official site](https://www.po.co/global/poco/about/) | [Source](https://i01.appmifile.com/webfile/globalimg/poco/logo.svg) |
 | HONOR | `honor.svg` | [Official site](https://www.honor.com/cn/) | [Source](https://www-file.honor.com/content/dam/honor/common/logo/honor-logo-black.svg) |
 | vivo | `vivo.svg` | [Official site](https://www.vivo.com.cn/) | [Source](https://asia-exstatic.vivoglobal.com/static/font/icon-font/dist/vivo-icons_fb27c00.svg) |
 | iQOO | `iqoo.svg` | [Official site](https://www.vivo.com.cn/) | [Source](https://asia-exstatic.vivoglobal.com/static/font/icon-font/dist/vivo-icons_fb27c00.svg) |
@@ -18,7 +20,7 @@ Collected on 2026-10-16–17 from the manufacturers’ own websites and their li
 | Huawei | `huawei.png` | [Official site](https://consumer.huawei.com/cn/) | [Source](https://consumer.huawei.com/content/dam/huawei-cbg-site/common/huawei-logo.png) |
 | Samsung | `samsung.svg` | [Official site](https://www.samsung.com.cn/) | [Source](https://www.samsung.com.cn/) |
 
-`manifest.json` records the exact source URL, extraction or wrapper changes, and SHA-256 of each bundled file. vivo and iQOO use the exact logo glyph outlines from vivo’s own SVG icon font, with the color used by the official header. No third-party logo directory was used. All eleven assets are bundled locally; discovery never contacts their websites.
+The source URLs, processing steps and SHA-256 hashes are in `manifest.json`. vivo and iQOO use the outlines from vivo’s SVG icon font. All 13 assets are bundled locally. Discovery never contacts their websites.
 
 ## Rights
 

@@ -8,7 +8,10 @@ import UserNotifications
 import ServiceManagement
 import CoreWLAN
 
-var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
+var applicationVersion: String {
+    Bundle.main.object(forInfoDictionaryKey: "anDropDisplayVersion") as? String
+        ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+}
 
 struct Transfer: Identifiable, Codable {
     var id: String
@@ -21,6 +24,7 @@ struct Transfer: Identifiable, Codable {
     var completed: Int64 = 0
     var detail = ""
     var paths: [String] = []
+    var savedCount: Int?
     var deviceIdentifier: String?
     var transportIdentifier: String?
     var deviceKind: String?
@@ -29,6 +33,59 @@ struct Transfer: Identifiable, Codable {
     var photosImport: PhotosImporter.Progress?
     var active: Bool { !["complete", "failed", "declined", "cancelled"].contains(state) }
     var progress: TransferProgress { TransferProgress(state: state, completed: completed, total: total) }
+    #if VENDOR_BETA
+    var vivoDownload: VivoDownload?
+
+    mutating func updateVivoSave(_ event: [String: Any], language: String) {
+        savedCount = nil
+        if state == "transferring" {
+            if event["count"] != nil { vivoDownload = VivoDownload(start: event) }
+            return
+        }
+        defer { vivoDownload = nil }
+        guard let vivoDownload, vivoDownload.count == count, deviceIdentifier == nil, transportIdentifier == nil,
+              let saved = vivoDownload.savedCount(at: event) else { return }
+        savedCount = saved
+        detail = savedFilesMessage(saved: saved, total: count, language: language)
+        if state == "failed", let reason = vivoSaveFailureReason(event["detail"] as? String) {
+            detail += "\n" + reason
+        }
+    }
+
+    var vivoOfferSummary: String? {
+        deviceBrand == "vivo" && offerLimit != nil ? firstFileSummary : nil
+    }
+    #endif
+    #if VENDOR_BETA || XIAOMI_BETA
+    var offerLimit: Int? {
+        guard direction == "receive", state == "request", deviceIdentifier == nil, transportIdentifier == nil else { return nil }
+        switch deviceBrand {
+        case "Xiaomi": return 256
+        #if VENDOR_BETA
+        case "vivo": return 10_000
+        #endif
+        default: return nil
+        }
+    }
+
+    var firstFileSummary: String {
+        let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        guard ReceiveOffer.validName(name) else { return size }
+        if count == 1 { return "\(name) · \(size)" }
+        return L("First file: \(name) · Total: \(size)", "第一个文件为 \(name) · 共 \(size)")
+    }
+
+    var offerQuestion: String {
+        let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        #if VENDOR_BETA
+        if vivoOfferSummary != nil {
+            return L("Accept \(fileCountLabel(count)) (\(size)) within 30 seconds?",
+                     "请在 30 秒内确认是否接收 \(count) 个文件（共 \(size)）。")
+        }
+        #endif
+        return L("Accept \(fileCountLabel(count)) (\(size))?", "接收 \(count) 个文件（共 \(size)）？")
+    }
+    #endif
     var historyName: String {
         if count != 1 || name == "1 files" || name == "1 file" || name == "1 个文件" {
             return fileCountLabel(count)
@@ -58,6 +115,81 @@ struct Transfer: Identifiable, Codable {
     }
 }
 
+#if VENDOR_BETA || XIAOMI_BETA
+// Request-only data. Never put the offered names in Codable Transfer or saved paths.
+struct ReceiveOffer {
+    struct File: Equatable {
+        let name: String
+        let bytes: Int
+    }
+
+    let notificationID: String?
+    let files: [File]
+
+    static func validName(_ name: String) -> Bool {
+        checkedName(name, confirmationBrand: nil) != nil
+    }
+
+    private static func checkedName(_ name: String, confirmationBrand: String?) -> String? {
+        guard (1...240).contains(name.utf8.count), name != ".", name != ".." else { return nil }
+        let scalars = name.unicodeScalars
+        var hasSeparator = false
+        var visible = false
+        for scalar in scalars {
+            guard scalar != "/" && scalar != "\\" && scalar != ":" else { return nil }
+            switch scalar.properties.generalCategory {
+            case .control, .format: return nil
+            case .lineSeparator, .paragraphSeparator: hasSeparator = true
+            default:
+                if !scalar.properties.isWhitespace && !scalar.properties.isDefaultIgnorableCodePoint { visible = true }
+            }
+        }
+        if visible && !hasSeparator { return name }
+        // Only the confirmation list can quote these names. Xiaomi rejects whitespace-only offers.
+        guard let confirmationBrand,
+              confirmationBrand == "vivo" || !scalars.allSatisfy({ $0.properties.isWhitespace }),
+              hasSeparator || scalars.allSatisfy({ $0.properties.isWhitespace || $0 == "\u{FE0F}" || $0 == "\u{3164}" })
+        else { return nil }
+        // The colon cannot occur in a literal name, so a sender cannot imitate an escape.
+        return scalars.map { scalar in
+            guard scalar.properties.isWhitespace || scalar.properties.isDefaultIgnorableCodePoint else { return String(scalar) }
+            return String(format: "[Unicode: U+%04X]", scalar.value)
+        }.joined()
+    }
+
+    // Validate the original JSON numbers before Swift bridges booleans or doubles to Int.
+    // A missing or inconsistent list falls back as a whole to the legacy summary.
+    static func checkedFiles(_ event: [String: Any], for transfer: Transfer, forConfirmation: Bool = false) -> [File] {
+        guard let limit = transfer.offerLimit, event["state"] as? String == "request",
+              event["direction"] as? String == "receive", event["id"] as? String == transfer.id,
+              event["device_brand"] as? String == transfer.deviceBrand,
+              event["device_identifier"] as? String == "", event["transport_identifier"] as? String == "",
+              let count = DiagnosticsStore.integer(event["count"], in: 2...limit), count == transfer.count,
+              let total = DiagnosticsStore.integer(event["total"], in: 0...Int.max), total == transfer.total,
+              transfer.deviceBrand != "Xiaomi" || total <= 16 * 1_024 * 1_024 * 1_024,
+              let first = event["name"] as? String, first.utf8.elementsEqual(transfer.name.utf8),
+              let rows = event["offeredFiles"] as? [Any], rows.count == count else { return [] }
+        var remaining = total
+        // Even vivo's largest two-list offer must fit a 192 KiB control frame.
+        var nameBudget = 192 * 1_024
+        var files: [File] = []
+        files.reserveCapacity(count)
+        for row in rows {
+            guard let pair = row as? [Any], pair.count == 2,
+                  let name = pair[0] as? String, name.utf8.count <= nameBudget,
+                  !files.isEmpty || name.utf8.elementsEqual(first.utf8),
+                  let bytes = DiagnosticsStore.integer(pair[1], in: 0...remaining),
+                  let label = checkedName(name, confirmationBrand: forConfirmation ? transfer.deviceBrand : nil) else { return [] }
+            nameBudget -= name.utf8.count
+            remaining -= bytes
+            files.append(File(name: label, bytes: bytes))
+        }
+        guard remaining == 0 else { return [] }
+        return files
+    }
+}
+#endif
+
 struct RememberedDevice: Codable, Identifiable {
     var id: String
     var name: String
@@ -72,7 +204,7 @@ final class RecipientPanel: NSPanel {
 }
 
 @MainActor
-final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @preconcurrency CBPeripheralManagerDelegate, @preconcurrency UNUserNotificationCenterDelegate, NSSharingServiceDelegate, NSMenuDelegate, NSWindowDelegate {
+final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @preconcurrency CBPeripheralManagerDelegate, UNUserNotificationCenterDelegate, NSSharingServiceDelegate, NSMenuDelegate, NSWindowDelegate {
     private lazy var huaweiLAN = HuaweiLANDiscovery(receive: { [weak self] host, port, local, data in
         self?.command(["command": "huawei_datagram", "host": host, "port": port, "local": local, "data": data.base64EncodedString()])
     }, report: { [weak self] phase, number in
@@ -83,12 +215,568 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         self?.diagnostics.record(entry)
     })
     let updates = AppUpdates()
+    #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+    fileprivate let xiaomiLink = XiaomiLinkModel()
+    private var linkedEngine: XiaomiLinkedEngine?
+    private var bindingChannelDisabled = false
+
+    @objc private func retryLockedXiaomiRead(_ notification: Notification) {
+        xiaomiLink.retryLockedRead()
+    }
+
+    private func withdrawXiaomiBinding() {
+        peers.removeAll { $0.id.hasPrefix("lyra:") }
+        for transfer in transfers where transfer.deviceBrand == "Xiaomi" && transfer.offerLimit != nil {
+            withdrawReceiveOffer(transfer.id)
+        }
+    }
+    #endif
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
-    @Published var showingDiagnostics = false
+    private var logWindow: NSWindow?
+    private var pickerLoggedCandidate = false
+    @Published private(set) var trial = TransferTrialState() {
+        didSet {
+            #if VENDOR_BETA
+            if (oldValue.running || oldValue.log.started != trial.log.started), let result = trial.finishedResult {
+                diagnostics.recordTransferTest(result)
+            }
+            #endif
+        }
+    }
+    #if VENDOR_BETA || XIAOMI_BETA
+    private var receiverConflict = false
+    @Published private(set) var receiveOffers: [String: ReceiveOffer] = [:]
+    #endif
+    #if VENDOR_BETA
+    let vendorSession = Session()
+    // A PC Suite announcement can be used for a manual connection request
+    // only. Never turn it into a Peer or pass it to the file sender.
+    struct VivoTarget: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let address: String
+        let tablet: Bool
+    }
+    @Published private(set) var vivoTargets: [VivoTarget] = []
+    private enum VivoRequest {
+        case expired
+        case selected(VivoTarget, attempt: String, status: VivoRequestStatus)
+    }
+    @Published private var vivoRequest: VivoRequest?
+    var vivoAttempt: String? {
+        guard case let .selected(_, attempt, status)? = vivoRequest, status.isPending else { return nil }
+        return attempt
+    }
+    var vivoRequestMessage: String? {
+        switch vivoRequest {
+        case nil: nil
+        case .expired: VivoRequestStatus.expired.message
+        case let .selected(target, _, status): "\(target.address) · \(status.message)"
+        }
+    }
+    private var mayRequestVivo: Bool {
+        recipientPanel?.isVisible == true && engineReady && !trustedOnly && !busy &&
+        !asleep && !terminating && !checkingLAN && !trial.running && !vendorSession.running &&
+        !radioStage.running && !selectedFiles.isEmpty && outgoing.isEmpty && betaRadioAvailable
+    }
+
+    private static func isPrivateAddress(_ address: String) -> Bool {
+        guard address.utf8.count <= 15 else { return false }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        guard parts.count == 4, parts.map(String.init).joined(separator: ".") == address else { return false }
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) ||
+            (parts[0] == 192 && parts[1] == 168)
+    }
+
+    private func updateVivoTargets(_ raw: Any?) {
+        var next: [VivoTarget] = []
+        defer { if next != vivoTargets { vivoTargets = next } }
+        guard raw != nil || vivoRequest != nil else { return }
+        guard mayRequestVivo else {
+            if vivoRequest != nil { clearVivoAttempt() }
+            return
+        }
+        guard let rows = raw as? [[String: String]], rows.count <= 8 else { return }
+        var found: [VivoTarget] = []
+        for row in rows {
+            guard row["brand"] == "vivo", let kind = row["kind"], ["phone", "tablet"].contains(kind),
+                  let id = row["id"], id.hasPrefix("vivo:"), id.utf8.count == 37,
+                  id.utf8.dropFirst(5).allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let address = row["address"], Self.isPrivateAddress(address),
+                  let name = row["name"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  name.utf8.count <= 128, name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                  !found.contains(where: { $0.id == id || $0.address == address }) else { return }
+            let target = VivoTarget(id: id, name: name, address: address, tablet: kind == "tablet")
+            // take() removes the selected row before the reply arrives. Its
+            // absence is normal, but never show a result against a reused IP.
+            if case let .selected(selected, _, _)? = vivoRequest, selected != target,
+               selected.address == address || selected.id == id {
+                clearVivoAttempt()
+                if selected.id == id { return }
+            }
+            guard !vivoTargets.contains(where: { $0.id == id && $0 != target }) else { return }
+            found.append(target)
+        }
+        next = found
+    }
+
+    func confirmVivoRequest(_ target: VivoTarget) {
+        guard mayRequestVivo, vivoAttempt == nil, vivoTargets.contains(target) else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L("Request a connection to \(target.address)?", "向 \(target.address) 请求连接？")
+        dialog.informativeText = L("Check the Wi-Fi address on your device. Its identity is unverified. This sends only a connection request with the name “anDrop” and a temporary ID. No filenames or files are sent.",
+                                   "请先核对设备的 Wi-Fi 地址，设备身份尚未验证。本次仅发送带有「anDrop」名称和临时标识的连接请求，不发送文件名或文件。")
+        dialog.addButton(withTitle: L("Cancel", "取消"))
+        dialog.addButton(withTitle: L("Request Connection", "请求连接"))
+        if dialog.runModal() == .alertSecondButtonReturn { requestVivo(target) }
+    }
+
+    func requestVivo(_ target: VivoTarget) {
+        guard mayRequestVivo, vivoAttempt == nil else { return }
+        guard vivoTargets.contains(target) else {
+            vivoRequest = .expired
+            return
+        }
+        let attempt = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        vivoRequest = .selected(target, attempt: attempt, status: .connecting)
+        if !command(["command": "vivo_request", "id": target.id, "attempt": attempt, "confirmed": true]) {
+            updateVivoRequest(attempt, .unavailable)
+        }
+    }
+
+    private func updateVivoRequest(_ attempt: String, _ status: VivoRequestStatus) {
+        guard case let .selected(target, current, previous)? = vivoRequest,
+              current == attempt, previous.isPending else { return }
+        guard mayRequestVivo else { resetVivoRequest(); return }
+        vivoRequest = .selected(target, attempt: attempt, status: status)
+    }
+
+    private func clearVivoAttempt() {
+        if let attempt = vivoAttempt { command(["command": "vivo_request_cancel", "attempt": attempt]) }
+        vivoRequest = nil
+    }
+
+    private func resetVivoRequest() {
+        clearVivoAttempt()
+        vivoTargets = []
+    }
+
+    // An incoming discovery request is not a file offer or a trusted peer.
+    // Keep addresses and one-use handles in memory. The banner only navigates
+    // to the ordinary Transfers window, never to an allow or receive action.
+    @Published private(set) var vivoRequests: [String: String] = [:]
+    @Published private(set) var vivoStatus: (message: String, until: TimeInterval)?
+    @Published private(set) var vivoListenerIssue: String?
+    private var discoveryBannerID: String?
+    private var lastDiscoveryBanner = -TimeInterval.infinity
+    private var showingDiscoveryRequest: DiscoveryFamily?
+    @Published private(set) var honorRequests: [String: String] = [:]
+    @Published private(set) var honorStatus: (message: String, until: TimeInterval)?
+
+    fileprivate enum DiscoveryFamily: String, CaseIterable {
+        case vivo, honor
+        var category: String { rawValue + "-discovery" }
+        var title: String {
+            self == .vivo ? L("vivo Share is looking for a Mac", "vivo 互传正在查找 Mac")
+                          : L("HONOR Share is looking for a Mac", "荣耀分享正在查找 Mac")
+        }
+        var explanation: String {
+            switch self {
+            case .vivo: L("Check your phone’s Wi-Fi IP address. The device is unverified. Allow Once shares this Mac’s sharing name and a temporary ID. You’ll confirm the files separately.",
+                          "请核对手机的 Wi-Fi IP 地址。设备身份尚未验证。允许一次会向该设备发送 Mac 的共享名称和临时标识。接收文件前还需单独确认。")
+            case .honor: L("Verify the Wi-Fi address on your phone. Allow Once shares the name “anDrop” and a temporary ID. For 30 seconds this Mac will wait for a connection and check the first request. No pairing or file transfer.",
+                           "请核对手机的 Wi-Fi 地址。允许一次会发送名称「anDrop」和临时标识。Mac 将等待连接 30 秒，并检查首次请求的格式。本次不会配对或传输文件。")
+            }
+        }
+    }
+
+    fileprivate func requests(for family: DiscoveryFamily) -> [String: String] {
+        family == .vivo ? vivoRequests : honorRequests
+    }
+    private var pendingDiscovery: DiscoveryFamily? {
+        DiscoveryFamily.allCases.first { !requests(for: $0).isEmpty }
+    }
+    private func isCurrentDiscoveryBanner(_ id: String) -> Bool {
+        guard id == discoveryBannerID, mayAnswerDiscovery,
+              let family = DiscoveryFamily.allCases.first(where: { id.hasPrefix($0.category + "-") }) else { return false }
+        return !requests(for: family).isEmpty
+    }
+    fileprivate var honorReceiveHint: String? {
+        guard mayAnswerDiscovery, let status = honorStatus,
+              status.until > ProcessInfo.processInfo.systemUptime else { return nil }
+        return status.message
+    }
+    fileprivate var mayAnswerDiscovery: Bool {
+        receiveSwitchIsOn && engineReady && !trustedOnly && !busy && !asleep && !terminating &&
+        !checkingLAN && !trial.running && !vendorSession.running && !radioStage.running &&
+        recipientPanel?.isVisible != true && betaRadioAvailable
+    }
+
+    private func clearDiscoveryRequests() {
+        if !honorRequests.isEmpty { honorRequests.removeAll() }
+        if honorStatus != nil { honorStatus = nil }
+        if !vivoRequests.isEmpty { vivoRequests.removeAll() }
+        if vivoStatus != nil { vivoStatus = nil }
+        if vivoListenerIssue != nil { vivoListenerIssue = nil }
+        refreshDiscoveryMenu()
+    }
+
+    var vivoReceiveHint: String? {
+        guard vivoRequests.isEmpty, vivoStatus != nil || vivoListenerIssue != nil, mayAnswerDiscovery else { return nil }
+        if let issue = vivoListenerIssue { return issue }
+        if let status = vivoStatus, status.until > ProcessInfo.processInfo.systemUptime {
+            return status.message
+        }
+        return nil
+    }
+
+    private func updateVivoListener(_ code: String) {
+        guard mayAnswerDiscovery else { return }
+        switch code {
+        case "ready": vivoListenerIssue = nil
+        case "port_busy":
+            vivoListenerIssue = L("vivo Share · Close other PC sharing apps to free the port",
+                                  "vivo 互传 · 端口被占用，请退出其他电脑互传应用")
+        case "permission":
+            vivoListenerIssue = L("vivo Share · Check Local Network access in System Settings",
+                                  "vivo 互传 · 请在系统设置中检查本地网络权限")
+        case "unavailable":
+            vivoListenerIssue = L("vivo Share · Check Wi-Fi and use one local network",
+                                  "vivo 互传 · 请检查 Wi-Fi，只连接一个局域网")
+        default: return
+        }
+        refreshDiscoveryMenu()
+    }
+
+    private func clearDiscoveryBanner() {
+        guard let id = discoveryBannerID else { return }
+        discoveryBannerID = nil
+        Self.removeDiscoveryBanner(id)
+    }
+
+    private static func removeDiscoveryBanner(_ id: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    private static func discoveryBanner(id: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        let family: DiscoveryFamily = id.hasPrefix("honor-discovery-") ? .honor : .vivo
+        content.title = family.title
+        content.body = L("Sending from your phone? Click to check its Wi-Fi address and allow discovery.",
+                         "正在从手机发送文件？点击核对手机的 Wi-Fi 地址，允许手机发现此 Mac。")
+        content.categoryIdentifier = family.category
+        return UNNotificationRequest(identifier: id, content: content, trigger: nil)
+    }
+
+    private func announceDiscoveryRequest(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        // A shared network can have many phones. Notify quietly once for the
+        // group and throttle new groups, including across short interruptions.
+        guard notificationsAllowed, !menuTracking, let family = pendingDiscovery, mayAnswerDiscovery,
+              discoveryBannerID == nil, now - lastDiscoveryBanner >= 60,
+              transferWindow?.isKeyWindow != true, window?.isKeyWindow != true else { return }
+        let id = family.category + "-" + UUID().uuidString
+        lastDiscoveryBanner = now
+        discoveryBannerID = id
+        UNUserNotificationCenter.current().add(Self.discoveryBanner(id: id)) { [weak self] error in
+            let failed = error != nil
+            Task { @MainActor [weak self] in
+                guard let self, self.discoveryBannerID == id else {
+                    Self.removeDiscoveryBanner(id)
+                    return
+                }
+                if failed { self.discoveryBannerID = nil }
+            }
+        }
+    }
+
+    // Queries have a short lifetime. A user who already has the menu open
+    // must not have to close it and guess when to look again.
+    private func refreshDiscoveryMenu() {
+        let family = mayAnswerDiscovery ? pendingDiscovery : nil
+        let hasRequest = family != nil
+        if let id = discoveryBannerID, !isCurrentDiscoveryBanner(id) { clearDiscoveryBanner() }
+        if family != showingDiscoveryRequest, let button = item?.button {
+            showingDiscoveryRequest = family
+            let hint = family?.title ?? "anDrop " + applicationVersion
+            button.image = NSImage(systemSymbolName: hasRequest ? "paperplane.fill" : "paperplane",
+                                   accessibilityDescription: hint)
+            button.image?.isTemplate = true
+            button.toolTip = hint
+        }
+        if let menu = item?.menu { updateDiscoveryRows(in: menu) }
+    }
+
+    private func updateDiscoveryRows(in menu: NSMenu) {
+        for family in DiscoveryFamily.allCases { updateDiscoveryRows(in: menu, family: family) }
+    }
+
+    private func updateDiscoveryRows(in menu: NSMenu, family: DiscoveryFamily) {
+        let marker = NSUserInterfaceItemIdentifier(family.rawValue + "Discovery")
+        let hint = family == .vivo ? vivoReceiveHint : honorReceiveHint
+        let current = mayAnswerDiscovery ? requests(for: family) : [:]
+        // Leave existing rows under the pointer bound to their original
+        // one-time selection. Never retarget a row to a different phone.
+        var visible = Set<String>()
+        for row in menu.items where row.identifier == marker {
+            if let id = row.representedObject as? String, current[id] != nil {
+                visible.insert(id)
+            } else { menu.removeItem(row) }
+        }
+        guard hint != nil || !current.isEmpty else { return }
+        guard let start = menu.items.firstIndex(where: { $0.action == #selector(recentLogs) }) else { return }
+        var position = start + 1 + menu.items.dropFirst(start + 1).prefix {
+            $0.identifier?.rawValue == "vivoDiscovery" || $0.identifier?.rawValue == "honorDiscovery"
+        }.count
+        if let hint {
+            let row = NSMenuItem(title: hint, action: nil, keyEquivalent: "")
+            row.isEnabled = false
+            row.identifier = marker
+            menu.insertItem(row, at: position)
+            position += 1
+        }
+        for (id, address) in current.sorted(by: { $0.value < $1.value }) where !visible.contains(id) {
+            let title = family == .vivo
+                ? L("vivo Share · Allow discovery by \(address)…", "vivo 互传 · 允许 \(address) 发现此 Mac…")
+                : L("HONOR Share · Allow discovery by \(address)…", "荣耀分享 · 允许 \(address) 发现此 Mac…")
+            let action = family == .vivo ? #selector(answerVivo(_:)) : #selector(answerHonor(_:))
+            let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            row.target = self
+            row.identifier = marker
+            row.representedObject = id
+            menu.insertItem(row, at: position)
+            position += 1
+        }
+    }
+
+    private func updateDiscoveryRequests(_ raw: Any?, family: DiscoveryFamily) {
+        let previous = requests(for: family)
+        defer {
+            refreshDiscoveryMenu()
+            if previous.isEmpty && !requests(for: family).isEmpty { announceDiscoveryRequest() }
+        }
+        if family == .vivo { vivoRequests.removeAll() } else { honorRequests.removeAll() }
+        guard let rows = raw as? [[String: String]], rows.count <= 8, mayAnswerDiscovery else { return }
+        if rows.isEmpty {
+            if !previous.isEmpty {
+                if family == .vivo { updateVivoStatus("expired") }
+                else if honorStatus == nil { updateHonorStatus("expired") }
+            }
+            return
+        }
+        var next = [String: String]()
+        for row in rows {
+            guard let id = row["id"], id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let address = row["address"], address.utf8.count <= 15, next[id] == nil,
+                  !next.values.contains(address), previous[id] == nil || previous[id] == address else { return }
+            guard Self.isPrivateAddress(address) else { return }
+            next[id] = address
+        }
+        if family == .vivo {
+            vivoStatus = nil
+            vivoListenerIssue = nil
+            vivoRequests = next
+        } else {
+            honorStatus = nil
+            honorRequests = next
+        }
+    }
+
+    private func updateHonorStatus(_ code: String) {
+        guard mayAnswerDiscovery else { return }
+        let text: String
+        switch code {
+        case "sent":
+            text = L("HONOR Share · One “anDrop” on your phone? Tap it now. More than one? Don’t tap any. Mac waits up to 30s. No file transfer.",
+                     "荣耀分享 · 手机上只出现一个「anDrop」时立即点选。若有多个同名项，请勿选择。Mac 最多等待连接 30 秒，不传输文件。")
+        case "contact":
+            text = L("HONOR Share · Connected. No authentication request confirmed.",
+                     "荣耀分享 · 已收到连接，尚未确认认证请求。")
+        case "hello", "hello_extended", "hello_extra":
+            text = L("HONOR Share · Initial authentication request detected. This beta stops before authentication. No files received.",
+                     "荣耀分享 · 已识别首次认证请求。此版本在完成认证前停止，未接收文件。")
+        case "origin_changed":
+            text = L("HONOR Share · The device ID changed after discovery. Connection closed. Search again on the phone.",
+                     "荣耀分享 · 连接时的设备标识与搜索时不一致。已断开连接，请在手机上重新搜索。")
+        case "silent":
+            text = L("HONOR Share · Connected, but no request arrived in time.",
+                     "荣耀分享 · 已收到连接，未在规定时间内收到请求。")
+        case "unrecognized":
+            text = L("HONOR Share · Connected. The first request was incomplete or unrecognized.",
+                     "荣耀分享 · 已收到连接，首次请求不完整或格式无法识别。")
+        case "busy":
+            text = L("HONOR Share · A connection check is already in progress.",
+                     "荣耀分享 · 正在检查另一项连接。")
+        case "no_contact":
+            text = L("HONOR Share · No connection arrived within 30 seconds.", "荣耀分享 · 30 秒内未收到连接。")
+        case "expired":
+            text = L("HONOR Share · Search expired. Search again on the phone.", "荣耀分享 · 请求已过期，请在手机上重新搜索。")
+        case "permission":
+            text = L("HONOR Share · Check Local Network access.", "荣耀分享 · 请检查本地网络权限。")
+        case "port_busy":
+            text = L("HONOR Share · Another app is using the connection port.", "荣耀分享 · 连接端口已被其他应用占用。")
+        case "stopped":
+            text = L("HONOR Share · Stopped waiting for a connection.", "荣耀分享 · 已停止等待连接。")
+        case "unavailable":
+            text = L("HONOR Share · Check Wi-Fi and try again.", "荣耀分享 · 请检查 Wi-Fi 后重试。")
+        default: return
+        }
+        honorStatus = (text, ProcessInfo.processInfo.systemUptime + 35)
+        refreshDiscoveryMenu()
+    }
+
+    @objc private func answerHonor(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, mayAnswerDiscovery, let address = honorRequests[id] else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L("Let \(address) find this Mac?", "允许 \(address) 发现这台 Mac？")
+        dialog.informativeText = DiscoveryFamily.honor.explanation
+        dialog.addButton(withTitle: L("Cancel", "取消"))
+        dialog.addButton(withTitle: L("Allow Once", "允许一次"))
+        guard dialog.runModal() == .alertSecondButtonReturn else { return }
+        allowHonorDiscovery(id: id, address: address)
+        if mayAnswerDiscovery { showWindow() }
+    }
+
+    func allowHonorDiscovery(id: String, address: String) {
+        guard mayAnswerDiscovery, honorRequests[id] == address else { return }
+        honorRequests.removeAll()
+        refreshDiscoveryMenu()
+        if !command(["command": "honor_accept", "id": id, "confirmed": true]) { updateHonorStatus("unavailable") }
+    }
+
+    private func updateVivoStatus(_ code: String) {
+        defer { refreshDiscoveryMenu() }
+        guard mayAnswerDiscovery else { clearDiscoveryRequests(); return }
+        let message: String
+        switch code {
+        case "waiting":
+            let name = configuredName.isEmpty ? sharingName : configuredName
+            message = L("vivo Share · Select “\(name)” on the phone within 30 seconds",
+                        "vivo 互传 · 请在 30 秒内在手机上选择「\(name)」")
+        case "connecting": vivoStatus = nil; return // The ordinary transfer view takes over.
+        case "unsupported_port": message = L("vivo Share · Unsupported connection", "vivo 互传 · 暂不支持此连接方式")
+        case "request_port", "request_no_port":
+            message = L("vivo Share · Request received, authentication unavailable", "vivo 互传 · 收到连接请求，暂不支持认证")
+        case "timeout", "expired":
+            message = L("vivo Share · Request expired. Reopen vivo Share on the phone.",
+                        "vivo 互传 · 请求已过期，请在手机上重新打开「vivo 互传」")
+        case "mismatch", "invalid": message = L("vivo Share · Unrecognized connection", "vivo 互传 · 无法确认连接来源")
+        case "permission": message = L("vivo Share · Check local network access", "vivo 互传 · 请检查本地网络权限")
+        case "port_busy":
+            message = L("vivo Share · Port in use. Close other PC sharing apps and retry.",
+                        "vivo 互传 · 端口被占用，请退出其他电脑互传应用后重试")
+        case "busy", "unavailable", "stopped": message = L("vivo Share · Connection unavailable", "vivo 互传 · 暂时无法连接")
+        default: return
+        }
+        vivoStatus = (message, ProcessInfo.processInfo.systemUptime + 35)
+    }
+
+    @objc private func answerVivo(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, mayAnswerDiscovery, let address = vivoRequests[id] else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L("Let \(address) find this Mac?", "允许 \(address) 发现这台 Mac？")
+        dialog.informativeText = L("Check your phone’s Wi-Fi address first. The phone’s identity is unverified. Allowing it once shares your Mac’s sharing name and a temporary ID, then opens an encrypted connection to view the file offer. You’ll be asked again before receiving files.",
+                                   "请先核对手机的 Wi-Fi 地址，设备身份尚未验证。允许一次后，Mac 将发送共享名称和临时标识，并通过加密连接查看发送请求。接收文件前还需单独确认。")
+        dialog.addButton(withTitle: L("Cancel", "取消"))
+        dialog.addButton(withTitle: L("Allow Once", "允许一次"))
+        guard dialog.runModal() == .alertSecondButtonReturn else { return }
+        allowVivoDiscovery(id: id, address: address)
+        if mayAnswerDiscovery { showWindow() }
+    }
+
+    func allowVivoDiscovery(id: String, address: String) {
+        guard mayAnswerDiscovery else { return }
+        guard vivoRequests[id] == address else {
+            if vivoRequests.isEmpty && vivoStatus == nil { updateVivoStatus("expired") }
+            return
+        }
+        logActivity("vivo_native_allowed")
+        vivoRequests.removeAll()
+        refreshDiscoveryMenu()
+        if !command(["command": "vivo_accept", "id": id, "allow_offer": true]) { updateVivoStatus("unavailable") }
+        rebuildMenu()
+    }
+
+    #endif
+    #if VENDOR_BETA || XIAOMI_BETA
+    // Radio.stop calls onStop synchronously. Publish the conflict before any
+    // callback can try to restore advertising. Keep the engine alive for a
+    // transfer in progress, but do not invite a new one while we wait.
+    private func reconcileBetaReceiver() {
+        let conflict = otherReceiverRunning
+        let changed = receiverConflict != conflict
+        receiverConflict = conflict
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.setReceiverConflict(conflict)
+        #endif
+        #if VENDOR_BETA
+        if conflict { clearDiscoveryRequests(); resetVivoRequest() }
+        #endif
+        let shouldReceive = !conflict
+        let reconfigure = receiving != shouldReceive && !busy && !trial.running
+        if reconfigure { receiving = shouldReceive }
+        #if VENDOR_BETA
+        if vendorSession.radio.running && (conflict || !radioIdle) { vendorSession.stop(conflict ? .conflict : .busy) }
+        if vendorSession.checkingOpening && vendorSession.running && (conflict || busy) { vendorSession.stop(conflict ? .conflict : .busy) }
+        #endif
+        if reconfigure { configureEngine() }
+        if reconfigure || changed { advertise() }
+    }
+
+    private var betaRadioAvailable: Bool {
+        // The sheet may have opened before another copy launched. Recheck at
+        // the action itself, independently of the environment refresh timer.
+        receiving && !receiverConflict && !otherReceiverRunning
+    }
+
+    #endif
+    #if VENDOR_BETA
+    func beginVendorCheck(phone: String?, opening: Bool = false) -> String? {
+        vendorSession.onResult = { [weak self] result in self?.diagnostics.recordConnectionTest(result) }
+        guard !asleep, !terminating, !busy, !trial.running, !radioStage.running, !checkingLAN,
+              !vendorSession.running, recipientPanel?.isVisible != true else {
+            vendorSession.blocked(.busy, phone: phone, opening: opening)
+            return L("Finish the current transfer or test first.", "请先结束当前传输或测试。")
+        }
+        if opening && !betaRadioAvailable {
+            vendorSession.blocked(.conflict, phone: phone, opening: opening)
+            return L("Quit other copies of anDrop and Petal, then wait 10 seconds and retry.",
+                     "请退出其他 anDrop 和鸿蒙星河互联，等待 10 秒后重试。")
+        }
+        if vendorSession.vendor == .honor {
+            guard radioIdle, betaRadioAvailable else {
+                vendorSession.blocked(.conflict, phone: phone, opening: opening)
+                return L("Quit other copies of anDrop and Petal, then wait 10 seconds and retry.",
+                         "请退出其他 anDrop 和鸿蒙星河互联，等待 10 秒后重试。")
+            }
+            // Keep the current receive setting. Only the advertisement is paused.
+            stopOppoAdvertisement()
+            vendorSession.radio.onStop = { [weak self] in self?.advertise() }
+        }
+        vendorSession.start(phone: phone, opening: opening)
+        if vendorSession.vendor == .honor && !vendorSession.running { advertise() }
+        return nil
+    }
+    #endif
+    @Published private(set) var radioStage: RadioStage = .idle
+    @Published private(set) var canStartRadioTrial = false
+    private var rotation = AdvertisementRotation()
+    private var lastConflictCheck = 0.0
+    private var radioTask: Task<Void, Never>?
+    private var beacon: RadioTrialBeacon?
+    private var lastReceiveContact: TimeInterval?
+    private var subscriptions = Set<String>()
+    private var oppoConfirmed = false
+    private var asleep = false
+    @Published private(set) var checkingLAN = false
+    @Published private(set) var lanSummary = ""
     @Published private(set) var diagnosticText = ""
     @Published private(set) var diagnosticFile: URL?
+    @Published private(set) var downloadedLog: URL?
+    @Published private(set) var diagnosticSelection: String?
     @Published var diagnosticMessage = ""
     private var reportMailService: NSSharingService?
 
@@ -106,6 +794,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published private(set) var customSharingName = UserDefaults.standard.string(forKey: "customSharingName") ?? ""
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
     @Published var peers: [Peer] = []
+    @Published private(set) var xiaomiUnionVisible = false
+    @Published private(set) var huaweiSenderVisible = false
+    @Published private(set) var nearbyBrands: [String] = []
+    @Published private(set) var lanSignals: Set<String> = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
     @Published private(set) var hiddenDevices: HiddenDevices = {
         guard let data = UserDefaults.standard.data(forKey: "hiddenRecipients") else { return HiddenDevices() }
@@ -123,6 +815,62 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func canRetry(_ transfer: Transfer) -> Bool { ["failed", "declined"].contains(transfer.state) }
     func outgoingTransfer(for peer: Peer) -> Transfer? { outgoing.first { $0.peer.id == peer.id }.flatMap { item in transfers.first { $0.id == item.id } } }
     var recipientFiles: [URL] { outgoing.first?.files ?? selectedFiles }
+    var showXiaomiDetection: Bool { xiaomiUnionVisible && peers.isEmpty && outgoing.isEmpty && lanDiscoveryHint == nil }
+    var discoveryBrands: [String] {
+        guard peers.isEmpty, outgoing.isEmpty else { return [] }
+        var brands = Set(nearbyBrands)
+        if !lanSignals.isDisjoint(with: ["honor", "honor_limited", "honor_rechecked", "honor_searching"]) { brands.insert("HONOR") }
+        if !lanSignals.isDisjoint(with: ["vivo", "vivo_suite"]) { brands.insert("vivo") }
+        return ["Xiaomi", "REDMI", "POCO", "OPPO", "OnePlus", "realme", "vivo", "iQOO", "JOVI", "HONOR", "Huawei"]
+            .filter(brands.contains)
+    }
+    var lanDiscoveryHint: String? {
+        guard outgoing.isEmpty else { return nil }
+        #if VENDOR_BETA
+        if lanSignals.contains("vivo_port_busy") {
+            return L("Another app is using the vivo discovery port. Quit other PC sharing apps, then reopen this list.",
+                     "vivo 发现端口被占用。请退出 Mac 上的其他电脑互传应用（如 vivo 办公套件），再重新打开此列表。")
+        }
+        if lanSignals.contains("vivo_denied") {
+            return L("Check Local Network access for anDrop Beta in System Settings, then reopen this list.",
+                     "请在系统设置中检查 anDrop Beta 的本地网络权限，再重新打开此列表。")
+        }
+        if lanSignals.contains("huawei_onehop"), peers.isEmpty {
+            return L("Huawei Share responded, but no file receiver is available yet. anDrop can’t pair through OneHop.",
+                     "已收到华为分享的响应，暂未发现可接收文件的设备。anDrop 尚不支持通过 OneHop 配对。")
+        }
+        #endif
+        if lanSignals.contains("honor_limited") {
+            if lanSignals.contains("honor") || !peers.isEmpty {
+                return L("Some HONOR devices limit visibility. In HONOR Share, choose Everyone for up to 10 minutes if available.",
+                         "部分荣耀设备限制了可见范围。如有「所有人可见」选项，可在「荣耀分享」中开启（最长 10 分钟）。")
+            }
+            return L("Visibility is limited. In HONOR Share, choose Everyone for up to 10 minutes if available. Keep this list open.",
+                     "可见范围受限。请在「荣耀分享」中选择「所有人可见」（如有，最长 10 分钟），并保持此列表打开。")
+        }
+        guard peers.isEmpty else { return nil }
+        if lanSignals.contains("honor_rechecked") {
+            return L("An HONOR device responded again. Waiting for a compatible file receiver.",
+                     "已再次收到荣耀设备的响应。仍在等待兼容的文件接收服务。")
+        }
+        if lanSignals.contains("vivo") {
+            return L("vivo PC sharing responded. To send from the phone, close this list and open vivo Share on the phone.",
+                     "已收到 vivo 电脑互传响应。若要从手机发送，请关闭此列表，在手机上打开「vivo 互传」。")
+        }
+        if lanSignals.contains("honor") {
+            return L("HONOR responded on Wi-Fi. Waiting for a compatible receiver before sending.",
+                     "已收到荣耀设备的局域网响应。仍在等待可接收文件的设备。")
+        }
+        if lanSignals.contains("vivo_suite") {
+            return L("vivo Office Kit responded. To send from the phone, close this list and open vivo Share on the phone.",
+                     "已检测到 vivo 办公套件。若要从手机发送，请关闭此列表，在手机上打开「vivo 互传」。")
+        }
+        if lanSignals.contains("honor_searching") {
+            return L("An HONOR device is searching nearby. To receive on the phone, close its send screen and keep HONOR Share on.",
+                     "收到荣耀设备的搜索请求。如要用手机接收文件，请退出发送页面并保持「荣耀分享」开启。")
+        }
+        return nil
+    }
     // Keep discoverable recipients clickable and retain every started transfer.
     var visiblePeers: [Peer] {
         let candidates = candidatePeers
@@ -132,7 +880,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published var selectedFiles: [URL] = []
     private var selectedPreserveOriginals = false
     func canSend(to peer: Peer) -> Bool {
-        receiving && engineReady && !recipientFiles.isEmpty
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        if peer.id.hasPrefix("lyra:") && !xiaomiLink.canUseBinding { return false }
+        #endif
+        #if VENDOR_BETA
+        guard vivoAttempt == nil else { return false }
+        #endif
+        return receiving && engineReady && !recipientFiles.isEmpty
             && !transfers.contains { $0.direction == "receive" && $0.active }
             && !outgoing.contains { $0.peer.id == peer.id }
             && candidatePeers.contains { $0.id == peer.id }
@@ -144,11 +898,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published var petalRepairing = false
     private var petalRecommendationPending = false
     private var petalRecommendationAlert: NSAlert?
+    private var huaweiSizeReview: (id: String, prompt: String, alert: NSAlert)?
     private var petalIsRunning: Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.EMUIInterconnect.app" }
     }
     private var compactName = false
+    #if VENDOR_BETA || XIAOMI_BETA
+    @Published private(set) var receiving = false
+    #else
     let receiving = true
+    #endif
     @Published private(set) var radiosAvailable = true
     var receiveSwitchIsOn: Bool { receiving && radiosAvailable && destinationReady }
     @Published var engineReady = false
@@ -211,7 +970,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do { destination = try fileAccess.restoreDestination().path; destinationReady = true }
-        catch { self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。") }
+        catch {
+            logActivity("destination_access_failed")
+            self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。")
+        }
         if let data = UserDefaults.standard.data(forKey: "history"), let history = try? JSONDecoder().decode([Transfer].self, from: data) { transfers = history }
         stopInterruptedPhotosImports()
         refreshPhotosAuthorization()
@@ -221,6 +983,19 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         clearExpiredTransferNotifications()
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: L("Receive files from nearby devices", "接收附近设备的文件"))
         startAtLogin = SMAppService.mainApp.status == .enabled
+        #if VENDOR_BETA || XIAOMI_BETA
+        receiverConflict = otherReceiverRunning
+        receiving = !receiverConflict
+        #endif
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.onBindingLost = { [weak self] in self?.withdrawXiaomiBinding() }
+        xiaomiLink.setReceiverConflict(receiverConflict)
+        // Notifications are hints only. Always repeat the protected read and verification.
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(retryLockedXiaomiRead),
+            name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(retryLockedXiaomiRead),
+            name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        #endif
         startEngine()
         peripheral = CBPeripheralManager(delegate: self, queue: nil)
         refreshEnvironment()
@@ -228,42 +1003,64 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshEnvironment() }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         if Bundle.main.object(forInfoDictionaryKey: "anDropShowSettingsOnLaunch") as? Bool == true { showSettings() }
         NSApp.servicesProvider = self
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return false }
-    func applicationDidBecomeActive(_ notification: Notification) { refreshPhotosAuthorization() }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { updates.installing && busy ? .terminateCancel : .terminateNow }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        refreshPhotosAuthorization()
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.retryLockedRead()
+        #endif
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        return updates.installing && busy ? .terminateCancel : .terminateNow
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         dismissPetalRecommendation()
         stopCompletedRecipientDismissal()
         cancelOutgoingRetry()
         notificationCleanupTimer?.invalidate()
-        terminating = true; huaweiLAN.stop(); peripheral?.stopAdvertising(); input?.closeFile(); process?.terminate(); saveHistory()
+        terminating = true
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.shutdown()
+        linkedEngine?.close()
+        linkedEngine = nil
+        #endif
+        #if VENDOR_BETA || XIAOMI_BETA
+        for id in receiveOffers.keys { withdrawReceiveOffer(id) }
+        #endif
+        #if VENDOR_BETA
+        clearDiscoveryRequests()
+        vendorSession.stop(.termination)
+        #endif
+        disableRadioTrial(); huaweiLAN.stop(); peripheral?.stopAdvertising(); input?.closeFile(); process?.terminate(); saveHistory()
         fileAccess.close()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
+        var files: [URL] = []
         for url in urls {
-            if url.isFileURL { addFiles([url]) }
-            else if url.scheme == "androp", url.host == "control" {
+            if url.isFileURL { files.append(url) }
+            else if url.scheme == shareURLScheme, url.host == "control" {
                 // Legacy control URLs now open the ordinary settings window.
                 showSettings()
                 return
             }
-            else if url.scheme == "androp", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
+            else if url.scheme == shareURLScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
                 guard let items = parts.queryItems, !items.isEmpty, items.allSatisfy({ $0.name == "bookmark" && $0.value != nil }) else {
                     error = L("URL and text sharing are not supported. Choose files to send.", "不支持 URL 或文本共享，请选择文件发送。"); showWindow(); return
                 }
-                do { addFiles(try fileAccess.resolveShared(items.compactMap(\.value))) }
+                do { files += try fileAccess.resolveShared(items.compactMap(\.value)) }
                 catch { self.error = L("Could not access the shared files. Share them again.", "无法访问共享文件，请重新共享。"); showWindow(); return }
             }
         }
-        if !selectedFiles.isEmpty { showRecipients() }
+        if !files.isEmpty { selectFiles(files); showRecipients() }
     }
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        addFiles(filenames.map { URL(fileURLWithPath: $0) }); showRecipients(); sender.reply(toOpenOrPrint: .success)
+        selectFiles(filenames.map { URL(fileURLWithPath: $0) }); showRecipients(); sender.reply(toOpenOrPrint: .success)
     }
     // Finder Services supplies the selected file URLs directly, before the
     // Share menu's Automatic format can render HEIC photos as metadata-free PNGs.
@@ -273,10 +1070,43 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             serviceError.pointee = L("Choose files to send.", "请选择要发送的文件。") as NSString
             return
         }
-        addFiles(urls, preserveOriginals: true)
+        selectFiles(urls, preserveOriginals: true)
         showRecipients()
     }
-    @objc func woke() { clearExpiredTransferNotifications(); clearPeers(); refreshEnvironment(); advertise() }
+    @objc func sleeping() {
+        asleep = true
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.sleep()
+        #endif
+        #if VENDOR_BETA
+        clearDiscoveryRequests()
+        resetVivoRequest()
+        #endif
+        #if VENDOR_BETA || XIAOMI_BETA
+        command(["command": "observer_sleep", "value": true])
+        #endif
+        #if VENDOR_BETA
+        vendorSession.stop(.sleep)
+        #endif
+        disableRadioTrial()
+        stopOppoAdvertisement()
+        #if VENDOR_BETA || XIAOMI_BETA
+        recordHostState()
+        #endif
+    }
+    @objc func woke() {
+        asleep = false
+        clearExpiredTransferNotifications()
+        clearPeers()
+        refreshEnvironment()
+        #if VENDOR_BETA || XIAOMI_BETA
+        command(["command": "observer_sleep", "value": false])
+        #endif
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.wake()
+        #endif
+        advertise()
+    }
     private func setupMenus() {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
@@ -293,6 +1123,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "anDrop")
         item?.button?.image?.isTemplate = true
+        #if VENDOR_BETA || XIAOMI_BETA
+        item?.button?.toolTip = "anDrop " + applicationVersion
+        #endif
         let statusMenu = NSMenu(); statusMenu.autoenablesItems = false; statusMenu.delegate = self; item?.menu = statusMenu
         rebuildMenu()
     }
@@ -311,6 +1144,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func selectTrustedOnly() { changeTrustedOnly(true) }
     @objc func selectEveryone() { changeTrustedOnly(false) }
     func changeTrustedOnly(_ value: Bool) {
+        #if VENDOR_BETA
+        if value { clearDiscoveryRequests(); resetVivoRequest() }
+        #endif
         trustedOnly = value; UserDefaults.standard.set(value, forKey: "trustedOnly"); configureEngine(); rebuildMenu()
     }
     func changeAutoAcceptTrusted(_ value: Bool) {
@@ -426,10 +1262,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         UserDefaults.standard.set(Array(forgottenDeviceIdentifiers), forKey: "forgottenDeviceIdentifiers")
         if let data = try? JSONEncoder().encode(rememberedDevices) { UserDefaults.standard.set(data, forKey: "rememberedDevices") }
     }
-    @objc func pickAndSend() { chooseFiles(); if !selectedFiles.isEmpty { showRecipients() } }
     @objc func showSendProgress() { showRecipients() }
     @objc func cancelMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { cancel(t) } }
     @objc func diagnosticsMenu(_ sender: NSMenuItem) { showDiagnostics(for: sender.representedObject as? String) }
+    @objc func recentLogs() { showDiagnostics() }
     @objc func revealMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { reveal(t) } }
     @objc func acceptMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { decide(t, accept: true) } }
     @objc func declineMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { decide(t, accept: false) } }
@@ -441,17 +1277,24 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         func add(_ title: String, _ selector: Selector? = nil, id: String? = nil) {
             let row = NSMenuItem(title: title, action: selector, keyEquivalent: ""); row.target = self; row.representedObject = id; row.isEnabled = selector != nil; menu.addItem(row)
         }
+        #if VENDOR_BETA || XIAOMI_BETA
+        add("anDrop " + applicationVersion)
+        #endif
         add(L("Trusted Devices Only", "仅限受信任的设备"), #selector(selectTrustedOnly)); menu.items.last?.state = trustedOnly ? .on : .off
         add(L("Everyone", "所有人"), #selector(selectEveryone)); menu.items.last?.state = trustedOnly ? .off : .on
         add(receiving ? L("Discoverable as: \(displayName)", "显示名称：\(displayName)") : L("Sharing is off", "文件共享已关闭"))
         if petalRunning { add(L("Petal coexistence · Experimental", "与鸿蒙星河互联同时运行 · 实验性支持")); add(L("Repair Discovery with Petal…", "修复与鸿蒙星河互联的发现冲突…"), #selector(repairPetal)); menu.items.last?.isEnabled = !busy && !petalRepairing }
         menu.addItem(.separator()); add(L("Send Files…", "发送文件…"), #selector(pickAndSend)); menu.items.last?.isEnabled = receiving && !busy
+        add(L("Logs & Feedback…", "日志与反馈…"), #selector(recentLogs))
+        #if VENDOR_BETA
+        refreshDiscoveryMenu()
+        #endif
         for t in transfers.filter(\.active) {
             menu.addItem(.separator())
             let progress = t.state == "transferring" ? t.progress.percent.map { " \($0)%" } ?? "" : ""
             add("\(t.peer) — \(t.label)\(progress)")
             if t.direction == "send", outgoing.contains(where: { $0.id == t.id }) { add(L("Show Progress…", "查看进度…"), #selector(showSendProgress)) }
-            if t.state == "request" { add(L("Accept \(fileCountLabel(t.count))", "接收 \(t.count) 个文件"), #selector(acceptMenu(_:)), id: t.id); add(L("Decline", "拒绝"), #selector(declineMenu(_:)), id: t.id) }
+            if canDecide(t) { add(L("Accept \(fileCountLabel(t.count))", "接收 \(t.count) 个文件"), #selector(acceptMenu(_:)), id: t.id); add(L("Decline", "拒绝"), #selector(declineMenu(_:)), id: t.id) }
             else { add(L("Cancel This Transfer", "取消此次传输"), #selector(cancelMenu(_:)), id: t.id) }
         }
         for t in transfers {
@@ -465,12 +1308,19 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             menu.addItem(.separator())
             let row = NSMenuItem(title: L("Recent Transfers", "最近传输"), action: nil, keyEquivalent: ""); let submenu = NSMenu(); row.submenu = submenu
             for t in recent {
-                let label = "\(t.historyName) — \(t.label)" + (t.photosImport.map { " · " + $0.label(chinese: appLanguage() == "zh") } ?? "")
-                let entry = NSMenuItem(title: label, action: t.state == "failed" ? #selector(diagnosticsMenu(_:)) : (t.paths.isEmpty ? nil : #selector(revealMenu(_:))), keyEquivalent: ""); entry.target = self; entry.representedObject = t.id
+                let saved = t.savedCount.map {
+                    " · " + savedFilesMessage(saved: $0, total: t.count, language: language, compact: true)
+                } ?? ""
+                let label = "\(t.historyName) — \(t.label)" + saved + (t.photosImport.map { " · " + $0.label(chinese: appLanguage() == "zh") } ?? "")
+                let entry = NSMenuItem(title: label, action: t.state == "failed" || (t.state == "complete" && t.paths.isEmpty) ? #selector(diagnosticsMenu(_:)) : (t.paths.isEmpty ? nil : #selector(revealMenu(_:))), keyEquivalent: ""); entry.target = self; entry.representedObject = t.id
                 entry.image = NSImage(systemSymbolName: t.historySymbol, accessibilityDescription: t.direction == "send" ? L("Sent", "已发送") : L("Received", "已接收"))
                 entry.image?.size = NSSize(width: 18, height: 18)
                 submenu.addItem(entry)
             }
+            submenu.addItem(.separator())
+            let all = NSMenuItem(title: L("Show All Transfers…", "显示全部传输…"), action: #selector(showWindow), keyEquivalent: "")
+            all.target = self
+            submenu.addItem(all)
             menu.addItem(row)
         }
         if !error.isEmpty { menu.addItem(.separator()); add(String(error.prefix(100))) }
@@ -483,7 +1333,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     @objc func repairPetal() {
         guard !petalRepairing, !busy, let petal = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.EMUIInterconnect.app" }), let url = petal.bundleURL else { return }
-        petalRepairing = true; compactName = true; peripheral?.stopAdvertising(); advertisedName = ""
+        petalRepairing = true; compactName = true; disableRadioTrial(); stopOppoAdvertisement()
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         guard petal.terminate() else { petalRepairing = false; advertise(); error = L("Please quit and reopen Petal to restore discovery.", "请退出并重新打开鸿蒙星河互联，以恢复设备发现。"); return }
@@ -518,20 +1368,50 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         transferWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
+    #if VENDOR_BETA || XIAOMI_BETA
+    private func recordHostState(wifi: Bool? = CWWiFiClient.shared().interface()?.powerOn()) {
+        let bluetooth: DiagnosticsStore.HostState.Bluetooth
+        switch peripheral?.state {
+        case .poweredOn: bluetooth = .on
+        case .poweredOff: bluetooth = .off
+        case .unauthorized: bluetooth = .unauthorized
+        case .unsupported: bluetooth = .unsupported
+        case .resetting: bluetooth = .resetting
+        default: bluetooth = .unknown
+        }
+        diagnostics.observeHost(.init(bluetooth: bluetooth, wifi: wifi.map { $0 ? .on : .off } ?? .unknown,
+            receiverConflict: receiverConflict, destinationReady: destinationReady, engineReady: engineReady,
+            receiveEnabled: receiveSwitchIsOn, asleep: asleep, advertising: oppoAdvertising))
+    }
+    #endif
     private func refreshRadioAvailability() {
-        let available = peripheral?.state == .poweredOn && (CWWiFiClient.shared().interface()?.powerOn() ?? false)
+        let wifi = CWWiFiClient.shared().interface()?.powerOn()
+        let available = peripheral?.state == .poweredOn && wifi == true
         if radiosAvailable != available {
             radiosAvailable = available
+            #if VENDOR_BETA
+            if !available { clearDiscoveryRequests() }
+            #endif
             configureEngine(); advertise()
             if !available { clearPeers() }
         }
+        #if VENDOR_BETA || XIAOMI_BETA
+        recordHostState(wifi: wifi)
+        #endif
     }
     @objc func showSettings() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = L("anDrop Settings", "anDrop 设置"); w.isReleasedWhenClosed = false
+            #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+            w.delegate = self
+            #endif
             w.contentView = NSHostingView(rootView: SettingsView(model: self)); w.center(); window = w
         }
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        // The settings window is reused. Bringing it forward must not interrupt registration.
+        if window?.isVisible != true { xiaomiLink.restore() }
+        #endif
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func closeRecipients() { recipientPanel?.close() }
@@ -543,7 +1423,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if active.isEmpty && !wasRetrying { closeRecipients() }
     }
     func showRecipients() {
-        if recipientPanel?.isVisible != true { clearPeers() }
+        #if VENDOR_BETA
+        clearDiscoveryRequests()
+        vendorSession.stop(.busy)
+        #endif
+        stopRadioTrial()
+        if recipientPanel?.isVisible != true {
+            clearPeers()
+            pickerLoggedCandidate = false
+            logActivity("picker_started")
+        }
         command(["command": "scan", "value": true])
         if recipientPanel == nil {
             let panel = RecipientPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -572,7 +1461,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     var maximumRecipientGridHeight: CGFloat {
         let visibleHeight = recipientPanel?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 720
-        return min(300, max(96, visibleHeight - 220))
+        var reserved: CGFloat = 220
+        #if VENDOR_BETA
+        if !vivoTargets.isEmpty || vivoRequestMessage != nil { reserved += 200 }
+        #endif
+        return min(300, max(96, visibleHeight - reserved))
     }
     func resizeRecipientPanel(to size: CGSize) {
         guard let panel = recipientPanel, panel.isVisible, size.width > 0, size.height > 0 else { return }
@@ -586,11 +1479,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         panel.setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: true)
     }
     func renamePeer(_ peer: Peer) {
-        guard !busy else { return }
+        guard !busy, !peer.isSessionOnly else { return }
         renamingPeer = peer
     }
     func savePeerName(_ text: String, for peer: Peer) -> Bool {
-        guard let name = Peer.normalizedAlias(text) else { return false }
+        guard !peer.isSessionOnly, let name = Peer.normalizedAlias(text) else { return false }
         if name.isEmpty { peerAliases.removeValue(forKey: peer.aliasKey) }
         else { peerAliases[peer.aliasKey] = name }
         UserDefaults.standard.set(peerAliases, forKey: "peerAliases")
@@ -598,7 +1491,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         return true
     }
     func hidePeer(_ peer: Peer) {
-        guard !busy else { return }
+        guard !busy, !peer.isSessionOnly else { return }
         hiddenDevices.hide(peer)
         saveHiddenDevices()
         if renamingPeer?.id == peer.id { renamingPeer = nil }
@@ -637,35 +1530,117 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let resigned = notification.object as? NSWindow, resigned === recipientPanel { closeCompletedRecipients() }
     }
     func windowWillClose(_ notification: Notification) {
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        if let closed = notification.object as? NSWindow, closed === window {
+            xiaomiLink.cancel()
+        }
+        #endif
+        if let closed = notification.object as? NSWindow, closed === logWindow {
+            logWindow = nil
+        }
+        if let closed = notification.object as? NSWindow, closed === huaweiSizeReview?.alert.window {
+            finishHuaweiSizeReview(accept: false)
+        }
         if let closed = notification.object as? NSWindow, closed === petalRecommendationAlert?.window {
             dismissPetalRecommendation()
         }
         if let closed = notification.object as? NSWindow, closed === recipientPanel {
+            logPickerStatus()
+            logActivity("picker_ended")
+            #if VENDOR_BETA
+            resetVivoRequest()
+            #endif
             stopCompletedRecipientDismissal(); cancelOutgoingRetry(); renamingPeer = nil
             clearPeers(); command(["command": "scan", "value": false])
             if !outgoingActive { outgoing = []; selectedFiles = [] }
         }
     }
     private func clearPeers() {
+        #if VENDOR_BETA
+        if !vivoTargets.isEmpty { vivoTargets = [] }
+        if vivoRequest != nil && !mayRequestVivo { clearVivoAttempt() }
+        #endif
         peers = []; lastPeerUpdate = nil
+        xiaomiUnionVisible = false
+        huaweiSenderVisible = false
+        nearbyBrands = []
+        lanSignals = []
+    }
+    private func logActivity(_ code: String) {
+        diagnostics.record(["event": "diagnostic", "detail": code])
+    }
+    private func logPickerStatus() {
+        #if VENDOR_BETA
+        if candidatePeers.isEmpty && (!vivoTargets.isEmpty || vivoRequestMessage != nil) {
+            logActivity("picker_connection_only")
+            return
+        }
+        #endif
+        if candidatePeers.isEmpty {
+            logActivity(peers.isEmpty ? "picker_empty" : "picker_hidden")
+        } else if !pickerLoggedCandidate {
+            pickerLoggedCandidate = true
+            logActivity("picker_found")
+        }
     }
     private func expirePeerUpdates() {
         if let lastPeerUpdate, lastPeerUpdate.duration(to: .now) >= .seconds(6) { clearPeers() }
     }
-    private func startEngine() {
-        clearPeers(); outputBuffer.removeAll()
-        guard let resource = Bundle.main.resourceURL else { return }
-        let executable = resource.appendingPathComponent("Engine/anDropEngine")
-        let p = Process(); p.executableURL = executable
+    static func engineProcess() -> Process {
+        let p = Process()
+        p.executableURL = Bundle.main.resourceURL?.appendingPathComponent("Engine/anDropEngine")
         // Python's Path.home()/tempfile must use this app's container too.
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = NSHomeDirectory()
         environment["TMPDIR"] = NSTemporaryDirectory()
         environment["ANDROP_SANDBOXED"] = "1"
         p.environment = environment
-        let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
-        p.standardInput = stdin; p.standardOutput = stdout; p.standardError = stderr
+        return p
+    }
+    private func startEngine() {
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        // The no-channel launch must be the same sealed account edition as
+        // the linked launch. A bad signature or edition is never retried as another mode.
+        Task { [weak self] in
+            guard let url = XiaomiEngineTrust.bundledURL,
+                  await XiaomiEngineTrust.sealedEngine(at: url) != nil else {
+                self?.error = L("Could not verify the sharing service.", "无法验证共享服务。")
+                return
+            }
+            guard let self, !self.terminating, self.process == nil else { return }
+            self.launchEngine()
+        }
+        #else
+        launchEngine()
+        #endif
+    }
+    private func launchEngine() {
+        clearPeers(); outputBuffer.removeAll()
+        let p = Self.engineProcess()
+        let stdin = Pipe(); let stdout = Pipe()
+        p.standardInput = stdin; p.standardOutput = stdout
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        // A missing endpoint disables only account sharing. Never put a
+        // registration into the ordinary configure or transfer commands.
+        guard let url = XiaomiEngineTrust.bundledURL, p.executableURL == url else { return }
+        p.standardError = FileHandle.nullDevice
+        let channel = bindingChannelDisabled ? nil : XiaomiLinkedEngine(p)
+        if !bindingChannelDisabled, channel == nil { xiaomiLink.bindingChannelUnavailable() }
+        #else
+        let stderr = Pipe()
+        p.standardError = stderr
+        #endif
         input = stdin.fileHandleForWriting
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        stdout.fileHandleForReading.readabilityHandler = { [weak self, weak p] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            DispatchQueue.main.async { [weak self, weak p] in
+                guard let self, let p, self.process === p, p.isRunning, !self.terminating else { return }
+                self.consume(data)
+            }
+        }
+        #else
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; return }
@@ -676,11 +1651,44 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
         }
+        #endif
         p.terminationHandler = { [weak self] proc in
             let code = proc.terminationStatus
             Task { @MainActor [weak self] in
                 guard let self, !self.terminating else { return }
-                self.engineReady = false; self.clearPeers()
+                #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                guard self.process === proc else { return }
+                let retryWithoutBinding = XiaomiLinkedEngine.channelFailedAtLaunch(
+                    linked: self.linkedEngine != nil, ready: self.engineReady,
+                    reason: proc.terminationReason, status: code)
+                self.xiaomiLink.engineStopped()
+                self.linkedEngine?.close()
+                self.linkedEngine = nil
+                self.process = nil
+                self.input = nil
+                if retryWithoutBinding {
+                    self.bindingChannelDisabled = true
+                    self.xiaomiLink.bindingChannelUnavailable()
+                    self.startEngine()
+                    return
+                }
+                #endif
+                self.engineReady = false; self.advertise(); self.clearPeers()
+                #if VENDOR_BETA
+                self.resetVivoRequest()
+                self.clearDiscoveryRequests()
+                #endif
+                #if VENDOR_BETA || XIAOMI_BETA
+                self.recordHostState()
+                #endif
+                finishHuaweiSizeReview(accept: nil)
+                if let id = self.trial.session {
+                    self.trial.consume(["session": id, "code": "trial_disconnected", "finished": true])
+                }
+                if self.checkingLAN {
+                    self.checkingLAN = false
+                    self.lanSummary = L("Check interrupted. Try again.", "检测中断，请重试。")
+                }
                 for transfer in self.transfers.filter(\.active) {
                     self.diagnostics.record(["event": "diagnostic", "transfer_id": transfer.id, "detail": "engine_stopped", "errno": Int(code)])
                     self.updateTransfer(["id": transfer.id, "state": "failed", "detail": L("The connection restarted. Please try again.", "连接已重新启动，请重试。")])
@@ -690,8 +1698,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 if self.restartCount < 2 { self.restartCount += 1; self.startEngine() }
             }
         }
-        do { try p.run(); process = p; configureEngine() }
-        catch { self.error = L("Could not start sharing: \(error.localizedDescription)", "无法启动共享：\(error.localizedDescription)") }
+        do {
+            try p.run()
+            #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+            channel?.didLaunch()
+            linkedEngine = channel
+            #endif
+            process = p
+            configureEngine()
+        }
+        catch {
+            #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+            channel?.close()
+            #endif
+            diagnostics.record(["event": "diagnostic", "detail": "engine_start_failed", "phase": "preparing"])
+            self.error = L("Could not start sharing: \(error.localizedDescription)", "无法启动共享：\(error.localizedDescription)")
+        }
     }
     @discardableResult
     func command(_ value: [String: Any]) -> Bool {
@@ -702,6 +1724,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func configureEngine() {
         configuredName = sharingName
         var configuration: [String: Any] = ["command": "configure", "name": configuredName, "language": appLanguage(), "trusted_only": trustedOnly, "auto_accept_trusted": autoAcceptTrusted, "trusted_ids": trustedDevices.map(\.id), "huawei_enabled": receiving && destinationReady]
+        configuration["huawei_size_review"] = true
         if destinationReady {
             do {
                 let url = URL(fileURLWithPath: destination)
@@ -713,10 +1736,15 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 configuration["destination"] = destination
             } catch {
                 destinationReady = false
+                logActivity("destination_access_failed")
+                advertise()
                 configuration["huawei_enabled"] = false
                 self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。")
             }
         }
+        #if VENDOR_BETA || XIAOMI_BETA
+        configuration["observer_sleep"] = asleep
+        #endif
         command(configuration)
         command(["command": "enabled", "value": receiveSwitchIsOn])
     }
@@ -726,7 +1754,36 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         while let end = outputBuffer.firstIndex(of: 10) {
             let line = outputBuffer[..<end]; outputBuffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
-            diagnostics.record(value)
+            #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+            if event == "xiaomi_binding" {
+                xiaomiLink.receiveBinding(value, line: line)
+                continue
+            }
+            #endif
+            #if VENDOR_BETA
+            // Do not forward temporary per-phone addresses or handles to any logger.
+            if event.hasPrefix("direct_") { continue }
+            if event == "vivo_listener" { updateVivoListener(value["code"] as? String ?? ""); continue }
+            if event == "vivo_candidates" { updateDiscoveryRequests(value["candidates"], family: .vivo); continue }
+            if event == "honor_candidates" { updateDiscoveryRequests(value["candidates"], family: .honor); continue }
+            if event == "honor_progress" { updateHonorStatus(value["code"] as? String ?? ""); continue }
+            if event == "vivo_progress" { updateVivoStatus(value["code"] as? String ?? ""); continue }
+            if event == "vivo_request_status" {
+                let status = VivoRequestStatus(rawValue: value["code"] as? String ?? "") ?? .unexpected
+                updateVivoRequest(value["attempt"] as? String ?? "", status)
+                continue
+            }
+            if event == "diagnostic", trial.running, trial.log.observeTransport(value) { continue }
+            #endif
+            // updateTransfer merges partial engine events with native state.
+            // Record each progress observation once, after that merge.
+            if event != "transfer" { diagnostics.record(value) }
+            #if XIAOMI_BETA
+            // Keep Lyra diagnostics in the filtered store only. Legacy status
+            // files copy the original detail and the advertised device name.
+            if event == "diagnostic", let detail = value["detail"] as? String,
+               detail.hasPrefix("lan_lyra_") { continue }
+            #endif
             if ["ready", "peers", "scan_status", "error", "transfer", "diagnostic"].contains(event) {
                 let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop")
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -743,10 +1800,30 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 }
             }
             switch event {
+            case "huawei_size_request":
+                showHuaweiSizeReview(value)
+            case "huawei_size_closed":
+                if let review = huaweiSizeReview, value["id"] as? String == review.id,
+                   value["prompt"] as? String == review.prompt {
+                    finishHuaweiSizeReview(accept: nil)
+                }
+            case "trial":
+                trial.consume(value)
+            case "lan_result":
+                guard checkingLAN else { continue }
+                checkingLAN = false
+                let codes = Set(value["codes"] as? [String] ?? [])
+                lanSummary = DiagnosticsStore.lanSummary(codes)
             case "ready":
+                #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                if !engineReady, let linkedEngine { xiaomiLink.engineReady(linkedEngine) }
+                #endif
                 engineReady = true
                 if destinationReady { error = "" }
                 advertise()
+                #if VENDOR_BETA || XIAOMI_BETA
+                recordHostState()
+                #endif
                 if recipientPanel?.isVisible == true { command(["command": "scan", "value": true]) }
             case "ble_read":
                 if let obj = value["value"] { readValue = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data() }
@@ -755,9 +1832,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "peers":
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
                 lastPeerUpdate = .now
+                xiaomiUnionVisible = value["xiaomi_union_visible"] as? Bool == true
+                huaweiSenderVisible = value["huawei_sender_visible"] as? Bool == true
+                nearbyBrands = value["brand_hints"] as? [String] ?? []
+                lanSignals = Set(value["lan_signals"] as? [String] ?? [])
+                #if VENDOR_BETA
+                updateVivoTargets(value["vivo_requests"])
+                #endif
                 peers = (value["peers"] as? [[String: String]] ?? []).compactMap { obj in
-                    guard let id = obj["id"], let name = obj["name"] else { return nil }; return Peer(id: id, name: name, brand: obj["brand"] ?? "", kind: Peer.Kind(rawValue: obj["kind"] ?? "") ?? .unknown)
+                    guard let id = obj["id"], let name = obj["name"] else { return nil }
+                    #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                    if id.hasPrefix("lyra:") && !xiaomiLink.canUseBinding { return nil }
+                    #endif
+                    return Peer(id: id, name: name, brand: obj["brand"] ?? "", kind: Peer.Kind(rawValue: obj["kind"] ?? "") ?? .unknown)
                 }
+                if !pickerLoggedCandidate && !candidatePeers.isEmpty { logPickerStatus() }
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
             case "huawei_discovery":
@@ -771,6 +1860,45 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
         }
     }
+    private func showHuaweiSizeReview(_ value: [String: Any]) {
+        guard huaweiSizeReview == nil, let id = value["id"] as? String,
+              let prompt = value["prompt"] as? String,
+              let transfer = transfers.first(where: { $0.id == id && $0.direction == "receive" && $0.active }),
+              let count = value["count"] as? Int, count == transfer.count,
+              let original = value["original"] as? Int64, original == transfer.total,
+              let revised = value["revised"] as? Int64, revised >= 0, original != revised else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("Huawei Share reported a different size", "华为分享的文件总大小有变化")
+        alert.informativeText = L(
+            "\(fileCountLabel(count)) from \(transfer.peer)\nInitially reported \(original.formatted()) bytes\nFile list total \(revised.formatted()) bytes\n\nContinue only if you expected these files and the new size.",
+            "来自 \(transfer.peer) 的 \(count) 个文件\n最初申报 \(original.formatted()) 字节\n文件清单合计 \(revised.formatted()) 字节\n\n请确认文件和新的总大小符合预期后再继续接收。")
+        let decline = alert.addButton(withTitle: L("Decline", "拒绝"))
+        let accept = alert.addButton(withTitle: L("Accept New Size", "按新大小接收"))
+        for button in [decline, accept] {
+            button.target = self
+            button.action = #selector(decideHuaweiSize(_:))
+        }
+        huaweiSizeReview = (id, prompt, alert)
+        // Keep reading engine events so a timeout or cancellation closes this exact prompt.
+        alert.window.delegate = self
+        alert.layout()
+        alert.window.center()
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func decideHuaweiSize(_ sender: NSButton) {
+        guard let review = huaweiSizeReview, sender.window === review.alert.window else { return }
+        finishHuaweiSizeReview(accept: sender === review.alert.buttons.last)
+    }
+    private func finishHuaweiSizeReview(accept: Bool?) {
+        guard let review = huaweiSizeReview else { return }
+        huaweiSizeReview = nil
+        review.alert.window.orderOut(nil)
+        if let accept {
+            command(["command": "huawei_size_decision", "id": review.id, "prompt": review.prompt, "accept": accept])
+        }
+    }
     private func updateTransfer(_ obj: [String: Any]) {
         guard let id = obj["id"] as? String else { return }
         let index: Int
@@ -780,6 +1908,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let v = obj["direction"] as? String { transfers[index].direction = v }
         if let v = obj["peer"] as? String { transfers[index].peer = v }
         if let v = obj["state"] as? String { transfers[index].state = v }
+        if transfers[index].active {
+            #if VENDOR_BETA
+            vendorSession.stop(.busy)
+            #endif
+            stopRadioTrial()
+        }
         if let v = obj["name"] as? String { transfers[index].name = v }
         if let v = obj["count"] as? Int { transfers[index].count = v }
         if let v = obj["total"] as? Int64 { transfers[index].total = v }
@@ -793,19 +1927,34 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let identifier = obj["transport_identifier"] as? String, let uuid = UUID(uuidString: identifier) { transfers[index].transportIdentifier = uuid.uuidString }
         if let v = obj["device_kind"] as? String { transfers[index].deviceKind = v }
         if let v = obj["device_brand"] as? String { transfers[index].deviceBrand = v }
+        #if VENDOR_BETA
+        transfers[index].updateVivoSave(obj, language: language)
+        #endif
         let t = transfers[index]
+        #if VENDOR_BETA || XIAOMI_BETA
+        if previous == "request" { withdrawReceiveOffer(id) }
+        #endif
+        if !t.active, huaweiSizeReview?.id == id { finishHuaweiSizeReview(accept: nil) }
         // UI-generated failures (including engine restarts) follow the same log path.
-        diagnostics.record(["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state])
+        var progress: [String: Any] = ["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state]
+        progress["completed"] = obj["completed"]
+        progress["total"] = obj["total"]
+        diagnostics.record(progress)
         let filenames: [String]
         if t.direction == "send", let item = outgoing.first(where: { $0.id == t.id }) { filenames = item.files.map(\.lastPathComponent) }
         else if !t.paths.isEmpty { filenames = t.paths.map { URL(fileURLWithPath: $0).lastPathComponent } }
         else { filenames = [t.name].filter { ![L("Files", "文件"), "Files", "文件"].contains($0) } }
+        #if VENDOR_BETA || XIAOMI_BETA
+        let apps: [DiagnosticsStore.RunningApp] = []
+        #else
         let apps = diagnostics.needsAppSnapshot(id: t.id, state: t.state) ? NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy != .prohibited }
             .map { DiagnosticsStore.RunningApp(name: $0.localizedName ?? "Unknown", bundleID: $0.bundleIdentifier) }
             .sorted { ($0.bundleID ?? $0.name) < ($1.bundleID ?? $1.name) } : []
+        #endif
         diagnostics.recordContext(id: t.id, direction: t.direction, state: t.state, filenames: filenames, count: t.count,
-            allTypesKnown: !filenames.isEmpty && (t.count == 1 || filenames.count == t.count), brand: t.deviceBrand, kind: t.deviceKind, apps: apps)
+            allTypesKnown: !filenames.isEmpty && (t.count == 1 || filenames.count == t.count), brand: t.deviceBrand, kind: t.deviceKind, apps: apps,
+            savedCount: t.savedCount)
         if t.direction == "receive", t.state == "complete", let identifier = t.deviceIdentifier, ReceiveAccessPolicy.persistentID(identifier) {
             forgottenDeviceIdentifiers.remove(identifier)
             UserDefaults.standard.set(Array(forgottenDeviceIdentifiers), forKey: "forgottenDeviceIdentifiers")
@@ -821,11 +1970,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         if t.state != previous || t.state == "request" {
             if t.state == "request" {
-                sendNotification(t, category: "receive", title: L("Files from \(t.peer)", "来自 \(t.peer) 的文件"), body: L("Accept \(fileCountLabel(t.count))?", "接收 \(t.count) 个文件？"))
-                if !notificationsAllowed {
-                    let alert = NSAlert(); alert.messageText = L("\(fileCountLabel(t.count)) from \(t.peer)", "来自 \(t.peer) 的 \(t.count) 个文件"); alert.informativeText = L("Save these files to your selected folder?", "将这些文件保存到所选文件夹？"); alert.addButton(withTitle: L("Accept", "接收")); alert.addButton(withTitle: L("Decline", "拒绝"))
-                    NSApp.activate(ignoringOtherApps: true); decide(t, accept: alert.runModal() == .alertFirstButtonReturn)
-                }
+                presentStandardOffer(t, event: obj)
             } else if t.state == "complete" {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
                 if t.direction == "receive" { refreshPhotosAuthorization() }
@@ -839,6 +1984,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             } else if t.state == "failed" {
                 sendNotification(t, category: "failed", title: t.label, body: t.detail)
                 recommendQuittingPetal()
+            } else if t.state == "cancelled", t.savedCount != nil {
+                sendNotification(t, category: "cancelled", title: t.label, body: t.detail, quiet: true)
             } else if !t.active { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         }
         if t.state == "transferring" || t.state == "confirming" { updateTransferProgressNotification(t) }
@@ -990,9 +2137,20 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         selectedFiles = Array(Set(selectedFiles + urls.filter(\.isFileURL))).sorted { $0.lastPathComponent < $1.lastPathComponent }; tab = 0
         fileAccess.releaseFiles(except: selectedFiles + outgoing.flatMap(\.files))
     }
-    func chooseFiles() {
+    private func selectFiles(_ urls: [URL], preserveOriginals: Bool = false) {
+        // Each Finder/share/picker handoff is a new selection. Share providers
+        // stage another URL for the same file, so URL deduplication cannot keep
+        // a previous unsubmitted selection from being sent a second time.
+        selectedFiles = []
+        addFiles(urls, preserveOriginals: preserveOriginals)
+    }
+    @objc func pickAndSend() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true; panel.message = L("Choose files to send", "选择要发送的文件"); panel.prompt = L("Select", "选择")
-        if panel.runModal() == .OK { addFiles(panel.urls) }
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard urls.contains(where: \.isFileURL) else { return }
+        selectFiles(urls)
+        showRecipients()
     }
     func chooseDestination() {
         guard !busy else { return }
@@ -1001,7 +2159,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             do {
                 try fileAccess.selectDestination(url)
                 destination = url.path; destinationReady = true; error = ""; configureEngine(); advertise()
-            } catch { self.error = L("Could not keep access to this folder. Choose it again.", "无法保留此文件夹的访问权限，请重新选择。") }
+            } catch {
+                logActivity("destination_access_failed")
+                self.error = L("Could not keep access to this folder. Choose it again.", "无法保留此文件夹的访问权限，请重新选择。")
+            }
         }
     }
     func send(to requestedPeer: Peer) {
@@ -1028,9 +2189,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let bookmarks: [String]
         do { bookmarks = try files.map(FileBookmarks.encode) }
         catch {
+            diagnostics.record(["event": "diagnostic", "transfer_id": id, "detail": "lan_trace",
+                                "lan_step": "prepare", "lan_outcome": "access_denied", "phase": "preparing"])
             updateTransfer(["id": id, "state": "failed", "detail": L("Choose the files again to allow access.", "请重新选择文件，以允许访问。")]); return
         }
         if !command(["command": "send", "request_id": id, "peer": peer.id, "peer_label": label, "paths": files.map(\.path), "bookmarks": bookmarks, "preserve_originals": preserveOriginals]) {
+            diagnostics.record(["event": "diagnostic", "transfer_id": id, "detail": "engine_start_failed", "phase": "preparing"])
             updateTransfer(["id": id, "state": "failed", "detail": L("Could not connect to the sharing service.", "无法连接到共享服务。")])
         }
     }
@@ -1046,6 +2210,23 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
               let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
               !transfers.contains(where: { $0.direction == "receive" && $0.active }),
               receiving, engineReady, !pendingRetryIDs.contains(id) else { return }
+        #if VENDOR_BETA || XIAOMI_BETA
+        let lyra = item.peer.id.hasPrefix("lyra:")
+        let expiredUnion = item.peer.id.hasPrefix("union:") && !candidatePeers.contains { $0.id == item.peer.id }
+        if lyra || expiredUnion {
+            // A new discovery handle requires a fresh selection, even for
+            // the same display name. Never send to a replacement by name.
+            if lyra { command(["command": "lyra_refresh"]) }
+            if outgoing.count == 1 && selectedFiles.isEmpty {
+                selectedFiles = item.files
+                selectedPreserveOriginals = item.preserveOriginals
+                outgoing.removeAll()
+            } else {
+                updateTransfer(["id": id, "detail": L("Select the phone again to send these files.", "请重新选择手机以发送这些文件。")])
+            }
+            return
+        }
+        #endif
         pendingRetryIDs.insert(id)
         clearPeers()
         command(["command": "scan", "value": true])
@@ -1068,8 +2249,76 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         updateCompletedRecipientDismissal()
     }
+    #if VENDOR_BETA || XIAOMI_BETA
+    private static func removeOfferNotification(_ identifier: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+    }
+
+    private func withdrawReceiveOffer(_ id: String) {
+        guard let offer = receiveOffers.removeValue(forKey: id) else { return }
+        if let identifier = offer.notificationID { Self.removeOfferNotification(identifier) }
+        // The menu is normally rebuilt only when it opens. Retire live actions too.
+        if menuTracking, let menu = item?.menu {
+            for row in menu.items where row.representedObject as? String == id &&
+                (row.action == #selector(acceptMenu(_:)) || row.action == #selector(declineMenu(_:))) {
+                menu.removeItem(row)
+            }
+        }
+    }
+    #endif
+
+    func canDecide(_ t: Transfer) -> Bool {
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        if t.deviceBrand == "Xiaomi", t.offerLimit != nil, !xiaomiLink.canUseBinding { return false }
+        #endif
+        #if VENDOR_BETA || XIAOMI_BETA
+        if t.offerLimit != nil { return receiveOffers[t.id] != nil }
+        #endif
+        return t.state == "request"
+    }
+
+    private func presentStandardOffer(_ t: Transfer, event: [String: Any] = [:]) {
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        if t.deviceBrand == "Xiaomi", t.offerLimit != nil, !xiaomiLink.canUseBinding {
+            command(["command": "decision", "id": t.id, "accept": false])
+            return
+        }
+        #endif
+        var question = L("Accept \(fileCountLabel(t.count))?", "接收 \(t.count) 个文件？")
+        #if VENDOR_BETA || XIAOMI_BETA
+        if t.offerLimit != nil {
+            // Keep consuming cancellation/deadline events even without notifications.
+            receiveOffers[t.id] = ReceiveOffer(notificationID: notificationsAllowed ? "offer-" + UUID().uuidString : nil,
+                                               files: ReceiveOffer.checkedFiles(event, for: t, forConfirmation: true))
+            guard notificationsAllowed else { showWindow(); return }
+            question = t.offerQuestion
+        }
+        #endif
+        sendNotification(t, category: "receive", title: L("Files from \(t.peer)", "来自 \(t.peer) 的文件"), body: question)
+        if !notificationsAllowed {
+            let alert = NSAlert()
+            alert.messageText = L("\(fileCountLabel(t.count)) from \(t.peer)", "来自 \(t.peer) 的 \(t.count) 个文件")
+            alert.informativeText = L("Save these files to your selected folder?", "将这些文件保存到所选文件夹？")
+            alert.addButton(withTitle: L("Accept", "接收"))
+            alert.addButton(withTitle: L("Decline", "拒绝"))
+            NSApp.activate(ignoringOtherApps: true)
+            decide(t, accept: alert.runModal() == .alertFirstButtonReturn)
+        }
+    }
     func decide(_ transfer: Transfer, accept: Bool) {
-        command(["command": "decision", "id": transfer.id, "accept": accept]); UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
+        guard let current = transfers.first(where: { $0.id == transfer.id }),
+              current.direction == "receive", canDecide(current) else { return }
+        let decision: [String: Any] = ["command": "decision", "id": transfer.id, "accept": accept]
+        #if VENDOR_BETA || XIAOMI_BETA
+        if current.offerLimit != nil {
+            if command(decision) { withdrawReceiveOffer(transfer.id) }
+            return
+        }
+        #endif
+        command(decision)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
     }
     func cancel(_ transfer: Transfer) { command(["command": "cancel", "id": transfer.id]) }
     func reveal(_ transfer: Transfer) {
@@ -1123,7 +2372,23 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         catch { self.error = L("Could not change login settings: \(error.localizedDescription)", "无法更改登录设置：\(error.localizedDescription)") }
     }
     private func refreshEnvironment() {
+        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+        xiaomiLink.expireIfNeeded()
+        #endif
         refreshPhotosAuthorization()
+        #if VENDOR_BETA || XIAOMI_BETA
+        reconcileBetaReceiver()
+        #endif
+        #if VENDOR_BETA
+        if let status = honorStatus, status.until <= ProcessInfo.processInfo.systemUptime {
+            honorStatus = nil
+            refreshDiscoveryMenu()
+        }
+        if let status = vivoStatus, status.until <= ProcessInfo.processInfo.systemUptime {
+            vivoStatus = nil
+            refreshDiscoveryMenu()
+        }
+        #endif
         refreshRadioAvailability()
         expirePeerUpdates()
         if configuredName != sharingName && !busy { configureEngine(); advertise() }
@@ -1137,21 +2402,44 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // Reconcile even when Petal's running state has not changed.
         let policy: NSApplication.ActivationPolicy = petal || petalRepairing ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        refreshTrialReadiness()
         flushNotifications(); rebuildMenu()
     }
+    // Trial frames never enter the OPPO name cache, history or engine.
+    private func stopOppoAdvertisement() {
+        oppoConfirmed = false
+        advertisedName = ""
+        if peripheral?.state == .poweredOn { peripheral?.stopAdvertising() }
+    }
+    private var advertisingAvailable: Bool {
+        #if VENDOR_BETA || XIAOMI_BETA
+        guard betaRadioAvailable else { return false }
+        #endif
+        return !terminating && !asleep && receiveSwitchIsOn && serviceReady && engineReady && peripheral?.state == .poweredOn
+    }
     private func advertise() {
-        guard receiveSwitchIsOn else { peripheral?.stopAdvertising(); advertisedName = ""; return }
-        guard serviceReady, engineReady else { return }
+        #if VENDOR_BETA
+        guard !vendorSession.radio.running else { return }
+        #endif
+        guard advertisingAvailable else {
+            disableRadioTrial()
+            stopOppoAdvertisement()
+            return
+        }
+        guard !rotation.ownsRadio else { return }
         let name = discoveryID + "B" + displayName
         guard name != advertisedName || peripheral?.isAdvertising != true else { return }
-        peripheral?.stopAdvertising(); advertisedName = name
+        stopOppoAdvertisement(); advertisedName = name
         peripheral?.startAdvertising([CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [CBUUID(string: "8881")]])
     }
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         defer { refreshRadioAvailability() }
         guard peripheral.state == .poweredOn else {
             bluetooth = peripheral.state == .unauthorized ? L("Allow Bluetooth access in System Settings.", "请在系统设置中允许使用蓝牙。") : L("Turn on Bluetooth.", "请打开蓝牙。")
-            clearPeers(); serviceReady = false; advertisedName = ""; return
+            clearPeers(); serviceReady = false; advertisedName = ""; oppoConfirmed = false
+            subscriptions.removeAll(); lastReceiveContact = nil
+            disableRadioTrial()
+            return
         }
         bluetooth = L("Ready to share with nearby Android devices", "可以与附近的安卓设备共享文件"); peripheral.removeAllServices(); chars.removeAll()
         let service = CBMutableService(type: CBUUID(string: "9999"), primary: true)
@@ -1161,9 +2449,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         service.characteristics = Array(chars.values); peripheral.add(service)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: (any Error)?) {
-        guard error == nil else { self.error = L("Could not start Bluetooth receiving.", "无法启动蓝牙接收。"); return }; serviceReady = true; refreshEnvironment(); advertise()
+        guard error == nil else {
+            logActivity("ble_service_failed")
+            self.error = L("Could not start Bluetooth receiving.", "无法启动蓝牙接收。")
+            return
+        }
+        serviceReady = true; refreshEnvironment(); advertise()
     }
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: (any Error)?) {
+        guard peripheral === self.peripheral, !rotation.ownsRadio,
+              advertisingAvailable, !advertisedName.isEmpty else { return }
+        oppoConfirmed = error == nil
+        #if VENDOR_BETA || XIAOMI_BETA
+        recordHostState()
+        if error != nil { diagnostics.observeContact("ble_advertising_failed") }
+        #endif
+        refreshTrialReadiness()
         if let error { self.error = L("Could not make this Mac discoverable: \(error.localizedDescription)", "无法让附近设备发现此 Mac：\(error.localizedDescription)") }
     }
     private func mayAccessReceiveControl(_ centralID: String) -> Bool {
@@ -1174,25 +2475,37 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
         guard mayAccessReceiveControl(request.central.identifier.uuidString) else {
+            diagnostics.observeContact("ble_access_rejected")
             peripheral.respond(to: request, withResult: .insufficientAuthorization); return
         }
+        noteReceiveContact()
         let data = request.characteristic.uuid == CBUUID(string: "9898") ? readValue : Data()
-        guard request.offset <= data.count else { peripheral.respond(to: request, withResult: .invalidOffset); return }
+        guard request.offset <= data.count else {
+            diagnostics.observeContact("ble_invalid_offset")
+            peripheral.respond(to: request, withResult: .invalidOffset); return
+        }
+        if !data.isEmpty { diagnostics.observeContact("ble_read") }
         request.value = data.subdata(in: request.offset..<data.count); peripheral.respond(to: request, withResult: .success)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         // Reject the whole ATT batch before retaining fragments or sending commands.
         if requests.contains(where: { !mayAccessReceiveControl($0.central.identifier.uuidString) }) {
+            diagnostics.observeContact("ble_access_rejected")
             if let first = requests.first { peripheral.respond(to: first, withResult: .insufficientAuthorization) }
             return
         }
+        if !requests.isEmpty { noteReceiveContact() }
         for request in requests {
             let central = request.central.identifier.uuidString; centrals[central] = request.central
             let key = central + request.characteristic.uuid.uuidString
             if request.offset == 0 { writes[key] = Data() }
-            guard var value = writes[key], request.offset == value.count, value.count + (request.value?.count ?? 0) <= 65536 else { continue }
+            guard var value = writes[key], request.offset == value.count, value.count + (request.value?.count ?? 0) <= 65536 else {
+                diagnostics.observeContact("ble_invalid_fragment")
+                continue
+            }
             value.append(request.value ?? Data()); writes[key] = value
             if (try? JSONSerialization.jsonObject(with: value)) != nil {
+                diagnostics.observeContact("ble_write")
                 command(["command": "write", "uuid": request.characteristic.uuid.uuidString, "central": central, "data": value.base64EncodedString()]); writes[key] = nil
             }
         }
@@ -1200,10 +2513,17 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         // CoreBluetooth has no API to reject subscription itself; send no application data.
-        guard mayAccessReceiveControl(central.identifier.uuidString) else { return }
+        guard mayAccessReceiveControl(central.identifier.uuidString) else {
+            diagnostics.observeContact("ble_access_rejected")
+            return
+        }
+        diagnostics.observeContact("ble_subscribed")
+        subscriptions.insert(central.identifier.uuidString + characteristic.uuid.uuidString)
+        noteReceiveContact()
         centrals[central.identifier.uuidString] = central; command(["command": "subscribe", "central": central.identifier.uuidString, "uuid": characteristic.uuid.uuidString])
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        subscriptions.remove(central.identifier.uuidString + characteristic.uuid.uuidString)
         centrals[central.identifier.uuidString] = nil
     }
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) { flushNotifications() }
@@ -1222,45 +2542,311 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             guard peripheral.updateValue(first.0, for: char, onSubscribedCentrals: target) else { return }; notifyQueue.removeFirst()
         }
     }
+    // Only a user-initiated test can emit the fixed Radio 0.2 payloads.
+    // The normal OPPO service stays registered throughout the cycle.
+    let radioTrialAvailable = Bundle.main.object(forInfoDictionaryKey: "anDropRadioLab") as? Bool == true
+    private var radioIdle: Bool {
+        !busy && !checkingLAN && !trial.running && !petalRepairing && !petalRunning
+            && recipientPanel?.isVisible != true && subscriptions.isEmpty && notifyQueue.isEmpty
+            && (lastReceiveContact.map { ProcessInfo.processInfo.systemUptime - $0 >= 10 } ?? true)
+    }
+    private var oppoAdvertising: Bool {
+        oppoConfirmed && peripheral?.isAdvertising == true && !advertisedName.isEmpty
+    }
+    private func refreshTrialReadiness() {
+        let ready = radioTrialAvailable && !rotation.stage.running && advertisingAvailable && radioIdle && oppoAdvertising
+        if canStartRadioTrial != ready { canStartRadioTrial = ready }
+    }
+    private var otherReceiverRunning: Bool {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.contains { app in
+            guard app.processIdentifier != ownPID, !app.isTerminated,
+                  let id = app.bundleIdentifier else { return false }
+            #if VENDOR_BETA || XIAOMI_BETA
+            if id == "local.androp.ConnectLab" { return true }
+            #endif
+            return id == "local.androp.RadioLab" || id == "com.takeruf.anDrop" || (id.hasPrefix("com.takeruf.anDrop.") &&
+                app.executableURL?.lastPathComponent == "anDrop")
+        }
+    }
+    private func noteReceiveContact() {
+        lastReceiveContact = ProcessInfo.processInfo.systemUptime
+        #if VENDOR_BETA
+        if vendorSession.radio.running || vendorSession.checkingOpening { vendorSession.stop(.busy) }
+        #endif
+        stopRadioTrial()
+    }
+    func beginRadioTrial() {
+        guard radioTrialAvailable, !rotation.stage.running else { return }
+        refreshTrialReadiness()
+        lastConflictCheck = ProcessInfo.processInfo.systemUptime
+        rotation.begin(now: lastConflictCheck, ready: canStartRadioTrial,
+                       conflict: otherReceiverRunning)
+        publishRotation()
+        guard rotation.stage.running else { return }
+        radioTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard !Task.isCancelled, let self, self.rotation.stage.running else { return }
+                self.advanceRadioTrial()
+            }
+        }
+    }
+    private func advanceRadioTrial() {
+        guard advertisingAvailable else { disableRadioTrial(); stopOppoAdvertisement(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !radioIdle { stopRadioTrial() }
+        else if now - lastConflictCheck >= 1 {
+            lastConflictCheck = now
+            if otherReceiverRunning { interruptRadioTrial(.conflict) }
+        }
+        let actions = rotation.tick(now: now, oppoOn: oppoAdvertising,
+                                    sampleOn: beacon?.isAdvertising == true)
+        applyRotation(actions)
+    }
+    func stopRadioTrial() { interruptRadioTrial(.cancelled) }
+    private func interruptRadioTrial(_ reason: RadioStage) {
+        guard rotation.stage.running else { return }
+        let actions = rotation.stop(reason, now: ProcessInfo.processInfo.systemUptime)
+        applyRotation(actions)
+    }
+    private func disableRadioTrial() {
+        guard rotation.stage.running else { return }
+        let actions = rotation.disable()
+        applyRotation(actions)
+    }
+    private func publishRotation() {
+        if radioStage != rotation.stage { radioStage = rotation.stage }
+        if !rotation.stage.running { radioTask?.cancel(); radioTask = nil; beacon = nil }
+        refreshTrialReadiness()
+    }
+    private func applyRotation(_ actions: [AdvertisementRotation.Action]) {
+        for action in actions {
+            switch action {
+            case .pauseOppo:
+                stopOppoAdvertisement()
+            case .start(let sample):
+                guard !otherReceiverRunning else { interruptRadioTrial(.conflict); return }
+                guard peripheral?.isAdvertising == false, beacon == nil else {
+                    interruptRadioTrial(.failed)
+                    return
+                }
+                let advertiser = RadioTrialBeacon(sample: sample)
+                beacon = advertiser
+                advertiser.start { [weak self, weak advertiser] success in
+                    guard let self, let advertiser, self.beacon === advertiser else { return }
+                    guard success else { self.interruptRadioTrial(.failed); return }
+                    self.rotation.sampleStarted(now: ProcessInfo.processInfo.systemUptime)
+                }
+            case .stopSample:
+                beacon?.stop()
+            case .resumeOppo:
+                beacon = nil
+                if !oppoConfirmed && peripheral?.isAdvertising == true { stopOppoAdvertisement() }
+                advertise()
+            }
+        }
+        publishRotation()
+    }
+
+    func beginTrial(_ action: String) {
+        guard !trial.running, !radioStage.running, engineReady else { return }
+        #if VENDOR_BETA
+        guard betaRadioAvailable else {
+            trial = TransferTrialState(code: "trial_conflict")
+            return
+        }
+        guard !asleep, !terminating, !busy, !checkingLAN, !vendorSession.running,
+              recipientPanel?.isVisible != true else {
+            trial = TransferTrialState(code: "trial_busy")
+            return
+        }
+        #endif
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let first: String = switch action {
+        case "nearby": "nearby_scanning"
+        case "scan": "union_scanning"
+        default: "trial_starting"
+        }
+        trial = TransferTrialState(session: id, code: first)
+        if !command(["command": "trial", "action": action, "session": id]) {
+            trial = TransferTrialState(code: "trial_failed")
+        }
+    }
+    func decideTrial(_ prompt: String, accept: Bool) {
+        guard let id = trial.session, prompt == trial.prompt else { return }
+        trial.prompt = nil
+        trial.check = ""
+        if !command(["command": "trial", "action": "decision", "session": id, "prompt": prompt, "accept": accept]) {
+            trial.consume(["session": id, "code": "trial_disconnected", "finished": true])
+        }
+    }
+    #if VENDOR_BETA
+    func checkHuawei(_ choice: String?, opening: Bool) {
+        guard trial.code == "nearby_choose", let id = trial.session, let choice,
+              let peer = trial.choices.first(where: { $0.id == choice }),
+              !opening || peer.supportsOpening else { return }
+        guard betaRadioAvailable, !busy, !asleep, !terminating, recipientPanel?.isVisible != true else {
+            stopTrial(keepResult: true)
+            return
+        }
+        trial.choices.removeAll()
+        if !command(["command": "trial", "action": "nearby_select", "session": id,
+                     "id": choice, "opening": opening]) {
+            trial.consume(["session": id, "code": "trial_disconnected", "finished": true])
+        }
+    }
+    #endif
+    func chooseTrial(_ choice: String?, send: Bool, sample: TrialSample = .text) {
+        guard trial.code == "union_choose", let id = trial.session, let choice,
+              trial.choices.contains(where: { $0.id == choice }) else { return }
+        #if VENDOR_BETA
+        guard betaRadioAvailable else {
+            command(["command": "trial", "action": "stop", "session": id])
+            trial.consume(["session": id, "code": "trial_conflict", "finished": true])
+            return
+        }
+        #endif
+        trial.choices.removeAll()
+        var request: [String: Any] = ["command": "trial", "action": "select", "session": id, "id": choice, "send": send]
+        #if VENDOR_BETA
+        if send {
+            trial.sample = sample
+            request["sample"] = sample.rawValue
+        }
+        #endif
+        if !command(request) {
+            trial.consume(["session": id, "code": "trial_disconnected", "finished": true])
+        }
+    }
+    func stopTrial(keepResult: Bool = false) {
+        if let id = trial.session {
+            command(["command": "trial", "action": "stop", "session": id])
+            trial.consume(["session": id, "code": "trial_stopped", "finished": true])
+            if keepResult { return }
+        }
+        trial = TransferTrialState()
+    }
+    func checkVendorLAN() {
+        guard !checkingLAN, !radioStage.running, engineReady, command(["command": "lan_check"]) else { return }
+        checkingLAN = true
+        lanSummary = L("Open sharing on your phone. Listening for 20 seconds…", "请打开手机互传，正在监听 20 秒…")
+    }
     func showDiagnostics(for transferID: String? = nil) {
+        // An empty picker and a phone that never reached the Mac have no
+        // transfer ID. Never substitute an unrelated historical failure.
+        if transferID == nil {
+            #if VENDOR_BETA || XIAOMI_BETA
+            recordHostState()
+            #endif
+            if recipientPanel?.isVisible == true { logPickerStatus() }
+            logActivity(receiveSwitchIsOn ? "receive_listening" : "receive_disabled")
+            logActivity(trustedOnly ? "receive_trusted_only" : "receive_everyone")
+        }
+        saveDiagnosticReport(for: transferID)
+        let panel = logWindow ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 532, height: 446),
+                                         styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                         backing: .buffered, defer: false)
+        panel.title = L("anDrop Logs & Feedback", "anDrop 日志与反馈")
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.contentMinSize = NSSize(width: 510, height: 370)
+        panel.contentView = NSHostingView(rootView: DiagnosticsView(model: self))
+        if logWindow == nil { panel.center(); logWindow = panel }
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func closeDiagnostics() { logWindow?.close() }
+    func addPhoneToReport(_ phone: ReportedPhone) {
+        guard phone.valid else { return }
+        saveDiagnosticReport(for: diagnosticSelection, phone: phone)
+    }
+    private func saveDiagnosticReport(for id: String?, phone: ReportedPhone? = nil) {
+        diagnosticSelection = id
         diagnosticMessage = ""
-        let id = transferID ?? transfers.first(where: { $0.state == "failed" })?.id
+        downloadedLog = nil
         do {
-            let report = try diagnostics.makeReport(transfer: id, appVersion: applicationVersion + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")")
-            diagnosticFile = report.url; diagnosticText = report.text
+            let version = applicationVersion + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")"
+            let report = try diagnostics.makeReport(transfer: id, appVersion: version, phone: phone, feedback: true)
+            diagnosticFile = report.url
+            diagnosticText = report.text
         } catch {
             diagnosticFile = nil; diagnosticText = ""
-            diagnosticMessage = L("Could not save the diagnostic report. Check available disk space and folder access.", "无法保存诊断报告，请检查可用磁盘空间及文件夹访问权限。")
+            diagnosticMessage = L("Could not save the log. Check disk space and folder access.", "无法保存日志，请检查磁盘空间和文件夹访问权限。")
         }
-        showSettings(); showingDiagnostics = true
+    }
+    func logAttachment() -> URL? {
+        guard let file = diagnosticFile, DiagnosticsStore.matchesPreview(file, text: diagnosticText) else {
+            diagnosticMessage = L("This file changed or was moved. Open Logs & Feedback again.", "文件已更改或移动，请重新打开“日志与反馈”。")
+            return nil
+        }
+        return file
     }
     func revealDiagnosticLog() {
-        if let diagnosticFile { NSWorkspace.shared.activateFileViewerSelecting([diagnosticFile]) }
+        guard let file = logAttachment() else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+    }
+    func downloadDiagnosticLog() {
+        guard let source = logAttachment() else { return }
+        do {
+            let target: URL
+            if let downloadedLog, DiagnosticsStore.matchesPreview(downloadedLog, text: diagnosticText) {
+                target = downloadedLog
+            } else {
+                let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask,
+                                                        appropriateFor: nil, create: false)
+                target = try DiagnosticsStore.exportLog(source, text: diagnosticText, to: folder)
+                downloadedLog = target
+            }
+            diagnosticMessage = L("Saved in Downloads → anDrop Logs.", "已保存到“下载”→ anDrop Logs。")
+            NSWorkspace.shared.activateFileViewerSelecting([target])
+        } catch {
+            diagnosticMessage = L("Couldn’t save a copy. Drag the file above into your email or use Show in Finder.",
+                                  "无法保存副本。可将上方文件拖入邮件，或点“在访达中显示”。")
+        }
+    }
+    func copyDiagnosticFile() {
+        guard let file = logAttachment() else { return }
+        NSPasteboard.general.clearContents()
+        diagnosticMessage = NSPasteboard.general.writeObjects([file as NSURL])
+            ? L("File copied. Paste it into your email.", "文件已复制，可粘贴到邮件中。")
+            : L("Couldn’t copy the file. Drag it into your email.", "无法复制文件，请将文件拖入邮件。")
+    }
+    private var mailUnavailable: String {
+        L("No draft opened. Drag the file into your email and send it to support@takeruf.com.",
+          "未能打开草稿，请将文件拖入邮件，发送至 support@takeruf.com。")
     }
     func reportBug() {
-        guard let file = diagnosticFile else { return }
-        let body = L("What happened and how to reproduce it:\n\nExpected behavior:\n\nOther device model:\nOther device OS and version (if known; e.g. Android 16 / ColorOS 16):\nWas a VPN or a device-connectivity app running? If so, which one?\n\nThe attached anDrop diagnostic report includes file types, device metadata and running Mac apps. Please review it before sending.", "遇到的问题及复现步骤：\n预期结果：\n接收端设备型号：\n接收端系统及版本（如知道请填写，例如Android 17 / ColorOS 17）：\n当时是否开启了 VPN 或手机互联类应用（例如OPPO 互联）？如有，请填写名称：\n附件为 anDrop 诊断报告，包含文件类型、设备信息及 Mac 上运行的应用列表。发送前请先检查内容，确认不含敏感信息。")
+        guard let file = logAttachment() else { return }
+        let body = L("Please describe which device was sending and what happened. Include the phone model and OS version if known.\n\n\nPlease review the attached anDrop log before sending.",
+                     "请简单说明由哪台设备发起传输、是否找到了对方，以及实际结果。如方便，请填写手机型号和系统版本。\n\n\n发送前请检查附件中的 anDrop 日志。")
         guard let service = NSSharingService(named: .composeEmail), service.canPerform(withItems: [body, file]) else {
-            diagnosticMessage = L("Could not open an email draft. Use Show in Finder and attach the log to an email to support@takeruf.com.", "无法打开邮件草稿。请点击“在访达中显示”，将日志作为附件发送至 support@takeruf.com。")
+            diagnosticMessage = mailUnavailable
             return
         }
         service.recipients = ["support@takeruf.com"]
-        service.subject = "anDrop " + applicationVersion + L(" — Bug report", " — 问题反馈")
-        service.delegate = self; reportMailService = service
-        diagnosticMessage = L("Review the draft and attachment in Mail, then send it when ready.", "请在邮件中检查草稿和附件，确认后再发送。")
+        service.subject = "anDrop " + applicationVersion + L(" — Transfer feedback", " — 传输反馈")
+        service.delegate = self
+        reportMailService = service
+        diagnosticMessage = L("Check the attachment in the draft before sending.", "请确认草稿中已附上日志，再自行发送。")
         service.perform(withItems: [body, file])
     }
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
-        diagnosticMessage = L("The email draft could not be opened. Use Show in Finder and send the log to support@takeruf.com manually.", "未能打开邮件草稿。请在访达中找到日志，手动发送至 support@takeruf.com。")
+        guard sharingService === reportMailService else { return }
+        diagnosticMessage = mailUnavailable
         reportMailService = nil
+    }
+    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
+        if sharingService === reportMailService { reportMailService = nil }
     }
     private func notificationCategories() -> Set<UNNotificationCategory> {
         [
             UNNotificationCategory(identifier: "receive", actions: [UNNotificationAction(identifier: "accept", title: L("Accept", "接收")), UNNotificationAction(identifier: "decline", title: L("Decline", "拒绝"))], intentIdentifiers: []),
-            UNNotificationCategory(identifier: "failed", actions: [UNNotificationAction(identifier: "logs", title: L("Show Logs", "查看日志"), options: [.foreground])], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "failed", actions: [UNNotificationAction(identifier: "logs", title: L("Logs & Feedback", "日志与反馈"), options: [.foreground])], intentIdentifiers: []),
             // Finder owns the foreground for this action. Activating anDrop as
             // well can trigger applicationShouldHandleReopen and show Settings.
             UNNotificationCategory(identifier: "complete", actions: [UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "cancelled", actions: [UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-imported", actions: [UNNotificationAction(identifier: "open-photos", title: L("Open Photos", "打开“照片”"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "photos-imported-with-files", actions: [UNNotificationAction(identifier: "open-photos", title: L("Open Photos", "打开“照片”")), UNNotificationAction(identifier: "reveal", title: L("Show in Finder", "在访达中显示"))], intentIdentifiers: []),
             UNNotificationCategory(identifier: "reveal-failed", actions: [], intentIdentifiers: []),
@@ -1307,15 +2893,33 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // inside usernoted's delivery pipeline. Publish terminal results under
         // their own ID; actions still resolve through the original transfer ID.
         let isResult = Self.transferNotificationExpiration(category: category, deliveredAt: Date()) != nil
+        #if VENDOR_BETA || XIAOMI_BETA
+        // Late delivery/cleanup of a withdrawn request must not touch progress.
+        let transferID = transfer.id
+        let offerID = category == "receive" ? receiveOffers[transferID]?.notificationID : nil
+        let identifier = offerID ?? (isResult ? "result-" + transferID : transferID)
+        #else
         let identifier = isResult ? "result-" + transfer.id : transfer.id
+        #endif
         if isResult {
             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [transfer.id])
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
         }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { [weak self] error in
-            guard error == nil else { return }
+            let failed = error != nil
             Task { @MainActor [weak self] in
+                #if VENDOR_BETA || XIAOMI_BETA
+                if let offerID {
+                    guard self?.receiveOffers[transferID]?.notificationID == offerID else {
+                        Self.removeOfferNotification(offerID)
+                        return
+                    }
+                    if failed { self?.showWindow() }
+                    return
+                }
+                #endif
+                guard !failed else { return }
                 // A progress post already in flight must also honor OFF.
                 if isProgress, self?.showProgressNotifications == false {
                     UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [identifier])
@@ -1333,7 +2937,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private static func transferNotificationExpiration(category: String, deliveredAt: Date) -> Date? {
         // Both directions expire, including notifications from older versions
         // without userInfo. Requests and active transfers still need their actions.
-        guard category == "complete" || category == "failed" || category == "reveal-failed" || category == "photos-import-failed" || category == "photos-imported" || category == "photos-imported-with-files" else { return nil }
+        guard category == "complete" || category == "failed" || category == "cancelled" || category == "reveal-failed" || category == "photos-import-failed" || category == "photos-imported" || category == "photos-imported-with-files" else { return nil }
         return deliveredAt.addingTimeInterval(3 * 60)
     }
     private func scheduleNotificationCleanup(at deadline: Date) {
@@ -1382,25 +2986,62 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func transferNotificationIsObsolete(id: String, category: String) -> Bool {
         let transfer = transfers.first { $0.id == id }
         switch category {
+        #if VENDOR_BETA
+        case "vivo-discovery", "honor-discovery": return !isCurrentDiscoveryBanner(id)
+        #endif
         case "manage": return !showProgressNotifications || transfer?.active != true
         case "photos-importing": return !showProgressNotifications || transfer?.photosImport?.active != true
-        case "receive": return transfer?.state != "request"
+        case "receive":
+            guard let transfer else { return true }
+            return !canDecide(transfer)
         default: return false
         }
     }
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        #if VENDOR_BETA || XIAOMI_BETA
+        let identifier = notification.request.identifier
+        if identifier.hasPrefix("offer-") {
+            let id = Self.notificationTransferID(notification.request)
+            Task { @MainActor in
+                completionHandler(self.receiveOffers[id]?.notificationID == identifier ? [.banner, .sound] : [])
+            }
+            return
+        }
+        #endif
+        #if VENDOR_BETA
+        if ["vivo-discovery", "honor-discovery"].contains(notification.request.content.categoryIdentifier) {
+            completionHandler([.banner])
+            return
+        }
+        #endif
         completionHandler(notification.request.content.userInfo["progressUpdate"] as? Bool == true ? [.banner, .list] : [.banner, .sound])
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let id = Self.notificationTransferID(response.notification.request)
+        #if VENDOR_BETA || XIAOMI_BETA
+        let identifier = response.notification.request.identifier
+        #endif
         let action = response.actionIdentifier
         let category = response.notification.request.content.categoryIdentifier
         Task { @MainActor in
             defer { completionHandler() }
+            #if VENDOR_BETA || XIAOMI_BETA
+            if identifier.hasPrefix("offer-"), self.receiveOffers[id]?.notificationID != identifier { return }
+            #endif
             self.handleNotificationAction(id: id, action: action, category: category)
         }
     }
     private func handleNotificationAction(id: String, action: String, category: String) {
+        #if VENDOR_BETA
+        if category == "vivo-discovery" || category == "honor-discovery" {
+            guard action == UNNotificationDefaultActionIdentifier, id.hasPrefix(category + "-"),
+                  isCurrentDiscoveryBanner(id) else { return }
+            clearDiscoveryBanner()
+            logActivity(category == "honor-discovery" ? "honor_native_review" : "vivo_native_review")
+            showWindow()
+            return
+        }
+        #endif
         guard action != UNNotificationDismissActionIdentifier else {
             if category == "manage" || category == "photos-importing" { self.dismissedProgressNotifications.insert(id) }
             return
@@ -1443,8 +3084,53 @@ private struct RecipientPopupSizeKey: PreferenceKey {
     nonisolated static func reduce(value: inout CGSize, nextValue: () -> CGSize) { let next = nextValue(); value = CGSize(width: max(value.width, next.width), height: max(value.height, next.height)) }
 }
 
+#if VENDOR_BETA
+private struct VivoRequestView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("vivo / iQOO · Connection only", "vivo / iQOO · 仅请求连接"))
+                .font(.subheadline.weight(.semibold))
+            if let message = model.vivoRequestMessage {
+                HStack(spacing: 8) {
+                    if model.vivoAttempt != nil { ProgressView().controlSize(.small) }
+                    Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !model.vivoTargets.isEmpty && model.vivoAttempt == nil {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.vivoTargets) { target in
+                            HStack(spacing: 10) {
+                                Image(systemName: target.tablet ? "ipad" : "iphone")
+                                    .imageScale(.large).foregroundStyle(.secondary).frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: target.name).lineLimit(1).truncationMode(.middle)
+                                    Text(verbatim: target.address).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Button(L("Request Connection…", "请求连接…")) { model.confirmVivoRequest(target) }
+                            }.frame(height: 46)
+                        }
+                    }
+                }.scrollBounceBehavior(.basedOnSize)
+                    .frame(height: CGFloat(min(3, model.vivoTargets.count)) * 46)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 12)
+    }
+}
+#endif
+
 struct RecipientView: View {
     @ObservedObject var model: AppModel
+    private var showVivoRequest: Bool {
+        #if VENDOR_BETA
+        return model.outgoing.isEmpty && (!model.vivoTargets.isEmpty || model.vivoRequestMessage != nil)
+        #else
+        return false
+        #endif
+    }
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
     @State private var gridHeight: CGFloat = 124
 
@@ -1460,23 +3146,73 @@ struct RecipientView: View {
                 }
                 Spacer(minLength: 12)
                 if let file = model.recipientFiles.first {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
-                        .resizable().scaledToFit().frame(width: 32, height: 40)
+                    Image(nsImage: FileIcons.image(for: file))
+                        .renderingMode(.original).resizable().scaledToFit().frame(width: 40, height: 40)
                         .accessibilityHidden(true)
                 }
             }.padding(.bottom, 12)
             Divider()
-            if model.visiblePeers.isEmpty {
-                VStack(spacing: 12) {
-                    ProgressView().controlSize(.small)
-                    Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
-                    // Otherwise a fully hidden list looks like a discovery failure.
-                    Text(model.peers.isEmpty
-                         ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
-                         : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
-                        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)
+            #if VENDOR_BETA
+            if showVivoRequest {
+                VivoRequestView(model: model)
+                if !model.visiblePeers.isEmpty { Divider() }
+            }
+            #endif
+            if model.visiblePeers.isEmpty && !showVivoRequest {
+                VStack(spacing: 8) {
+                    let brands = model.discoveryBrands
+                    if !brands.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(brands.prefix(5), id: \.self) { brand in
+                                BrandMark(brand: brand, size: 46)
+                            }
+                            if brands.count > 5 { Text("+\(brands.count - 5)").foregroundStyle(.secondary) }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(brands.joined(separator: ", "))
+                        .help(brands.joined(separator: ", "))
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    if model.showXiaomiDetection {
+                        Text(L("Xiaomi Share detected", "已检测到小米互传")).font(.subheadline)
+                        #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                        XiaomiBindingStatus(model: model.xiaomiLink)
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 300)
+                        #elseif VENDOR_BETA || XIAOMI_BETA
+                        Text(L("Keep Xiaomi Share on and connect both devices to the same Wi-Fi. Waiting for a receiver…", "请开启小米互传，并将两台设备连接到同一 Wi-Fi。正在等待接收设备…"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 300)
+                        #else
+                        Text(L("anDrop can’t send files in this mode yet.", "anDrop 暂不支持通过这种方式发送文件。"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 300)
+                        #endif
+                    } else if let hint = model.lanDiscoveryHint {
+                        Text(L("Local network discovery", "局域网发现")).font(.subheadline)
+                        Text(hint).font(.caption).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).frame(maxWidth: 310)
+                    } else if brands == ["Huawei"] {
+                        Text(L("Huawei Share signal detected", "已检测到华为分享信号")).font(.subheadline)
+                        Text(L("Waiting for a compatible receiver on the same Wi-Fi. Bluetooth alone can’t start a transfer.", "正在等待同一 Wi-Fi 下的兼容接收设备。仅检测到蓝牙信号时无法发送。"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 310)
+                    } else if !brands.isEmpty {
+                        Text(L("Nearby sharing detected", "已检测到附近的互传信号")).font(.subheadline)
+                        Text(L("anDrop can’t send using these signals. Keep the receiving device unlocked and discoverable.", "anDrop 暂不支持通过这些信号发送。请保持接收设备解锁并允许附近设备发现。"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 310)
+                    } else if model.huaweiSenderVisible && model.peers.isEmpty {
+                        Text(L("Huawei Share sender detected", "已检测到华为分享发送信号")).font(.subheadline)
+                        Text(L("To receive on the phone, leave its send screen and keep Huawei Share on.",
+                               "要用手机接收文件，请退出手机上的发送页面，并保持华为分享开启。"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 310)
+                    } else {
+                        Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
+                        // Otherwise a fully hidden list looks like a discovery failure.
+                        Text(model.peers.isEmpty
+                             ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
+                             : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
+                            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)
+                    }
                 }.frame(maxWidth: .infinity).frame(height: 128)
-            } else {
+            } else if !model.visiblePeers.isEmpty {
                 ScrollView {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
                         ForEach(model.visiblePeers) { peer in
@@ -1494,6 +3230,10 @@ struct RecipientView: View {
                 .onPreferenceChange(RecipientGridHeightKey.self) { height in
                     if height > 0, abs(gridHeight - height) > 0.5 { gridHeight = height }
                 }
+                if let hint = model.lanDiscoveryHint, !showVivoRequest {
+                    Text(hint).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).padding(.bottom, 8)
+                }
             }
             Divider()
             HStack(alignment: .center, spacing: 16) {
@@ -1503,6 +3243,15 @@ struct RecipientView: View {
                          : L("Sent to \(model.outgoingTransfers.filter { $0.state == "complete" }.count) of \(model.outgoing.count) devices.", "已发送到 \(model.outgoingTransfers.filter { $0.state == "complete" }.count)/\(model.outgoing.count) 台设备。"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(3)
                     Spacer(minLength: 0)
+                } else if showVivoRequest {
+                    Text(L("A PC connection request sends no files.", "请求连接电脑不会发送文件。"))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                } else if !model.discoveryBrands.isEmpty {
+                    ProgressView().controlSize(.small)
+                    Text(L("Looking for compatible devices…", "正在查找兼容设备…"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                 } else {
                     Text(model.candidatePeers.contains(where: model.peerIsAmbiguous)
                          ? L("Same name? Right-click a device icon to rename or hide it.", "设备重名？右键点击设备图标即可重命名或隐藏。")
@@ -1510,6 +3259,9 @@ struct RecipientView: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
+                Button(L("Logs…", "日志…")) {
+                    model.showDiagnostics(for: model.outgoing.count == 1 ? model.outgoing.first?.id : nil)
+                }.help(L("Logs & Feedback", "日志与反馈"))
                 Button(model.outgoingActive || !model.pendingRetryIDs.isEmpty ? L("Cancel All", "全部取消") : model.outgoing.isEmpty ? L("Cancel", "取消") : L("Done", "完成")) {
                     model.cancelOrCloseRecipients()
                 }.keyboardShortcut(.cancelAction).controlSize(.large)
@@ -1585,8 +3337,10 @@ private struct RecipientTile: View {
     }
     private func send() { model.send(to: peer) }
     @ViewBuilder private var commands: some View {
-        Button(L("Rename Device…", "重命名设备…")) { model.renamePeer(peer) }.disabled(model.busy)
-        Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
+        if !peer.isSessionOnly {
+            Button(L("Rename Device…", "重命名设备…")) { model.renamePeer(peer) }.disabled(model.busy)
+            Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
+        }
     }
     private func transferPresentation(_ transfer: Transfer) -> some View {
         VStack(spacing: 6) {
@@ -1629,6 +3383,22 @@ private struct RecipientTile: View {
                     .buttonStyle(.plain).disabled(!model.canSend(to: peer))
                     .accessibilityLabel(accessibleName)
                     .fixedSize(horizontal: false, vertical: true)
+                if peer.id.hasPrefix("lyra:") {
+                    #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                    Text(L("Wi-Fi · Xiaomi Account", "局域网 · 小米账号"))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help(L("Choose your own phone. Registration alone doesn’t verify this device.",
+                                "请选择本人的手机。账号注册不代表已验证这台设备。"))
+                    #else
+                    Text(L("Wi-Fi · Unverified", "局域网 · 身份未验证"))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help(L("Use a trusted Wi-Fi network. Confirm this is the intended phone.", "仅在可信 Wi-Fi 中使用。请确认对方手机无误。"))
+                    #endif
+                } else if peer.isSessionOnly {
+                    Text(L("Check & send", "检查兼容性并发送"))
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help(L("Checks for compatible Wi-Fi sharing before sending.", "先检查是否支持局域网互传，兼容时发送文件。"))
+                }
             }
             if model.peerIsAmbiguous(peer) {
                 Text(peer.distinguishingCode(among: model.peers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
@@ -1665,30 +3435,44 @@ private struct RecipientProgressRing: View {
     }
 }
 
+private struct BrandMark: View {
+    let brand: String
+    let size: CGFloat
+
+    var body: some View {
+        Circle().fill(BrandLogos.background(for: brand).map { Color(nsColor: $0) } ?? (BrandLogos.image(for: brand) == nil ? Color(nsColor: .quaternaryLabelColor) : .white))
+            .overlay {
+                if brand == "Apple" {
+                    Image(systemName: "apple.logo").font(.system(size: size * 30/62)).foregroundStyle(.primary)
+                } else if let logo = BrandLogos.image(for: brand) {
+                    if brand.lowercased() == "poco" {
+                        Image(nsImage: logo).resizable().scaledToFit().frame(width: size * 1.2)
+                            .frame(width: size, height: size).clipShape(Circle())
+                    } else if brand.lowercased() == "xiaomi" {
+                        Image(nsImage: logo).resizable().scaledToFill()
+                            .frame(width: size, height: size).clipShape(Circle())
+                    } else {
+                        let isHuawei = brand.lowercased() == "huawei"
+                        Image(nsImage: logo).renderingMode(BrandLogos.usesWhiteLogo(for: brand) ? .template : .original).resizable().scaledToFit()
+                            .foregroundStyle(.white).frame(width: size * (isHuawei ? 44 : 50)/62, height: size * (isHuawei ? 38 : 44)/62)
+                    }
+                } else if brand == "JOVI" {
+                    Text("JOVI").font(.system(size: size / 4, weight: .semibold))
+                } else {
+                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 25)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 0.5))
+    }
+}
+
 private struct RecipientAvatar: View {
     let peer: Peer
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Circle().fill(BrandLogos.background(for: peer.brand).map { Color(nsColor: $0) } ?? (BrandLogos.image(for: peer.brand) == nil ? Color(nsColor: .quaternaryLabelColor) : .white))
-            .overlay {
-                if peer.brand == "Apple" {
-                    Image(systemName: "apple.logo").font(.system(size: 30)).foregroundStyle(.primary)
-                } else if let logo = BrandLogos.image(for: peer.brand) {
-                    if peer.brand == "Xiaomi" {
-                        Image(nsImage: logo).resizable().scaledToFill()
-                            .frame(width: 62, height: 62).clipShape(Circle())
-                    } else {
-                        let isHuawei = peer.brand == "Huawei" || peer.brand == "HUAWEI"
-                        Image(nsImage: logo).renderingMode(BrandLogos.usesWhiteLogo(for: peer.brand) ? .template : .original).resizable().scaledToFit()
-                            .foregroundStyle(.white).frame(width: isHuawei ? 44 : 50, height: isHuawei ? 38 : 44)
-                    }
-                } else {
-                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 25)).foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 62, height: 62)
-            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 0.5))
+        BrandMark(brand: peer.brand, size: 62)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: peer.symbol)
                     .font(.system(size: 13, weight: .medium))
@@ -1702,8 +3486,101 @@ private struct RecipientAvatar: View {
     }
 }
 
+#if VENDOR_BETA
+private struct DiscoveryRequestsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.mayAnswerDiscovery {
+                ForEach(AppModel.DiscoveryFamily.allCases, id: \.self) { family in
+                    let requests = model.requests(for: family)
+                    if !requests.isEmpty {
+                        prompt(family, requests)
+                    } else if let hint = family == .vivo ? model.vivoReceiveHint : model.honorReceiveHint {
+                        Label(hint, systemImage: family == .vivo && model.vivoListenerIssue != nil
+                              ? "exclamationmark.triangle" : "info.circle")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func prompt(_ family: AppModel.DiscoveryFamily, _ requests: [String: String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(family.title, systemImage: "wifi").font(.headline)
+            Text(family.explanation)
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(requests.sorted(by: { $0.value < $1.value }), id: \.key) { request in
+                        HStack {
+                            Text(request.value).monospacedDigit()
+                            Spacer()
+                            Button(L("Allow Once", "允许一次")) {
+                                switch family {
+                                case .vivo: model.allowVivoDiscovery(id: request.key, address: request.value)
+                                case .honor: model.allowHonorDiscovery(id: request.key, address: request.value)
+                                }
+                            }
+                            .accessibilityLabel(L("Allow discovery by \(request.value) once", "允许 \(request.value) 发现一次"))
+                        }.frame(height: 28)
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(3, requests.count) * 34))
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+#endif
+
+#if VENDOR_BETA || XIAOMI_BETA
+private struct ReceiveOfferView: View {
+    let transfer: Transfer
+    let offer: ReceiveOffer
+
+    var body: some View {
+        if offer.files.isEmpty {
+            Text(verbatim: transfer.firstFileSummary).font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else {
+            let size = ByteCountFormatter.string(fromByteCount: transfer.total, countStyle: .file)
+            Text(L("Offered files · \(size) total", "对方提供的文件 · 共 \(size)")).font(.callout)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(offer.files.indices, id: \.self) { index in
+                        let file = offer.files[index]
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: "\(index + 1).").foregroundStyle(.secondary)
+                            Text(verbatim: file.name).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(verbatim: "\(file.bytes.formatted()) B").fixedSize()
+                        }
+                    }
+                }.font(.callout.monospacedDigit()).padding(.trailing, 8)
+            }
+            .frame(height: CGFloat(min(offer.files.count, 6)) * 23)
+            .id(transfer.id)
+        }
+        if transfer.deviceBrand == "Xiaomi" {
+            Text(L("Accept only if you initiated this transfer.", "仅当你刚刚在手机上发起了这次传输时才接收。"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+#endif
+
 struct TransferListView: View {
     @ObservedObject var model: AppModel
+    private var showEmptyState: Bool {
+        #if VENDOR_BETA
+        if !model.vivoRequests.isEmpty || model.vivoReceiveHint != nil ||
+            !model.honorRequests.isEmpty || model.honorReceiveHint != nil { return false }
+        #endif
+        return model.transfers.isEmpty
+    }
     private var entries: [Transfer] {
         model.transfers.filter { $0.active || $0.photosImport?.active == true }
             + model.transfers.filter { !$0.active && $0.photosImport?.active != true }
@@ -1713,16 +3590,29 @@ struct TransferListView: View {
             if !model.error.isEmpty {
                 Text(model.error).font(.callout).foregroundStyle(.red).padding()
             }
-            if entries.isEmpty {
+            #if VENDOR_BETA
+            DiscoveryRequestsView(model: model).padding(.horizontal).padding(.top, 10)
+            #endif
+            if showEmptyState {
                 Text(L("No transfers yet", "暂无传输记录")).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(entries) { transfer in
                     VStack(alignment: .leading, spacing: 6) {
+                        #if VENDOR_BETA || XIAOMI_BETA
+                        Label(transfer.offerLimit == nil ? transfer.historyName : fileCountLabel(transfer.count),
+                              systemImage: transfer.historySymbol).font(.headline).lineLimit(2)
+                        #else
                         Label(transfer.historyName, systemImage: transfer.historySymbol).font(.headline).lineLimit(2)
+                        #endif
                         Text(transfer.peer).font(.callout).foregroundStyle(.secondary)
                         Text(transfer.active ? transferProgressTitle(transfer) : transfer.label)
                             .font(.callout).monospacedDigit()
+                        #if VENDOR_BETA || XIAOMI_BETA
+                        if transfer.offerLimit != nil, let offer = model.receiveOffers[transfer.id] {
+                            ReceiveOfferView(transfer: transfer, offer: offer)
+                        }
+                        #endif
                         if transfer.active, let fraction = transfer.progress.fraction {
                             ProgressView(value: fraction).controlSize(.small)
                         }
@@ -1733,7 +3623,7 @@ struct TransferListView: View {
                             Text(transfer.detail).font(.caption).foregroundStyle(.secondary)
                         }
                         HStack {
-                            if transfer.state == "request" {
+                            if model.canDecide(transfer) {
                                 Button(L("Accept", "接收")) { model.decide(transfer, accept: true) }
                                 Button(L("Decline", "拒绝")) { model.decide(transfer, accept: false) }
                             } else if transfer.active {
@@ -1742,7 +3632,7 @@ struct TransferListView: View {
                             if transfer.photosImport?.active == true {
                                 Button(L("Stop Import", "停止导入")) { model.stopPhotosImport(transfer) }
                             }
-                            if transfer.state == "failed" {
+                            if !transfer.active {
                                 Button(L("Show Logs", "查看日志")) { model.showDiagnostics(for: transfer.id) }
                             }
                             if transfer.direction == "receive", !transfer.paths.isEmpty {
@@ -1763,18 +3653,55 @@ struct TransferListView: View {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @State private var editingSharingName = false
+    #if !XIAOMI_BETA
+    @State private var testingTransfers = false
+    #endif
     @State private var managingTrustedDevices = false
     @State private var managingHiddenDevices = false
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-            HStack { Text("anDrop").font(.title2.bold()); Spacer() }
-            if let incoming = model.transfers.first(where: { $0.state == "request" }) {
+            HStack {
+                #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("anDrop").font(.title2.bold())
+                    Text(applicationVersion).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                #else
+                Text("anDrop").font(.title2.bold())
+                #if VENDOR_BETA || XIAOMI_BETA
+                Text(applicationVersion).font(.headline).foregroundStyle(.secondary)
+                #endif
+                #endif
+                Spacer()
+                Button { model.showDiagnostics() } label: {
+                    Label(L("Logs & Feedback…", "日志与反馈…"), systemImage: "doc.text")
+                }
+            }
+            #if VENDOR_BETA || XIAOMI_BETA
+            if !model.receiving {
+                Text(L("Quit other copies of anDrop to enable sharing.", "请退出其他正在运行的 anDrop 版本后再收发文件。"))
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            #endif
+            #if VENDOR_BETA
+            DiscoveryRequestsView(model: model)
+            #endif
+            if let incoming = model.transfers.first(where: { model.canDecide($0) }) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("\(fileCountLabel(incoming.count)) from \(incoming.peer)", "来自 \(incoming.peer) 的 \(incoming.count) 个文件")).font(.headline)
+                    #if VENDOR_BETA || XIAOMI_BETA
+                    if let offer = model.receiveOffers[incoming.id] {
+                        ReceiveOfferView(transfer: incoming, offer: offer)
+                    }
+                    #endif
                     HStack { Button(L("Accept", "接收")) { model.decide(incoming, accept: true) }; Button(L("Decline", "拒绝")) { model.decide(incoming, accept: false) } }
                 }
             }
+            #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
+            XiaomiLinkSettings(model: model.xiaomiLink)
+            #endif
             VStack(alignment: .leading, spacing: 8) { Text(L("Save received files to", "接收文件保存位置")).font(.headline); HStack { Text(model.destination).font(.callout).lineLimit(1).truncationMode(.middle); Spacer(); Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy) }; Text(L("Existing files are never overwritten.", "同名文件不会被覆盖。")).font(.caption).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(get: { model.autoImportToPhotos }, set: model.changeAutoImportToPhotos))
@@ -1806,6 +3733,11 @@ struct SettingsView: View {
                     Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
                     Text(L("Everyone", "所有人")).tag(false)
                 }
+                #if XIAOMI_BETA
+                Text(L("Xiaomi Share requires Everyone on a trusted Wi-Fi network. Confirm each incoming transfer.",
+                       "请在可信 Wi-Fi 下选择「所有人」以接收小米互传文件。每次接收都需确认。"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                #endif
                 Toggle(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(get: { model.autoAcceptTrusted }, set: model.changeAutoAcceptTrusted))
                 Text(L("On by default in both receive modes. Turn off to approve each transfer from trusted devices. Other devices always need approval in Everyone mode.", "默认开启，适用于两种接收范围。关闭后，受信任设备的每次传输也需确认。在“所有人”模式下，其他设备始终需要确认。"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -1890,7 +3822,12 @@ struct SettingsView: View {
             }
             if model.petalRunning { Button(model.petalRepairing ? L("Restarting Petal…", "正在重启鸿蒙星河互联…") : L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), action: model.repairPetal).disabled(model.busy || model.petalRepairing) }
             UpdateSettingsView(updates: model.updates, chinese: appLanguage() == "zh", busy: model.busy)
-            Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+            #if !XIAOMI_BETA
+            if model.radioTrialAvailable {
+                Button(L("Transfer tests…", "互传测试…")) { testingTransfers = true }
+                    .disabled(!model.engineReady || model.busy || model.checkingLAN)
+            }
+            #endif
             HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationVersion).font(.caption).foregroundStyle(.secondary) }
             Text(L("Mutual Transfer Alliance · Huawei Share · Same Wi-Fi required.", "互传联盟 · 华为分享 · 需连接同一 Wi-Fi。")).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 16) {
@@ -1905,35 +3842,134 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
             .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
-            .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
+            #if !XIAOMI_BETA
+            .sheet(isPresented: $testingTransfers) { TransferTrialView(model: model) }
+            #endif
+    }
+}
+
+struct DiagnosticPhoneFields: View {
+    @Binding var phone: ReportedPhone
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                TextField(L("Phone model (optional)", "手机型号（选填）"), text: $phone.model)
+                TextField(L("OS and version (optional)", "系统及版本（选填）"), text: $phone.os)
+            }
+            if !phone.valid {
+                Text(L("Use a short model and OS version. Omit addresses, IDs and account details.",
+                       "请仅填写简短的型号及系统版本，不要填写地址、设备标识或账号信息。"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
     }
 }
 
 struct DiagnosticsView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @State private var phone = ReportedPhone()
+    @State private var applied = ReportedPhone()
+    @State private var editingPhone = false
+    @State private var preview = false
+
+    private var ready: Bool { model.diagnosticFile != nil && phone == applied }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("Diagnostics & Bug Report", "诊断与问题反馈")).font(.headline)
-            Text(L("Review this log before emailing support@takeruf.com. It contains transfer stages, errors, file types, device information and running Mac apps. File names, file contents, device names, network addresses and credentials are excluded.", "请检查日志内容后再发送至 support@takeruf.com。日志包含传输阶段、错误、文件类型、设备信息及 Mac 上运行的应用；不包含文件名、文件内容、设备名称、网络地址或密钥。"))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(L("Older failures may have no detailed log. Reproduce the issue to collect one.", "旧版或较早的失败记录可能没有详细日志，重现问题后可生成新日志。"))
-                .font(.caption).foregroundStyle(.secondary)
-            ScrollView([.vertical, .horizontal]) {
-                Text(model.diagnosticText).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.frame(height: 220).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            if let file = model.diagnosticFile {
-                Text((file.path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            if !model.diagnosticMessage.isEmpty { Text(model.diagnosticMessage).font(.callout).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Button(L("Show in Finder", "在访达中显示"), action: model.revealDiagnosticLog).disabled(model.diagnosticFile == nil)
-                Spacer()
-                Button(L("Report a Bug…", "向开发者报告问题…"), action: model.reportBug).disabled(model.diagnosticFile == nil)
-                Button(L("Done", "完成")) { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(20).frame(width: 500)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    Text(model.diagnosticSelection == nil
+                         ? L("Recent transfers and device discovery", "最近的传输与设备查找")
+                         : L("Log for this transfer", "本次传输日志"))
+                        .font(.title2.bold())
+                    if let file = model.diagnosticFile {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
+                                    .resizable().scaledToFit().frame(width: 42, height: 42)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(verbatim: file.lastPathComponent).font(.headline).lineLimit(1)
+                                        .truncationMode(.middle).help(file.lastPathComponent)
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(model.diagnosticText.utf8.count),
+                                                                    countStyle: .file) +
+                                         L(" · Drag this file into your email", " · 可直接拖入邮件作为附件"))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                            .onDrag {
+                                guard ready, let item = model.logAttachment() else { return NSItemProvider() }
+                                return NSItemProvider(object: item as NSURL)
+                            }
+                            HStack {
+                                Button(L("Show in Finder", "在访达中显示"), action: model.revealDiagnosticLog)
+                                Button(L("Copy File", "复制文件"), action: model.copyDiagnosticFile)
+                                Spacer()
+                                Button(action: model.downloadDiagnosticLog) {
+                                    Label(model.downloadedLog == nil
+                                          ? L("Save to Downloads", "保存到下载")
+                                          : L("Show Saved Copy", "显示已保存的副本"),
+                                          systemImage: "arrow.down.to.line")
+                                }
+                            }.disabled(!ready)
+                            Text(L("Save location  ·  Downloads → anDrop Logs", "副本位置  ·  下载 → anDrop Logs"))
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L("Send feedback to", "反馈邮箱")).font(.headline)
+                        Text(verbatim: "support@takeruf.com").textSelection(.enabled)
+                        Text(L("Review the log before sending. It may include device models, OS versions, discovery signals, file types and transfer results. Nothing is sent automatically.",
+                               "发送前请检查日志。内容可能包括设备型号、系统版本、发现信号、文件类型和传输结果。不会自动发送。"))
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    DisclosureGroup(L("Add phone details (optional)", "补充手机信息（选填）"), isExpanded: $editingPhone) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            DiagnosticPhoneFields(phone: $phone)
+                            HStack {
+                                Button(L("Update Log", "更新日志")) {
+                                    model.addPhoneToReport(phone)
+                                    if model.diagnosticFile != nil { applied = phone }
+                                }.disabled(!phone.valid || phone == applied)
+                                if phone != applied {
+                                    Button(L("Discard Changes", "放弃更改")) { phone = applied }
+                                }
+                            }
+                        }.padding(.top, 8)
+                    }
+                    if !editingPhone && phone != applied {
+                        Button(L("Review unsaved phone details", "查看尚未保存的手机信息")) { editingPhone = true }
+                    }
+                    if let file = model.diagnosticFile {
+                        DisclosureGroup(L("Preview log and path", "预览日志与文件路径"), isExpanded: $preview) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(verbatim: file.path).textSelection(.enabled).font(.caption)
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                ScrollView([.vertical, .horizontal]) {
+                                    Text(verbatim: model.diagnosticText).font(.system(size: 11, design: .monospaced))
+                                        .textSelection(.enabled).padding(8)
+                                }.frame(maxWidth: .infinity).frame(height: 190)
+                                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                            }.padding(.top, 6)
+                        }
+                    }
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }.scrollBounceBehavior(.basedOnSize)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                if !model.diagnosticMessage.isEmpty {
+                    Text(model.diagnosticMessage).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button(L("Done", "完成"), action: model.closeDiagnostics).keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button(action: model.reportBug) {
+                        Label(L("New Email with Log…", "新建邮件并附上日志…"), systemImage: "envelope")
+                    }.keyboardShortcut(.defaultAction).disabled(!ready)
+                }
+            }.padding(.horizontal, 20).padding(.vertical, 14)
+        }.background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -2053,6 +4089,112 @@ struct SharingNameView: View {
     }
 }
 
+#if VENDOR_BETA
+if CommandLine.arguments.dropFirst().elementsEqual(["--beta-offline-check"]) {
+    let session = Session()
+    precondition(!session.running && !session.started && applicationVersion.hasSuffix("-beta"))
+    session.select(.vivo)
+    session.start(phone: "invalid-address")
+    precondition(session.signal == .invalid && !session.report.contains("address"))
+    session.select(.honor)
+    precondition(!session.started && !session.radio.running)
+    precondition(shareURLScheme == "androp-beta")
+    precondition(Signal.decodeReport("share_service+partial_denied", vendor: .xiaomi, reply: false)
+                 == (.share_service, .partial_denied))
+    precondition(Signal.decodeReport("pc_share+private", vendor: .vivo, reply: false) == (.failed, nil))
+    precondition(Signal.decodeReport("request_no_port", vendor: .vivo, reply: true, opening: true)
+                 == (.request_no_port, nil))
+    precondition(Signal.decode("request_no_port", vendor: .vivo, reply: true) == .failed)
+    let host = DiagnosticHost.current
+    let sample = DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "ble_nearby_shape",
+        "ble_shape": ["source": "fe35", "kind": "advb", "length": 4, "headerBytes": 1,
+                      "layout": "complete", "fields": [["tag": 4, "bytes": 2, "value": "sensitive"]]]])
+    precondition(sample?.bleShape?.fields == [.init(tag: 4, bytes: 2)])
+    let encoded = try JSONEncoder().encode(sample)
+    precondition(!String(decoding: encoded, as: UTF8.self).contains("sensitive"))
+    precondition(DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "huawei_transport_failed",
+        "phase": "transport_bind", "errno": EADDRINUSE])?.failureKind == .portInUse)
+    print("Diagnostic host: model available=\(host.macModel != nil), macOS=\(host.macOS)")
+    var testTrace = TransferTrialState(session: "session", code: "union_scanning")
+    let fixtureID = UUID().uuidString
+    testTrace.consume(["session": "session", "code": "union_lan_preparing", "transfer_id": fixtureID,
+                       "probe": ["service9999": "one", "callbacks": 5, "brand": "vivo", "key": "sensitive"]])
+    precondition(testTrace.log.observeTransport(["event": "diagnostic", "detail": "lan_trace",
+        "transfer_id": fixtureID, "lan_step": "receipt", "lan_outcome": "timeout", "idle_ms": 120000]))
+    testTrace.consume(["session": "session", "code": "union_lan_failed", "finished": true])
+    precondition(testTrace.report.contains("120000") && !testTrace.report.contains("sensitive"))
+    precondition(!testTrace.report.contains(fixtureID.lowercased()) && testTrace.report.contains("service9999"))
+    try Session.checkPackagedWorker()
+    // The signed engine inherits this app's sandbox. Exercise it through
+    // the packaged host, including the offline Huawei discovery fixtures.
+    let huaweiCheck = Process()
+    huaweiCheck.executableURL = Bundle.main.resourceURL?.appending(path: Session.workerName)
+    huaweiCheck.arguments = ["--huawei-check"]
+    huaweiCheck.standardInput = FileHandle.nullDevice
+    try huaweiCheck.run()
+    huaweiCheck.waitUntilExit()
+    guard huaweiCheck.terminationStatus == 0 else { exit(1) }
+    print("anDrop \(applicationVersion) offline check passed")
+    exit(0)
+}
+#endif
+#if XIAOMI_BETA
+#if XIAOMI_ACCOUNT_BETA
+// A malformed diagnostic invocation must never launch the account UI.
+if CommandLine.arguments.dropFirst().contains(where: { $0 == "--beta-offline-check" || $0.hasPrefix("--beta-offline-check=") }),
+   !CommandLine.arguments.dropFirst().elementsEqual(["--beta-offline-check"]) { exit(2) }
+#endif
+if CommandLine.arguments.dropFirst().elementsEqual(["--beta-offline-check"]) {
+    precondition(Bundle.main.bundleIdentifier == "com.takeruf.anDrop.beta")
+    #if XIAOMI_ACCOUNT_BETA
+    precondition(applicationVersion == "1.4.0-xiaomi-account-beta.4")
+    precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "14035")
+    #else
+    precondition(applicationVersion == "1.4.0-xiaomi-beta.2")
+    precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "14031")
+    #endif
+    precondition(shareURLScheme == "androp-beta")
+    precondition(Bundle.main.object(forInfoDictionaryKey: "anDropRadioLab") as? Bool != true)
+    let fixtureID = UUID().uuidString.lowercased()
+    for code in ["lan_lyra_share_wlan", "lan_lyra_medium_missing", "lan_lyra_search_retry"] {
+        let discovery = DiagnosticsStore.sanitized(["event": "diagnostic", "detail": code, "transfer_id": fixtureID])
+        precondition(discovery?.code == code && discovery?.transfer == nil)
+    }
+    let negotiation = DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "lan_lyra_trust_mismatch",
+        "transfer_id": fixtureID, "phase": "verifying", "destination": "private-sample"])
+    precondition(negotiation?.code == "lan_lyra_trust_mismatch" && negotiation?.transfer == fixtureID)
+    precondition(DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "lan_lyra_dest_unknown",
+        "transfer_id": fixtureID])?.code == nil)
+    let sample = DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "lan_trace",
+        "transfer_id": fixtureID, "lan_step": "lyra_save", "lan_outcome": "ok",
+        "name": "private-sample", "address": "private-address"])
+    precondition(sample?.lanStep == "lyra_save" && sample?.lanOutcome == "ok")
+    let encoded = try JSONEncoder().encode([negotiation, sample])
+    precondition(!String(decoding: encoded, as: UTF8.self).contains("private-"))
+    #if XIAOMI_ACCOUNT_BETA
+    Task { @MainActor in
+        guard await XiaomiBindingSocket.checkPackagedBinding() else { exit(1) }
+        print("anDrop \(applicationVersion) offline check passed")
+        exit(0)
+    }
+    dispatchMain()
+    #else
+    let engine = AppModel.engineProcess()
+    engine.arguments = ["--xiaomi-offline-check"]
+    engine.standardInput = FileHandle.nullDevice
+    let output = Pipe()
+    engine.standardOutput = output
+    try engine.run()
+    let result = output.fileHandleForReading.readDataToEndOfFile()
+    engine.waitUntilExit()
+    guard engine.terminationStatus == 0,
+          String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "Xiaomi offline check passed"
+    else { exit(1) }
+    print("anDrop \(applicationVersion) offline check passed")
+    exit(0)
+    #endif
+}
+#endif
 configureBundleLanguage()
 let app = NSApplication.shared
 let model = AppModel()

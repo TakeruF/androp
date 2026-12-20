@@ -36,6 +36,11 @@ def check(app):
                 'com.apple.security.files.bookmarks.app-scope',
                 'com.apple.security.automation.apple-events',
                 'com.apple.security.personal-information.photos-library'}
+    if info.get('CFBundleIdentifier') == 'com.takeruf.anDrop.beta':
+        require(not host.get('com.apple.security.personal-information.location') and
+                not any(key.startswith('NSLocation') for key in info), 'Unexpected location permission')
+        require(set(info.get('NSBonjourServices', [])) == {'_lyra-mdns._udp', '_mi-connect._udp'},
+                'Unexpected Bonjour services')
     require(all(host.get(key) is True for key in required), 'Missing host sandbox entitlement')
     exceptions = 'com.apple.security.temporary-exception.mach-lookup.global-name'
     finder_events = 'com.apple.security.temporary-exception.apple-events'

@@ -5,7 +5,7 @@ import asyncio, sys, tempfile, unittest, uuid, zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
-from engine import Engine, stream_archive
+from engine import Engine, SEND_CHUNK_SIZE, stream_archive
 
 class SendProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_progress_counts_zip_bytes_including_empty_file_and_overhead(self):
@@ -35,7 +35,7 @@ class SendProgressTests(unittest.IsolatedAsyncioTestCase):
             response=AsyncMock();response.write.side_effect=[None,ConnectionResetError()];updates=[]
             with self.assertRaises(ConnectionResetError):
                 await stream_archive(response,archive,lambda n,t:updates.append((n,t)))
-            self.assertEqual(updates[-1][0],1024*1024);response.write_eof.assert_not_awaited()
+            self.assertEqual(updates[-1][0],SEND_CHUNK_SIZE);response.write_eof.assert_not_awaited()
 
     async def test_cancelled_stream_does_not_emit_full_progress(self):
         with tempfile.TemporaryDirectory() as folder:

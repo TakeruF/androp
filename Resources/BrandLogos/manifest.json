@@ -90,6 +90,24 @@
       "processing": "Downloaded unchanged from the official favicon link (96px transparent emblem).",
       "retrieved_on": "2026-10-17",
       "sha256": "0cd39fe6844ae1dd1db39b5463ce77939863b29102f7c91e82eec49c01c35306"
+    },
+    {
+      "brand": "REDMI",
+      "file": "redmi.svg",
+      "official_page": "https://www.mi.com/global/product-list/phone/redmi/",
+      "source": "https://upload.wikimedia.org/wikipedia/commons/7/76/REDMI_logo_%28red%29.svg",
+      "retrieved_on": "2026-12-14",
+      "processing": "Unmodified Xiaomi wordmark via Wikimedia Commons, https://commons.wikimedia.org/wiki/File:REDMI_logo_(red).svg",
+      "sha256": "b6c7e7d3c78f13d1e111d3bcf4649dbb8776ffd9fb7f0e06dfb9bf5297073f93"
+    },
+    {
+      "brand": "POCO",
+      "file": "poco.svg",
+      "official_page": "https://www.po.co/global/poco/about/",
+      "source": "https://i01.appmifile.com/webfile/globalimg/poco/logo.svg",
+      "retrieved_on": "2026-12-14",
+      "processing": "Unmodified SVG from Xiaomi’s asset host.",
+      "sha256": "9f8f95863091ff682a4c22fd153b009e8c758cbee258be922481edd25221bf90"
     }
   ]
 }

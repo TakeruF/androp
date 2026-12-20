@@ -2,12 +2,14 @@
 
 简体中文 · [English](README.en.md)
 
-2026-10-16–17从各厂商官网及关联素材host收集，真实header/品牌图，不是近似字体重绘；保持比例、不改色，置中性圆背景。
+素材收集于 2026 年 10 月和 12 月。REDMI 取自维基共享资源，其余来自厂商官网及其素材服务器。应用按原比例显示标志，OPPO、OnePlus、REDMI 和 vivo 采用白色标志和彩色圆形背景。
 
 | 品牌 | 素材 | 官方页面 | 原始来源 |
 | --- | --- | --- | --- |
 | OPPO | `oppo.svg` | [官网](https://www.oppo.com/cn/) | [来源](https://www.oppo.com/cn/) |
 | Xiaomi | `xiaomi.png` | [官网](https://www.mi.com/jp/) | [来源](https://i02.appmifile.com/i18n/scm/favicon.png) |
+| REDMI | `redmi.svg` | [官网](https://www.mi.com/global/product-list/phone/redmi/) | [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:REDMI_logo_%28red%29.svg) |
+| POCO | `poco.svg` | [官网](https://www.po.co/global/poco/about/) | [来源](https://i01.appmifile.com/webfile/globalimg/poco/logo.svg) |
 | HONOR | `honor.svg` | [官网](https://www.honor.com/cn/) | [来源](https://www-file.honor.com/content/dam/honor/common/logo/honor-logo-black.svg) |
 | vivo | `vivo.svg` | [官网](https://www.vivo.com.cn/) | [来源](https://asia-exstatic.vivoglobal.com/static/font/icon-font/dist/vivo-icons_fb27c00.svg) |
 | iQOO | `iqoo.svg` | [官网](https://www.vivo.com.cn/) | [来源](https://asia-exstatic.vivoglobal.com/static/font/icon-font/dist/vivo-icons_fb27c00.svg) |
@@ -19,7 +21,7 @@
 | Samsung | `samsung.svg` | [官网](https://www.samsung.com.cn/) | [来源](https://www.samsung.com.cn/) |
 
 
-manifest.json记精确来源URL、提取／wrapper处理、SHA256。vivo/iQOO取官方SVG字体真实轮廓及header颜色，无第三方logo目录。11项本地同捆，发现不访问网站。
+`manifest.json` 记录来源网址、处理方式和 SHA-256。vivo 和 iQOO 使用 vivo 官方 SVG 图标字体中的轮廓。13 项素材均随应用提供，发现设备时不会访问相关网站。
 
 ## 权利与展示
 

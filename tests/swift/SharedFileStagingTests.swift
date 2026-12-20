@@ -3,6 +3,14 @@ import Testing
 import UniformTypeIdentifiers
 @testable import anDropIdentity
 
+@Test func shareExtensionUsesItsHostURLScheme() {
+    #if VENDOR_BETA || XIAOMI_BETA
+    #expect(shareURLScheme == "androp-beta")
+    #else
+    #expect(shareURLScheme == "androp")
+    #endif
+}
+
 // Reproduce the observed Photos failure at the modern export boundary, while
 // using Foundation's real legacy item/data loading for the alternatives.
 nonisolated private final class NoExportPhotoProvider: NSItemProvider, @unchecked Sendable {

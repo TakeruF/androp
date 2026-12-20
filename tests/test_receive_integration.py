@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 anDrop contributors
 """Actual TLS/WebSocket/HTTP transfers; only the BLE transport is substituted."""
-import base64,asyncio,contextlib,datetime,hashlib,io,json,plistlib,socket,ssl,sys,tempfile,unittest,uuid,zipfile
+import base64,asyncio,contextlib,datetime,hashlib,io,json,os,plistlib,socket,ssl,sys,tempfile,unittest,uuid,zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock,patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
@@ -13,7 +13,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from engine import Engine,wire,parse_wire,sender_identifier,Keys
 
 class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None):
+    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,
+                       version_index=1,numbered_entries=False,vivo_union=False,trial_pin=None,wrong_receipt=False,
+                       http_failure=None,oshare=None):
         files=files or {'日本語.txt':b'synthetic file\n','empty.bin':b''}
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);destination=root/'received';destination.mkdir()
@@ -23,41 +25,59 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(root/'cert',root/'key')
             zipped=io.BytesIO()
             with zipfile.ZipFile(zipped,'w') as z:
-                for name,data in files.items():z.writestr(name,data)
+                for i,(name,data) in enumerate(files.items()):
+                    if vivo_union:
+                        entry=zipfile.ZipInfo(name)
+                        entry.extract_version=10
+                        z.writestr(entry,data)
+                    else:
+                        z.writestr(f'{i}/{name}' if numbered_entries else name,data)
+            if vivo_union:
+                zipped.truncate(z.start_dir)  # PD2224 emits just the local record.
             engine=Engine();engine.destination=str(destination);engine.trusted_only=trusted
             engine.auto_accept_trusted=auto_accept
             engine.trusted_ids={sender_identifier('test-sender-unique-device')} if allowed else {sender_identifier('another-device-id')}
             session={'id':uuid.uuid4().hex,'direction':'receive','central':str(uuid.uuid4()).upper(),'count':len(files),'peer':'Same account name'};engine.session=session
             downloads=[];events=[];udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);udp.bind(('127.0.0.1',0));udp.setblocking(False);udp_port=udp.getsockname()[1]
-            completed=asyncio.Event();close_gate=asyncio.Event()
+            completed=asyncio.Event();close_gate=asyncio.Event();upgrades=[];phone_statuses=[]
             async def websocket(request):
+                upgrades.append(True)
                 ws=web.WebSocketResponse();await ws.prepare(request)
                 async def control(value):
                     if binary_control:await ws.send_bytes(value.encode('utf-8'))
                     else:await ws.send_str(value)
-                if early_version:await control(wire('action',1,'versionNegotiation',{}))
+                if early_version:await control(wire('action',version_index,'versionNegotiation',{}))
                 elif bandwidth_index is not None:await control(wire('action',bandwidth_index,'wlanBandwidth',{}))
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as out:
                     for _ in range(udp_packets if udp_packets is not None else 64 if udp_probes else 0):
                         out.sendto(bytes(udp_packet_size),('127.0.0.1',udp_port));await asyncio.sleep(.001)
                 reply=parse_wire(await ws.receive_str(timeout=handshake_deadline))
                 if early_version:
-                    self.assertEqual(reply[:3],('ack',1,'versionNegotiation'),'Do not delay an early version request or send a stale bandwidth ack')
+                    self.assertEqual(reply[:3],('ack',version_index,'versionNegotiation'),'Do not delay an early version request or send a stale bandwidth ack')
                 else:
                     self.assertEqual(reply[:3],('ack',bandwidth_index or 0,'wlanBandwidth'))
                     if udp_packets:self.assertGreater(float(reply[3]['speed']),0,'Keep the actual partial measurement instead of returning zero')
-                    await control(wire('action',1,'versionNegotiation',{}));await ws.receive_str()
-                await control(wire('action',2,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files))}))
+                    await control(wire('action',version_index,'versionNegotiation',{}));await ws.receive_str()
+                await control(wire('action',version_index+1,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files))}))
                 async for msg in ws:
                     if msg.type==web.WSMsgType.TEXT:
                         kind,index,name,p=parse_wire(msg.data)
                         if name=='status':
-                            await ws.send_str(wire('ack',index,name))
+                            phone_statuses.append(p.get('type'))
+                            try:
+                                await ws.send_str(wire('ack',index+1 if wrong_receipt else index,name))
+                            except ConnectionResetError:
+                                # A declined or cancelled transfer may close
+                                # immediately. A success ACK is still required.
+                                if p.get('type') != 3:
+                                    raise
+                                break
                             if delayed_close:await close_gate.wait()
                             break
                 return ws
             async def download(request):
                 downloads.append(request.query.get('taskId'))
+                if http_failure:return web.Response(status=http_failure,text='private-error-body')
                 if incremental:
                     response=web.StreamResponse(headers={'Content-Type':'application/zip'})
                     await response.prepare(request)
@@ -93,7 +113,37 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             try:
                 with patch('engine.emit',side_effect=observe),\
                      patch.object(ClientSession,'ws_connect',connect) if unknown_connect_failure else contextlib.nullcontext():
-                    if replace_route or udp_conflict:
+                    if oshare:
+                        # Start at the ordinary 8881 GATT handoff, using no
+                        # trust record or preexisting network session.
+                        device, brand = oshare
+                        central = session['central']
+                        engine.session = None
+                        engine.read_state()
+                        phone = Keys()
+                        phone.derive(events[-1]['value']['key'])
+                        async def write(fields):
+                            await engine.receive_write(dict(central=central, uuid='9896',
+                                data=base64.b64encode(json.dumps(fields).encode()).decode()))
+                            return base64.b64decode(events[-1]['data'])
+                        offer = dict(key=phone.public, device_name=phone.encrypt('Other'),
+                                     random_code=phone.encrypt(''), number=phone.encrypt(str(len(files))),
+                                     type=phone.encrypt('file/*'), vender=phone.encrypt(device),
+                                     device_type=phone.encrypt('0'))
+                        self.assertEqual(await write(offer), b'6')
+                        session = engine.session
+                        self.assertEqual((session['brand'], session['kind']), (brand,'phone'))
+                        udp.close()
+                        udp_port = port + 1
+                        with patch('engine.local_endpoint',return_value='127.0.0.1'), patch('engine.private_ipv4',return_value=True):
+                            ack = json.loads(await write(dict(wlan='wlan', ip=phone.encrypt('127.0.0.1'),
+                                                              port=phone.encrypt(str(port)))))
+                            self.assertIs(ack['wlan_accept'],True)
+                            self.assertEqual(phone.decrypt(ack['ip']),'127.0.0.1')
+                            await asyncio.wait_for(session['task'],20)
+                        self.assertTrue(any(e.get('state')=='request' for e in events))
+                        self.assertEqual([e['device_brand'] for e in events if e.get('state') in ('complete','declined')], [brand])
+                    elif replace_route or udp_conflict:
                         session['keys']=Keys();session['keys'].derive(Keys().public);session['lan_hint']='127.0.0.1'
                         udp.close();udp_port=port+1
                         with socket.socket() as stale, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as occupied:
@@ -127,11 +177,32 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertIs(engine.session,next_session,'Old cleanup must preserve a newer offer')
                             self.assertIs(engine.keys,next_keys)
                             engine.session=None
-                        else:await asyncio.wait_for(engine.receive(session,'127.0.0.1',port,udp),8)
+                        else:
+                            options = {}
+                            if trial_pin is not None:
+                                options = dict(union=True,trial_certificate=cert.fingerprint(hashes.SHA256())
+                                               if trial_pin=='valid' else trial_pin)
+                            await asyncio.wait_for(engine.receive(session,'127.0.0.1',port,udp,
+                                                   vivo_union=vivo_union,**options),8)
+                if trial_pin is not None and trial_pin != 'valid':
+                    self.assertEqual(session['state'],'failed')
+                    self.assertEqual(upgrades,[])
+                    self.assertEqual(downloads,[])
+                    self.assertFalse(engine.decisions)
+                    self.assertEqual(list(destination.iterdir()),[])
+                    return events
+                if (wrong_receipt and trial_pin is not None) or http_failure:
+                    self.assertEqual(session['state'],'failed')
+                    self.assertEqual(len(downloads),1)
+                    self.assertFalse(completed.is_set())
+                    return events
                 auto_approved=auto_accept and allowed and sender=='test-sender-unique-device'
                 should_succeed=(not trusted or (allowed and sender=='test-sender-unique-device' and not revoked)) and (auto_approved or decision) and not disabled and not malformed_count
                 if cancel_midstream:
                     self.assertEqual(session['state'],'cancelled')
+                    self.assertNotIn(1, phone_statuses, 'The sender must not see a success after the receiver cancels')
+                    self.assertFalse(any(e.get('lan_step')=='receipt' for e in events))
+                    self.assertFalse(completed.is_set())
                     # Fully verified files may already be visible when cancellation
                     # arrives; incomplete files and temporary names must be absent.
                     for path in destination.iterdir():
@@ -153,6 +224,29 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 close_gate.set()
                 approval.cancel();await asyncio.gather(approval,return_exceptions=True);await runner.cleanup()
+
+    async def test_oshare_encrypted_handoff_requires_approval_before_save(self):
+        files = None
+        if os.environ.get('ANDROP_OSHARE_100_MIB') == '1':
+            files = {'実験.apk': bytes(range(256)) * (100 * 4096), 'empty.bin': b''}
+        for profile in [('ONEPLUS','OnePlus'), ('Realme','realme'), ('oppo','OPPO')]:
+            with self.subTest(brand=profile[1]):
+                await self.transfer(oshare=profile, binary_control=True, files=files)
+                await self.transfer(oshare=profile, decision=False)
+
+    async def test_link_lab_pins_the_first_websocket_before_approval(self):
+        for pin in ('valid',bytes(32),b''):
+            with self.subTest(pin=pin):
+                await self.transfer(early_version=True,udp_probes=False,trial_pin=pin)
+
+    async def test_link_lab_requires_the_right_status_ack(self):
+        await self.transfer(early_version=True,udp_probes=False,trial_pin='valid',wrong_receipt=True)
+
+    async def test_vivo_peer_trial_requires_approval_before_one_local_record(self):
+        for decision in (False,True):
+            with self.subTest(decision=decision):
+                await self.transfer(files={'書類.txt':b'anDropFixture'},vivo_union=True,
+                                    early_version=True,decision=decision)
 
     async def test_file_is_visible_before_http_download_finishes(self):
         await self.transfer(files={'first.txt':b'first verified content','second.txt':b'second content'},incremental=True)
@@ -190,6 +284,22 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(0<=x.get('completed',0)<=x.get('total',0) for x in progress))
     async def test_repeated_connections_do_not_share_authorization(self):
         for allowed in [True,False,True,False]:await self.transfer(trusted=True,allowed=allowed)
+
+    async def test_receive_trace_explains_metadata_errors_and_http_failure(self):
+        invalid=await self.transfer(malformed_count=True)
+        self.assertTrue(any(e.get('lan_step')=='file_offer' and e.get('lan_outcome')=='count_mismatch' for e in invalid))
+        denied=await self.transfer(http_failure=403)
+        rows=[e for e in denied if e.get('event')=='diagnostic']
+        self.assertEqual([e['http_status'] for e in rows if e.get('lan_step')=='http_download'],[403])
+        self.assertNotIn('private-error-body',str(rows))
+        self.assertNotIn('task-fixture',str(rows))
+        self.assertNotIn('Same account name',str(rows))
+        self.assertNotIn('日本語',str(rows))
+
+    async def test_receive_trace_advisory_ack_does_not_change_legacy_completion(self):
+        events=await self.transfer(wrong_receipt=True)
+        self.assertEqual([e['lan_outcome'] for e in events if e.get('lan_step')=='receipt'],['start','other'])
+        self.assertEqual([e['lan_outcome'] for e in events if e.get('lan_step')=='archive'],['ok'])
 
     async def test_blocked_udp_does_not_break_working_tls_transfer(self):await self.transfer(udp_probes=False)
 

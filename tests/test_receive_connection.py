@@ -6,10 +6,34 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import ClientConnectorError, ClientConnectorSSLError, WSServerHandshakeError
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
-from engine import Engine, TransferError, connect_receive_channel, connection_error_fields, transfer_error_detail, control_message
+from engine import Engine, TransferError, connect_receive_channel, connection_error_fields, transfer_error_detail, control_message, LANTrace, archive_issue
 from aiohttp import WSMessage, WSMsgType
 
 class ReceiveConnectionTests(unittest.IsolatedAsyncioTestCase):
+    def test_lan_trace_limits_numbers_deduplicates_and_ignores_exception_text(self):
+        class PrivateException(Exception):pass
+        with patch('engine.emit') as events:
+            trace=LANTrace({'id':'local','direction':'receive','state':'verifying','peer':'private device'})
+            trace('websocket','private detail')
+            trace('private step','failed')
+            trace.attempt=1
+            for _ in range(20):
+                trace('websocket','failed',http_status=601,idle_ms=86400001,progress_pct=True,
+                      error=PrivateException('/private/secret', '192.168.2.10'))
+            trace.attempt=2
+            trace('websocket','failed',http_status=401,idle_ms=86400000,progress_pct=0,
+                  error=PermissionError(errno.EACCES,'private detail'))
+        first,second=[entry.kwargs for entry in events.call_args_list]
+        self.assertEqual(first,{'detail':'lan_trace','transfer_id':'local','direction':'receive',
+                                'phase':'verifying','lan_step':'websocket','lan_outcome':'failed',
+                                'error_type':'OtherError','attempt':1})
+        self.assertEqual(second,{**first,'attempt':2,'http_status':401,'idle_ms':86400000,
+                                 'progress_pct':0,'error_type':'PermissionError','errno':errno.EACCES})
+        self.assertEqual(archive_issue(ValueError('/private/secret')),'failed')
+        self.assertEqual(archive_issue(ValueError('Saved file readback mismatch')),'corrupt')
+        self.assertEqual(archive_issue(ValueError('Unsafe archive path')),'name_rejected')
+        self.assertEqual(archive_issue(OSError(errno.ENOSPC,'/private/secret')),'no_space')
+
     def test_missing_errno_classification_is_finite_and_never_includes_messages(self):
         examples=[('no matching local address with family=<AddressFamily.AF_INET6: 30> found','local_address_family_mismatch'),
                   ('Multiple exceptions: private endpoint, private path','multiple_socket_errors'),

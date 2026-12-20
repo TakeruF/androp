@@ -10,6 +10,9 @@ struct Peer: Identifiable, Equatable {
     let name: String
     var brand = ""
     var kind: Kind = .unknown
+    // The beta uses a random selection handle for a single observation.
+    // Neither aliases nor hidden-device records can follow such a handle.
+    var isSessionOnly: Bool { id.hasPrefix("union:") || id.hasPrefix("lyra:") }
 
     // Hash the advertised device identity (or Bluetooth endpoint fallback), never the account/display name.
     var aliasKey: String {

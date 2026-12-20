@@ -13,6 +13,42 @@ extension AppModel {
         for file in [first, second, third] { try Data("selection fixture".utf8).write(to: file) }
         let peer = Peer(id: "mock-phone", name: "Test phone", brand: "OPPO", kind: .phone)
 
+        // ZIP uses the white page with a dark zipper. Other archives keep the gray page.
+        let iconTypes: [(String, FileIcons.Kind)] = [
+            ("docx", .document), ("pptx", .presentation), ("xlsx", .spreadsheet),
+            ("pdf", .pdf), ("mp4", .video), ("mp3", .audio), ("java", .generic),
+            ("jpg", .image), ("zip", .zip), ("7z", .archive)
+        ]
+        var icons = Set<ObjectIdentifier>()
+        for (ext, expected) in iconTypes {
+            precondition(FileIcons.kind(extension: ext, type: nil) == expected)
+            let icon = FileIcons.image(for: folder.appendingPathComponent("Example." + ext.uppercased()))
+            precondition(icon.isValid && icon.size == NSSize(width: 24, height: 24))
+            icons.insert(ObjectIdentifier(icon))
+        }
+        let folderIcon = FileIcons.image(for: folder)
+        precondition(folderIcon.isValid && folderIcon.size == NSSize(width: 24, height: 24))
+        icons.insert(ObjectIdentifier(folderIcon))
+        precondition(icons.count == iconTypes.count + 1)
+        precondition(FileIcons.kind(extension: "", type: .zip) == .zip)
+        precondition(FileIcons.kind(extension: "rar", type: .zip) == .archive)
+        precondition(FileIcons.kind(extension: "apk", type: .archive) == .generic)
+        precondition(FileIcons.kind(extension: "", type: .image) == .image)
+        precondition(FileIcons.kind(extension: "unknown", type: nil) == .generic)
+        precondition(FileIcons.image(for: first) === FileIcons.image(for: folder.appendingPathComponent("a.docx")))
+
+        // A Union-only observation offers no route and cannot silently send
+        // a file. A normal recipient takes priority and a closed chooser resets it.
+        xiaomiUnionVisible = true
+        nearbyBrands = ["iQOO", "REDMI", "POCO", "unknown", "iQOO"]
+        precondition(discoveryBrands == ["REDMI", "POCO", "iQOO"])
+        precondition(showXiaomiDetection && visiblePeers.isEmpty)
+        precondition(candidatePeers.isEmpty && transfers.isEmpty && outgoing.isEmpty)
+        peers = [peer]
+        precondition(!showXiaomiDetection && visiblePeers.count == 1 && discoveryBrands.isEmpty)
+        clearPeers()
+        precondition(!showXiaomiDetection && !xiaomiUnionVisible && peers.isEmpty && nearbyBrands.isEmpty)
+
         func selectPeer() {
             peers = [peer]
             engineReady = true
@@ -26,7 +62,110 @@ extension AppModel {
                 }
         }
 
+        // The production host ignores beta-only preview data, even for a matching brand.
+        let request = Transfer(id: UUID().uuidString, state: "request", name: "first.txt",
+                               count: 2, total: 10, deviceBrand: "Xiaomi")
+        let allowed = notificationsAllowed
+        notificationsAllowed = true
+        presentStandardOffer(request, event: ["offeredFiles": [["first.txt", 10], ["last.txt", 0]]])
+        notificationsAllowed = allowed
+        let banner = selectionTestNotificationRequests.last!
+        precondition(banner.identifier == request.id && banner.content.categoryIdentifier == "receive")
+        precondition(banner.content.body == L("Accept 2 files?", "接收 2 个文件？"))
+        precondition(!banner.content.title.contains(".txt") && banner.content.userInfo["offeredFiles"] == nil)
+
+        // The optional LAN check has no route or implicit transfer action.
+        let checkPipe = Pipe()
+        input = checkPipe.fileHandleForWriting
+        let wasReady = engineReady
+        engineReady = true
+        checkVendorLAN()
+        checkVendorLAN()
+        precondition(checkingLAN)
+        let checkCommands = try readCommands(checkPipe)
+        precondition(checkCommands.count == 1 && checkCommands.first?["command"] as? String == "lan_check")
+        consume(Data(#"{"event":"lan_result","codes":["lan_lyra_advertisement","lan_vivo_query","lan_honor_unavailable","private"]}"#.utf8) + Data([10]))
+        precondition(!checkingLAN && !lanSummary.contains("private"))
+        precondition(["Xiaomi Lyra", "vivo", "HONOR"].allSatisfy { lanSummary.contains($0) })
+        precondition(candidatePeers.isEmpty && transfers.isEmpty && outgoing.isEmpty)
+        let trialPipe = Pipe()
+        input = trialPipe.fileHandleForWriting
+        beginTrial("pair")
+        guard let session = trial.session else { preconditionFailure("Trial did not begin") }
+        func deliverTrial(_ fields: [String: Any]) throws {
+            var packet = fields
+            packet["event"] = "trial"
+            if packet["session"] == nil { packet["session"] = session }
+            consume(try JSONSerialization.data(withJSONObject: packet) + Data([10]))
+        }
+        try deliverTrial(["code":"trial_listening", "endpoint":"192.168.1.12:4056", "pin":"012345678901"])
+        precondition(trial.pin == "012345678901")
+        try deliverTrial(["code":"trial_timeout", "session":"stale", "finished":true])
+        precondition(trial.running && !trial.endpoint.isEmpty)
+        try deliverTrial(["code":"trial_compare", "prompt":"first", "check":"123456"])
+        precondition(trial.pin.isEmpty && trial.endpoint.isEmpty && trial.check == "123456")
+        decideTrial("first", accept: true)
+        decideTrial("first", accept: true)
+        precondition(trial.check.isEmpty && trial.prompt == nil)
+        try deliverTrial(["code":"trial_return_offer", "prompt":"second"])
+        decideTrial("first", accept: true)
+        decideTrial("second", accept: false)
+        try deliverTrial(["code":"trial_mac_declined", "finished":true])
+        precondition(!trial.running && trial.previous == "trial_return_offer")
+        beginTrial("scan")
+        let scan = trial.session!
+        try deliverTrial(["session":scan, "code":"union_choose", "choices":[["id":"chosen","brand":"Xiaomi","name":"Lab"]]])
+        chooseTrial("not observed", send: true)
+        chooseTrial("chosen", send: false)
+        chooseTrial("chosen", send: true)
+        stopTrial()
+        precondition(!trial.running && trial.choices.isEmpty)
+        let issued = try readCommands(trialPipe)
+        precondition(issued.compactMap { $0["action"] as? String } == ["pair","decision","decision","scan","select","stop"])
+        precondition(issued[4]["send"] as? Bool == false)
+        precondition(candidatePeers.isEmpty && transfers.isEmpty && outgoing.isEmpty)
+        engineReady = wasReady
+
         let other = Peer(id: "mock-huawei", name: "Other phone", brand: "Huawei", kind: .phone)
+        // One PDF shared again gets a new staged URL. The earlier unsubmitted
+        // copy must not turn this one-file handoff into a duplicate-name batch.
+        let oldFolder = folder.appendingPathComponent("earlier-share")
+        let newFolder = folder.appendingPathComponent("latest-share")
+        for directory in [oldFolder, newFolder] { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        let oldPath = oldFolder.appendingPathComponent("HSK5_composition_workbook.pdf")
+        let newPath = newFolder.appendingPathComponent(oldPath.lastPathComponent)
+        for file in [oldPath, newPath] { try Data("same shared PDF".utf8).write(to: file) }
+        let oldCopy = oldPath
+        // Bookmark resolution uses /private/var for the temporary-directory
+        // alias on macOS. Compare URLs after the same OS normalization.
+        let newCopy = try FileBookmarks.resolve(FileBookmarks.encode(newPath))
+        defer { newCopy.stopAccessingSecurityScopedResource() }
+        func shareURL(_ files: [URL]) throws -> URL {
+            var components = URLComponents()
+            components.scheme = "androp"; components.host = "share"
+            components.queryItems = try files.map { URLQueryItem(name: "bookmark", value: try FileBookmarks.encode($0)) }
+            return components.url!
+        }
+        input = FileHandle.nullDevice
+        application(NSApplication.shared, open: [try shareURL([oldCopy])])
+        application(NSApplication.shared, open: [try shareURL([newCopy])])
+        precondition(selectedFiles == [newCopy], "A new one-file share replaces the earlier staged copy: \(selectedFiles.map(\.path)); expected \(newCopy.path); error \(error)")
+        selectPeer()
+        let sharedPipe = Pipe(); input = sharedPipe.fileHandleForWriting
+        send(to: peer)
+        let sharedCommands = try readCommands(sharedPipe).filter { $0["command"] as? String == "send" }
+        precondition(sharedCommands.count == 1 && sharedCommands[0]["paths"] as? [String] == [newCopy.path])
+        precondition(outgoingTransfers.first?.count == 1)
+        // New handoffs replace the pending selection while preserving an
+        // already-started send and all files in a single multi-file event.
+        input = FileHandle.nullDevice
+        application(NSApplication.shared, open: [first, second])
+        precondition(Set(selectedFiles) == Set([first, second]) && outgoing.first?.files == [newCopy])
+        application(NSApplication.shared, open: [third])
+        precondition(selectedFiles == [third] && outgoing.first?.files == [newCopy])
+        closeRecipients()
+        outgoing = []; transfers = []; selectedFiles = []
+
         // A real Services pasteboard carries every selected original URL. The
         // policy belongs to the batch, including later recipients and retries.
         let originals = NSPasteboard.withUniqueName()
@@ -34,6 +173,7 @@ extension AppModel {
         precondition(originals.writeObjects([first, second].map { $0 as NSURL }))
         var serviceError: NSString?
         input = FileHandle.nullDevice
+        addFiles([third]) // A previous unsubmitted selection is replaced too.
         sendOriginalFiles(originals, userData: nil, error: &serviceError)
         precondition(serviceError == nil && Set(selectedFiles) == Set([first, second]))
         peers = [peer, other]; engineReady = true; lastPeerUpdate = .now
