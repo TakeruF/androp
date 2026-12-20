@@ -21,15 +21,10 @@ class HonorMixedGuidance(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / 'Sources/main.swift').read_text()
         start = source.index('    var lanDiscoveryHint: String? {')
         getter = source[start:source.index('\n    }', start) + 6]
-        start = source.index('    static var message: String {', source.index('private struct VivoPortWarning:'))
-        warning_message = source[start:source.index('\n', start)]
         stage = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix='androp-hint-')))
         main = stage / 'main.swift'
         main.write_text(r'''
 func L(_ en: String, _ zh: String) -> String { en + "\n" + zh }
-struct VivoPortWarning {
-''' + warning_message + '''
-}
 struct Picker {
     let lanSignals: Set<String>
     let peers: [String]
@@ -73,12 +68,6 @@ print(picker.lanDiscoveryHint ?? "")
         phones.receive(selection.TARGET, phones.token())
         self.assertEqual(set(phones.p.labels), {'honor', 'honor_rechecked'})
         self.assertIn('responded again', self.hint(*phones.p.labels))
-
-    def test_vivo_port_busy_message(self):
-        expected = 'vivo Share · Port in use\nvivo 互传 · 端口被占用'
-        self.assertEqual(self.hint('vivo_port_busy'), expected)
-        self.assertEqual(self.hint('vivo_port_busy', 'honor_searching', peer=True), expected)
-        self.assertEqual(self.hint('vivo_port_busy', outgoing=True), '')
 
     def test_visibility_recipients_and_other_hints(self):
         mixed = ['honor', 'honor_rechecked', 'honor_searching']

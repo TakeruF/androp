@@ -371,73 +371,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     // to the ordinary Transfers window, never to an allow or receive action.
     @Published private(set) var vivoRequests: [String: String] = [:]
     @Published private(set) var vivoStatus: (message: String, until: TimeInterval)?
-    private enum VivoListenerProblem: String {
-        case portBusy = "port_busy"
-        case permission, unavailable
-
-        var message: String {
-            switch self {
-            case .portBusy: VivoPortWarning.message
-            case .permission: L("vivo Share · Check Local Network access in System Settings",
-                                "vivo 互传 · 请在系统设置中检查本地网络权限")
-            case .unavailable: L("vivo Share · Check Wi-Fi and use one local network",
-                                 "vivo 互传 · 请检查 Wi-Fi，只连接一个局域网")
-            }
-        }
-    }
-    @Published private var vivoListenerProblem: VivoListenerProblem?
-    var vivoListenerIssue: String? { vivoListenerProblem?.message }
-    @Published private var vivoConnectionPortBusy = false
-
-    fileprivate enum VivoPortWarningSource: Int { case listener, picker }
-    private enum VivoPortHelpState: Equatable {
-        case prompting(VivoPortWarningSource), invalidated, opening
-    }
-    private var vivoPortHelpState: VivoPortHelpState?
-    private var vivoPortHelp = VivoPortHelp.system
-
-    fileprivate func vivoPortWarning(for source: VivoPortWarningSource) -> VivoPortWarning? {
-        guard showsVivoPortWarning(source) else { return nil }
-        return VivoPortWarning { [weak self] in self?.showVivoPortHelp(source) }
-    }
-
-    private func showsVivoPortWarning(_ source: VivoPortWarningSource) -> Bool {
-        switch source {
-        case .listener:
-            mayAnswerDiscovery && (vivoConnectionPortBusy || (vivoListenerProblem == .portBusy && vivoRequests.isEmpty))
-        case .picker: lanSignals.contains("vivo_port_busy") && mayRequestVivo
-        }
-    }
-
-    private func showVivoPortHelp(_ source: VivoPortWarningSource) {
-        guard vivoPortHelpState == nil, showsVivoPortWarning(source) else { return }
-        vivoPortHelpState = .prompting(source)
-        let help = vivoPortHelp
-        guard help.present(VivoPortHelp.instructions()) == .alertFirstButtonReturn,
-              vivoPortHelpState == .prompting(source), showsVivoPortWarning(source) else {
-            vivoPortHelpState = nil
-            return
-        }
-        vivoPortHelpState = .opening
-        guard help.copy(VivoPortHelp.serviceName) else {
-            _ = help.present(VivoPortHelp.failure(copyFailed: true))
-            vivoPortHelpState = nil
-            return
-        }
-        help.open(VivoPortHelp.activityMonitor) { [weak self] opened in
-            guard let self else { return }
-            if !opened { _ = help.present(VivoPortHelp.failure(copyFailed: false)) }
-            self.vivoPortHelpState = nil
-        }
-    }
-
-    @objc private func openVivoPortHelp(_ row: NSMenuItem) {
-        guard let source = VivoPortWarningSource(rawValue: row.tag) else { return }
-        showVivoPortHelp(source)
-    }
+    @Published private(set) var vivoListenerIssue: String?
     private var discoveryBannerID: String?
     private var lastDiscoveryBanner = -TimeInterval.infinity
     private var discoveryFamiliesWithArrival = Set<DiscoveryFamily>()
+    private var showingDiscoveryRequest: DiscoveryFamily?
     @Published private(set) var honorRequests: [String: String] = [:]
     @Published private(set) var honorStatus: (message: String, until: TimeInterval)?
 
@@ -485,14 +423,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if honorStatus != nil { honorStatus = nil }
         if !vivoRequests.isEmpty { vivoRequests.removeAll() }
         if vivoStatus != nil { vivoStatus = nil }
-        if vivoListenerProblem != nil { vivoListenerProblem = nil }
-        if vivoConnectionPortBusy { vivoConnectionPortBusy = false }
+        if vivoListenerIssue != nil { vivoListenerIssue = nil }
         refreshDiscoveryMenu()
     }
 
     var vivoReceiveHint: String? {
-        guard vivoRequests.isEmpty, mayAnswerDiscovery else { return nil }
-        if vivoConnectionPortBusy { return VivoPortWarning.message }
+        guard vivoRequests.isEmpty, vivoStatus != nil || vivoListenerIssue != nil, mayAnswerDiscovery else { return nil }
         if let issue = vivoListenerIssue { return issue }
         if let status = vivoStatus, status.until > ProcessInfo.processInfo.systemUptime {
             return status.message
@@ -501,11 +437,20 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
 
     private func updateVivoListener(_ code: String) {
-        if code == "ready" {
-            vivoListenerProblem = nil
-        } else if mayAnswerDiscovery, let problem = VivoListenerProblem(rawValue: code) {
-            vivoListenerProblem = problem
-        } else { return }
+        guard mayAnswerDiscovery else { return }
+        switch code {
+        case "ready": vivoListenerIssue = nil
+        case "port_busy":
+            vivoListenerIssue = L("vivo Share · Close other PC sharing apps to free the port",
+                                  "vivo 互传 · 端口被占用，请退出其他电脑互传应用")
+        case "permission":
+            vivoListenerIssue = L("vivo Share · Check Local Network access in System Settings",
+                                  "vivo 互传 · 请在系统设置中检查本地网络权限")
+        case "unavailable":
+            vivoListenerIssue = L("vivo Share · Check Wi-Fi and use one local network",
+                                  "vivo 互传 · 请检查 Wi-Fi，只连接一个局域网")
+        default: return
+        }
         refreshDiscoveryMenu()
     }
 
@@ -557,17 +502,15 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     // Queries have a short lifetime. A user who already has the menu open
     // must not have to close it and guess when to look again.
     private func refreshDiscoveryMenu() {
-        if case let .prompting(source) = vivoPortHelpState, !showsVivoPortWarning(source) {
-            vivoPortHelpState = .invalidated
-        }
         let family = mayAnswerDiscovery ? pendingDiscovery : nil
-        let portBusy = showsVivoPortWarning(.listener) || showsVivoPortWarning(.picker)
+        let hasRequest = family != nil
         discoveryFamiliesWithArrival = discoveryFamiliesWithArrival.filter { !requests(for: $0).isEmpty }
         if let id = discoveryBannerID, !isCurrentDiscoveryBanner(id) { clearDiscoveryBanner() }
-        let hint = portBusy ? VivoPortWarning.message : family?.title ?? "anDrop " + applicationVersion
-        if let button = item?.button, button.toolTip != hint {
-            let symbol = portBusy ? "exclamationmark.triangle" : (family == nil ? "paperplane" : "paperplane.fill")
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: hint)
+        if family != showingDiscoveryRequest, let button = item?.button {
+            showingDiscoveryRequest = family
+            let hint = family?.title ?? "anDrop " + applicationVersion
+            button.image = NSImage(systemSymbolName: hasRequest ? "paperplane.fill" : "paperplane",
+                                   accessibilityDescription: hint)
             button.image?.isTemplate = true
             button.toolTip = hint
         }
@@ -580,12 +523,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
 
     private func updateDiscoveryRows(in menu: NSMenu, family: DiscoveryFamily) {
         let marker = NSUserInterfaceItemIdentifier(family.rawValue + "Discovery")
-        let warningSource: VivoPortWarningSource? = if family != .vivo { nil }
-            else if showsVivoPortWarning(.listener) { .listener }
-            else if showsVivoPortWarning(.picker) { .picker }
-            else { nil }
-        let hint = if warningSource != nil { VivoPortWarning.message }
-            else { family == .vivo ? vivoReceiveHint : honorReceiveHint }
+        let hint = family == .vivo ? vivoReceiveHint : honorReceiveHint
         let current = mayAnswerDiscovery ? requests(for: family) : [:]
         // Leave existing rows under the pointer bound to their original
         // one-time selection. Never retarget a row to a different phone.
@@ -604,14 +542,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             let row = NSMenuItem(title: hint, action: nil, keyEquivalent: "")
             row.isEnabled = false
             row.identifier = marker
-            menu.insertItem(row, at: position)
-            position += 1
-        }
-        if let warningSource {
-            let row = NSMenuItem(title: VivoPortWarning.buttonTitle, action: #selector(openVivoPortHelp(_:)), keyEquivalent: "")
-            row.target = self
-            row.identifier = marker
-            row.tag = warningSource.rawValue
             menu.insertItem(row, at: position)
             position += 1
         }
@@ -659,7 +589,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         if family == .vivo {
             vivoStatus = nil
-            vivoListenerProblem = nil
+            vivoListenerIssue = nil
             vivoRequests = next
         } else {
             honorStatus = nil
@@ -735,8 +665,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let message: String
         switch code {
         case "waiting":
-            // The engine emits waiting after binding and listening on the connection port.
-            vivoConnectionPortBusy = false
             let name = configuredName.isEmpty ? sharingName : configuredName
             message = L("vivo Share · Select “\(name)” on the phone within 30 seconds",
                         "vivo 互传 · 请在 30 秒内在手机上选择「\(name)」")
@@ -750,9 +678,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         case "mismatch", "invalid": message = L("vivo Share · Unrecognized connection", "vivo 互传 · 无法确认连接来源")
         case "permission": message = L("vivo Share · Check local network access", "vivo 互传 · 请检查本地网络权限")
         case "port_busy":
-            vivoConnectionPortBusy = true
-            vivoStatus = nil
-            return
+            message = L("vivo Share · Port in use. Close other PC sharing apps and retry.",
+                        "vivo 互传 · 端口被占用，请退出其他电脑互传应用后重试")
         case "busy", "unavailable", "stopped": message = L("vivo Share · Connection unavailable", "vivo 互传 · 暂时无法连接")
         default: return
         }
@@ -882,15 +809,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published private(set) var xiaomiUnionVisible = false
     @Published private(set) var huaweiSenderVisible = false
     @Published private(set) var nearbyBrands: [String] = []
-    @Published private(set) var lanSignals: Set<String> = [] {
-        didSet {
-            #if VENDOR_BETA
-            if oldValue.contains("vivo_port_busy") != lanSignals.contains("vivo_port_busy") {
-                refreshDiscoveryMenu()
-            }
-            #endif
-        }
-    }
+    @Published private(set) var lanSignals: Set<String> = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
     @Published private(set) var hiddenDevices: HiddenDevices = {
         guard let data = UserDefaults.standard.data(forKey: "hiddenRecipients") else { return HiddenDevices() }
@@ -921,7 +840,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         guard outgoing.isEmpty else { return nil }
         #if VENDOR_BETA
         if lanSignals.contains("vivo_port_busy") {
-            return VivoPortWarning.message
+            return L("Another app is using the vivo discovery port. Quit other PC sharing apps, then reopen this list.",
+                     "vivo 发现端口被占用。请退出 Mac 上的其他电脑互传应用（如 vivo 办公套件），再重新打开此列表。")
         }
         if lanSignals.contains("vivo_denied") {
             return L("Check Local Network access for anDrop Beta in System Settings, then reopen this list.",
@@ -3200,78 +3120,6 @@ private struct RecipientPopupSizeKey: PreferenceKey {
 }
 
 #if VENDOR_BETA
-@MainActor
-private struct VivoPortHelp {
-    static let serviceName = "VivoConnService"
-    static let activityMonitor = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app", isDirectory: true)
-
-    let present: (NSAlert) -> NSApplication.ModalResponse
-    let copy: (String) -> Bool
-    let open: (URL, @escaping @MainActor (Bool) -> Void) -> Void
-
-    static let system = Self(
-        present: { alert in
-            NSApp.activate(ignoringOtherApps: true)
-            return alert.runModal()
-        },
-        copy: { name in
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            return pasteboard.setString(name, forType: .string)
-        },
-        open: { url, completion in
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
-                let opened = app != nil && error == nil
-                Task { @MainActor in completion(opened) }
-            }
-        }
-    )
-
-    static func instructions() -> NSAlert {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = VivoPortWarning.message
-        alert.informativeText = L(
-            "VivoConnService may keep running after you close vivo PC Suite. Finish any transfers first.\n\nIn Activity Monitor, press ⌘F, then ⌘V. Select the matching row, click Stop, then choose Quit. If there’s no match, another app may be using the port.\n\nTo try sending again, reopen the recipient list.",
-            "关闭 vivo 办公套件后，VivoConnService 可能仍在运行。请先完成正在进行的传输。\n\n在活动监视器中按 ⌘F，再按 ⌘V。选中对应行，点击停止，然后选择「退出」。如果找不到，端口可能被其他应用占用。\n\n要再次发送，请重新打开接收设备列表。"
-        )
-        alert.addButton(withTitle: L("Copy Name and Open Activity Monitor", "复制名称并打开活动监视器"))
-        alert.addButton(withTitle: L("Cancel", "取消")).keyEquivalent = "\u{1b}"
-        return alert
-    }
-
-    static func failure(copyFailed: Bool) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = copyFailed
-            ? L("Couldn’t copy the service name", "无法复制服务名称")
-            : L("Couldn’t open Activity Monitor", "无法打开活动监视器")
-        alert.informativeText = L(
-            "Open Activity Monitor from Spotlight and search for \(serviceName).",
-            "请通过聚焦搜索打开活动监视器，并搜索 \(serviceName)。"
-        )
-        alert.addButton(withTitle: L("OK", "好"))
-        return alert
-    }
-}
-
-private struct VivoPortWarning: View {
-    static var message: String { L("vivo Share · Port in use", "vivo 互传 · 端口被占用") }
-    static var buttonTitle: String { L("Quit Service…", "退出服务…") }
-    let openHelp: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Label(Self.message, systemImage: "exclamationmark.triangle")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(Self.buttonTitle, action: openHelp)
-                .controlSize(.small)
-        }
-    }
-}
-
 private struct VivoRequestView: View {
     @ObservedObject var model: AppModel
 
@@ -3317,12 +3165,6 @@ struct RecipientView: View {
         #else
         return false
         #endif
-    }
-    private var otherLANHint: String? {
-        #if VENDOR_BETA
-        if model.vivoPortWarning(for: .picker) != nil { return nil }
-        #endif
-        return model.lanDiscoveryHint
     }
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
     @State private var gridHeight: CGFloat = 124
@@ -3379,7 +3221,7 @@ struct RecipientView: View {
                         Text(L("anDrop can’t send files in this mode yet.", "anDrop 暂不支持通过这种方式发送文件。"))
                             .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 300)
                         #endif
-                    } else if let hint = otherLANHint {
+                    } else if let hint = model.lanDiscoveryHint {
                         Text(L("Local network discovery", "局域网发现")).font(.subheadline)
                         Text(hint).font(.caption).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center).frame(maxWidth: 310)
@@ -3423,16 +3265,11 @@ struct RecipientView: View {
                 .onPreferenceChange(RecipientGridHeightKey.self) { height in
                     if height > 0, abs(gridHeight - height) > 0.5 { gridHeight = height }
                 }
-                if let hint = otherLANHint, !showVivoRequest {
+                if let hint = model.lanDiscoveryHint, !showVivoRequest {
                     Text(hint).font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center).padding(.bottom, 8)
                 }
             }
-            #if VENDOR_BETA
-            if let warning = model.vivoPortWarning(for: .picker) {
-                warning.padding(.bottom, 8)
-            }
-            #endif
             Divider()
             HStack(alignment: .center, spacing: 16) {
                 if !model.outgoing.isEmpty {
@@ -3693,11 +3530,9 @@ private struct DiscoveryRequestsView: View {
             if model.mayAnswerDiscovery {
                 ForEach(AppModel.DiscoveryFamily.allCases, id: \.self) { family in
                     let requests = model.requests(for: family)
-                    let warning = family == .vivo ? model.vivoPortWarning(for: .listener) : nil
-                    if let warning { warning }
                     if !requests.isEmpty {
                         prompt(family, requests)
-                    } else if warning == nil, let hint = family == .vivo ? model.vivoReceiveHint : model.honorReceiveHint {
+                    } else if let hint = family == .vivo ? model.vivoReceiveHint : model.honorReceiveHint {
                         Label(hint, systemImage: family == .vivo && model.vivoListenerIssue != nil
                               ? "exclamationmark.triangle" : "info.circle")
                             .font(.callout).fixedSize(horizontal: false, vertical: true)
