@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-3.0-only
+plugins { id 'com.android.application' version '9.0.1' }
+
+layout.buildDirectory.set(file('../../../../build/union-next/android'))
+android {
+    namespace 'com.takeruf.androp.transferlab'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.takeruf.androp.transferlab'
+        minSdk 31
+        targetSdk 36
+        versionCode 2
+        versionName '0.2-transfer-beta'
+    }
+    sourceSets.main {
+        manifest.srcFile 'AndroidManifest.xml'
+        java.srcDirs = ['src']
+        assets.srcDirs = ['../assets']
+    }
+    buildTypes.debug { signingConfig signingConfigs.debug }
+}
+dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}

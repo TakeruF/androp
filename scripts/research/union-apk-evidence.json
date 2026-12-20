@@ -1,0 +1,294 @@
+{
+  "mz.apk": {
+    "package": "com.meizu.share",
+    "version": "5.0.42-2024091915",
+    "source": "https://github.com/Jiovanni-dump/meizu_meizu21_dump/blob/668fd806f9d4200b8659b4f3bbbdbe5961b14c23/system/system/app/MzShare/MzShare.apk",
+    "signerSHA256": "94153299d67ab1b37a39ed5fe17e893df87084fb129077be51863bcbd9132336",
+    "jadxErrors": 24,
+    "sha256": "3948ccaf8eeef995755f4f3ac07d49ac5bb42b0082f0c49e297eef028fddfc0d",
+    "dexCount": 2,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "zte.apk": {
+    "package": "com.zte.cn.zteshare",
+    "version": "14",
+    "source": "https://github.com/Klozz/nubia_nx769j_dump/blob/239c67c108ee6d7ce6e31b26b56e7cefa6a042a8/system_ext/priv-app/zteshare/zteshare.apk",
+    "signerSHA256": "81cd58da1f975ed863319c8e42b7dd22d9bf3ac31f9caedb68e679b75ba80215",
+    "jadxErrors": 6,
+    "sha256": "610a05d486050893f126a94097ebb042b5495fcee4066caf3503d93719f55913",
+    "dexCount": 1,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331"
+    ]
+  },
+  "zui13.apk": {
+    "package": "com.zui.wifip2p",
+    "version": "15.0.0811",
+    "source": "https://github.com/lenovo-sm6225-devs/lenovo_tb128fu_dump/blob/901ef08a03c8399b7ba909eb2a31e68fd66eb512/system/system/priv-app/ZuiFileTransfer/ZuiFileTransfer.apk",
+    "signerSHA256": "6fa8cec6ad4c46b95743787fb181997a69e68f79a8a4a5aa8588d7e228c51b36",
+    "jadxErrors": 103,
+    "sha256": "19e980dd318da54da0f2391359c7287b3977e43c995c0cf0208938e108deea77",
+    "dexCount": 3,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "zui16.apk": {
+    "package": "com.zui.wifip2p",
+    "version": "15.0.1016",
+    "source": "https://github.com/Mixilver/lenovo_tb522fu_dump/blob/ec7f699f13ada997c70883c0c34973558d150ef2/system/system/priv-app/ZuiFileTransfer/ZuiFileTransfer.apk",
+    "signerSHA256": "6fa8cec6ad4c46b95743787fb181997a69e68f79a8a4a5aa8588d7e228c51b36",
+    "jadxErrors": 81,
+    "sha256": "538ee0416975c5063fb766c139bb63dcb1aa87dc42cce5270d9d33a8b8e925bc",
+    "dexCount": 1,
+    "exactStrings": []
+  },
+  "MiShare.apk": {
+    "package": "com.miui.mishare.connectivity",
+    "version": "5.5.0_20261029_1004",
+    "source": "https://www.downkuai.com/android/175828.html",
+    "signerSHA256": "c9009d01ebf9f5d0302bc71b2fe9aa9a47a432bba17308a3111b75d7b2149025",
+    "jadxErrors": 22,
+    "sha256": "2af77172c368557f85df2286c955a9122de05210e9ccd340de2bf4d75c9209f8",
+    "dexCount": 2,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "com.xiaomi.hyperConnect",
+      "miLyraShare",
+      "miLyraShareTransfer",
+      "miShareBasic",
+      "sendRequest",
+      "tapSendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "OShare.apk": {
+    "package": "com.coloros.oshare",
+    "version": "17.2.36",
+    "source": "../../docs/oppo-own-device-research.en.md",
+    "jadxErrors": 51,
+    "sha256": "18a7b0eeda843a91379862a5f3b346befa18dbae6b8cc6cb7d2efb364c0704c4",
+    "dexCount": 4,
+    "exactStrings": [
+      "/websocket",
+      "3333",
+      "3334",
+      "8181",
+      "8182",
+      "8881",
+      "9896",
+      "9897",
+      "9898",
+      "9953",
+      "9954",
+      "9955",
+      "9999",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation",
+      "wlanBandwidth",
+      "wlan_accept"
+    ]
+  },
+  "cn.apk": {
+    "package": "com.vivo.easyshare",
+    "version": "7.4.2.14",
+    "source": "https://escdn.vivo.com.cn/apk/EasyShare_domesticOffice_release_7.4.2.14.apk",
+    "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+    "jadxErrors": 87,
+    "sha256": "3ad048debf9053be176dea2ddcbaa0d85878a068a78adf9c8ef7bf2b06c6daee",
+    "dexCount": 4,
+    "exactStrings": [
+      "sendRequest"
+    ]
+  },
+  "iqoo_canoe_dump.apk": {
+    "package": "com.vivo.share",
+    "version": "5.0.61000.1_V2_0511_ex_fortest",
+    "source": "https://raw.githubusercontent.com/el-vertedero/iqoo_canoe_dump/qssi_64-user-17-CP2A.260330.023-260521075149-release-keys/system/system/priv-app/VivoShare/VivoShare.apk",
+    "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+    "jadxErrors": 84,
+    "sha256": "792fb5799bbb915226ac3119bc40c5f3b4c5b1d7cd6ca4ee5e3b4d4de5ab5dbc",
+    "dexCount": 3,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "vivo_pd2224_dump.apk": {
+    "package": "com.vivo.share",
+    "version": "4.0.90000.4",
+    "source": "https://raw.githubusercontent.com/RandomPush/vivo_pd2224_dump/full_k6833v1_64-user-12-SP1A.210812.003-compiler12271616-release-keys/system/system/priv-app/VivoShare/VivoShare.apk",
+    "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+    "jadxErrors": 22,
+    "sha256": "17f9e63f3544a736b2261940e92e984e672d544975524f0980f4fec2288f198c",
+    "dexCount": 2,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "vivo_v2219_dump.apk": {
+    "package": "com.vivo.share",
+    "version": "3.6.7200.7_ex",
+    "source": "https://raw.githubusercontent.com/RandomPush/vivo_v2219_dump/sys_mssi_64_cn_armv82-user-14-UP1A.230519.001-bsppre18-release-keys/system/system/priv-app/VivoShare/VivoShare.apk",
+    "signerSHA256": "bcc35d4d3606f154f0402ab7634e8490c0b244c2675c3c6238986987024f0c02",
+    "jadxErrors": 19,
+    "sha256": "b579a27e6160ac206a4234bb7fd4bef53d39ad4b00881e4113f3bdcb501b4e39",
+    "dexCount": 1,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "alt15.apk": {
+    "package": "com.hihonor.android.instantshare",
+    "version": "15.0.0.1",
+    "source": "https://b1.sxqingyi.com/com.hihonor.android.instantshare.apk",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 6,
+    "sha256": "dc49771f2c92ebea6eb850266bf229e14f0279977c1d9dcca08cd8c14993df18",
+    "dexCount": 1,
+    "exactStrings": [
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest"
+    ]
+  },
+  "HonorShare.apk": {
+    "package": "com.hihonor.android.instantshare",
+    "version": "14.0.0.200",
+    "source": "https://raw.githubusercontent.com/RandomPush/honor_hnbrc-m1_dump/1c5364c5ccd04f7b745acb0e0c58fbaf40b300a8/system/system/app/HonorShare/HonorShare.apk",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 6,
+    "sha256": "fee08f39653053bcd451683b60fde53dd8f4266362b95002e3b0af86926a8df9",
+    "dexCount": 1,
+    "exactStrings": [
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest"
+    ]
+  },
+  "HnNearby.apk": {
+    "package": "com.hihonor.nearby",
+    "version": "13.0.0.001",
+    "source": "https://raw.githubusercontent.com/RandomPush/honor_hnbrc-m1_dump/1c5364c5ccd04f7b745acb0e0c58fbaf40b300a8/system/system/app/HnNearby/HnNearby.apk",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 7,
+    "sha256": "d7dd6a4c7b85b1db2eb42ef71adf88f5505b314ea903e88eb7b74eb1a73708e4",
+    "dexCount": 1,
+    "exactStrings": [
+      "com.hihonor.nearby.DTCP.DTCPService"
+    ]
+  },
+  "BKQ-HnCrossDeviceServiceShare.apk": {
+    "package": "com.hihonor.crossdeviceserviceshare",
+    "version": "15.0.0.008",
+    "source": "https://gitlab.com/api/v4/projects/88336044/repository/files/system%2Fsystem%2Fpriv-app%2FHnCrossDeviceServiceShare%2FHnCrossDeviceServiceShare.apk/raw?ref=d0cebd5919fd69df85e2ab8f5edbadc789d43ed4",
+    "signerSHA256": "2566aa38e73ad0ea781531b3d8e436e0cc8678295b638a9db2e464d7b7bb45b2",
+    "jadxErrors": 5,
+    "sha256": "95604aa9b8b1323f9f0a99f63955d02e0ee50d44bb939af5851f72341b334d21",
+    "dexCount": 3,
+    "exactStrings": []
+  },
+  "BKQ-HnNearby.apk": {
+    "package": "com.hihonor.nearby",
+    "version": "16.0.0.21",
+    "source": "https://gitlab.com/api/v4/projects/88336044/repository/files/system%2Fsystem%2Fapp%2FHnNearby%2FHnNearby.apk/raw?ref=d0cebd5919fd69df85e2ab8f5edbadc789d43ed4",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 68,
+    "sha256": "64f29f7931395e035193377e4d17a702d12fa6575ddde3a7e73c1f905e70881c",
+    "dexCount": 5,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "BKQ-HonorShare.apk": {
+    "package": "com.hihonor.android.instantshare",
+    "version": "17.0.0.24",
+    "source": "https://gitlab.com/api/v4/projects/88336044/repository/files/system%2Fsystem%2Fapp%2FHonorShare%2FHonorShare.apk/raw?ref=d0cebd5919fd69df85e2ab8f5edbadc789d43ed4",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 9,
+    "sha256": "37b365695f0b0d6f1bf6f68deefb734a97276cfd5477adebaa4272c72e59ffd6",
+    "dexCount": 1,
+    "exactStrings": [
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest"
+    ]
+  },
+  "BKQ16-HnNearby.apk": {
+    "package": "com.hihonor.nearby",
+    "version": "15.0.0.001",
+    "source": "https://gitlab.com/api/v4/projects/85418983/repository/files/system%2Fsystem%2Fapp%2FHnNearby%2FHnNearby.apk/raw?ref=abc3cd65497979bc6f80e41e76348e27c6bae30f",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 21,
+    "sha256": "2acdd4a4d818d08fbc3a8c1773fe3d84b4fcb98ce6bd5c35746d44af7abe4841",
+    "dexCount": 2,
+    "exactStrings": [
+      "/websocket",
+      "9953",
+      "9954",
+      "9955",
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest",
+      "union3331",
+      "versionNegotiation"
+    ]
+  },
+  "BKQ16-HonorShare.apk": {
+    "package": "com.hihonor.android.instantshare",
+    "version": "16.0.0.111",
+    "source": "https://gitlab.com/api/v4/projects/85418983/repository/files/system%2Fsystem%2Fapp%2FHonorShare%2FHonorShare.apk/raw?ref=abc3cd65497979bc6f80e41e76348e27c6bae30f",
+    "signerSHA256": "483013ce65e1b0e10ad76a2eb80409a2a2b8b35ebe81a33b1f6edd7facbd64dc",
+    "jadxErrors": 6,
+    "sha256": "ccc7ab8b54102f18c49980d85b221164bfed09817dc8ae9da9029d57e2f9b10b",
+    "dexCount": 1,
+    "exactStrings": [
+      "com.hihonor.nearby.DTCP.DTCPService",
+      "sendRequest"
+    ]
+  }
+}
