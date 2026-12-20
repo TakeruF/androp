@@ -1,0 +1,472 @@
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/auth.rs b/rust/crates/nekodrop-xiaomi/src/lyra/auth.rs
+index 7a025dd80c5dab110df971f36d08d33ab45077bb..567d12970e6238dee1ae6a89dfc1f771774c1603 100644
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/auth.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/auth.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// Modified 2026-12-15 for the anDrop research worker: token-free certificate input.
+ use super::*;
+ use aes_gcm::{aead::Aead, Aes128Gcm, Aes256Gcm, KeyInit};
+ use p256::{
+@@ -56,21 +57,31 @@ fn pem(path: PathBuf) -> Result<Vec<u8>> {
+         .1
+         .contents)
+ }
++fn credential_uid(c: &Value, supervised: bool) -> Result<&str> {
++    let required = "Xiaomi sign-in required";
++    let uid = c["UserId"].as_str().filter(|s| !s.is_empty()).ok_or(required)?;
++    ensure(c["Sid"] == "miconnect", required)?;
++    if supervised {
++        // The enrollment process keeps login secrets in memory only. The
++        // following certificate, account and key checks remain mandatory.
++        ensure(c.as_object().is_some_and(|o| o.len() == 2) && !uid.trim().is_empty(), required)?;
++    } else {
++        ensure(
++            ["Security", "ServiceToken"].iter()
++                .all(|k| c[*k].as_str().is_some_and(|s| !s.is_empty())),
++            required,
++        )?;
++    }
++    Ok(uid)
++}
+ impl Account {
+-    pub fn load(path: PathBuf) -> Result<Self> {
++    pub fn load(path: PathBuf, supervised: bool) -> Result<Self> {
+         let doc = |file: &str| -> Result<Value> {
+             Ok(serde_json::from_slice(&std::fs::read(path.join(file))?)?)
+         };
+         let c = doc("credentials.json")?;
+         let d = doc("device.json")?;
+-        ensure(
+-            c["Sid"] == "miconnect"
+-                && ["Security", "ServiceToken", "UserId"]
+-                    .iter()
+-                    .all(|k| c[*k].as_str().is_some_and(|s| !s.is_empty())),
+-            "Xiaomi sign-in required",
+-        )?;
+-        let uid = c["UserId"].as_str().unwrap().to_owned();
++        let uid = credential_uid(&c, supervised)?.to_owned();
+         let kind = d["DeviceType"]
+             .as_u64()
+             .filter(|t| matches!(t, 4 | 21))
+@@ -135,6 +146,34 @@ impl Account {
+         )?)
+     }
+ }
++#[test]
++fn credential_fields_follow_process_scope() {
++    let minimal = json!({"Sid":"miconnect","UserId":"123"});
++    let original = json!({"Sid":"miconnect","UserId":"123","Security":"test","ServiceToken":"test"});
++    assert_eq!(credential_uid(&minimal, true).unwrap(), "123");
++    assert!(credential_uid(&minimal, false).is_err());
++    assert_eq!(credential_uid(&original, false).unwrap(), "123");
++    assert!(credential_uid(&original, true).is_err());
++    for bad in [json!({}), json!({"Sid":"miconnect"}), json!({"UserId":"123"}),
++                json!({"Sid":"other","UserId":"123"}), json!({"Sid":"miconnect","UserId":""}),
++                json!({"Sid":"miconnect","UserId":123}), json!({"Sid":"miconnect","UserId":" "}),
++                json!({"Sid":"miconnect","UserId":"123","ServiceToken":"test"})] {
++        assert!(credential_uid(&bad, true).is_err());
++        assert!(credential_uid(&bad, false).is_err());
++    }
++}
++
++#[test]
++fn account_identifiers_alone_are_not_proof() -> Result<()> {
++    let dir = tempfile::tempdir()?;
++    let path = dir.path();
++    std::fs::write(path.join("credentials.json"), br#"{"Sid":"miconnect","UserId":"123"}"#)?;
++    std::fs::write(path.join("device.json"), br#"{"DeviceType":21,"DeviceId":"fixture"}"#)?;
++    assert!(Account::load(path.to_owned(), true).is_err());
++    std::fs::write(path.join("device-key.pem"), b"invalid")?;
++    assert!(Account::load(path.to_owned(), true).is_err());
++    Ok(())
++}
+ pub struct Handshake<'a> {
+     account: &'a Account,
+     kind: u64,
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+index 86991506352f967cc874f3192c1e2b4e5a2c3eca..b170a3a3e652cfd7409795115b5c0d29085bac2d 100644
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// Modified 2026-12-15 for the anDrop research worker: explicit peer selection.
+ use super::*;
+ use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
+ use nekodrop_plugin_sdk::PluginLaunchOptions;
+@@ -7,6 +8,47 @@ use std::{collections::HashMap, net::IpAddr};
+ use tokio::task::JoinSet;
+ use transfer::Job;
+ 
++#[derive(Copy, Clone, PartialEq, Eq)]
++enum PeerScope {
++    Upstream,
++    Discover,
++    Only(SocketAddrV4),
++}
++
++impl PeerScope {
++    fn parse(value: Option<&std::ffi::OsStr>) -> Result<Self> {
++        let Some(value) = value else { return Ok(Self::Upstream) };
++        let invalid = "invalid ANDROP_LYRA_ONLY_PEER";
++        let text = value.to_str().ok_or(invalid)?;
++        if text == "discover" {
++            return Ok(Self::Discover);
++        }
++        let ep = text.strip_prefix("mlx:").ok_or(invalid)?
++            .parse::<SocketAddrV4>().map_err(|_| invalid)?;
++        let ip = ep.ip();
++        ensure(
++            text == format!("mlx:{ep}") && ep.port() != 0 && !ip.is_unspecified()
++                && !ip.is_loopback() && !ip.is_multicast() && !ip.is_broadcast(),
++            invalid,
++        )?;
++        Ok(Self::Only(ep))
++    }
++
++    fn visible(self, ep: SocketAddrV4) -> bool {
++        !matches!(self, Self::Only(target) if target != ep)
++    }
++
++    // Only entries received from this process's mDNS queue can reach this gate.
++    // A command or environment variable must never create a peer.
++    fn allows(self, p: &Peer) -> bool {
++        match self {
++            Self::Upstream => true,
++            Self::Discover => false,
++            Self::Only(target) => p.ep == target && p.seen.elapsed() <= PEER_TTL,
++        }
++    }
++}
++
+ fn app_data(s: &str) -> Option<(String, u16)> {
+     let data = B64.decode(s.trim()).ok()?;
+     if data.len() < 7 || matches!(data[2], 4 | 14 | 21) {
+@@ -39,22 +81,37 @@ fn app_data(s: &str) -> Option<(String, u16)> {
+     (port != 0).then_some((name, port))
+ }
+ type Seen = (SocketAddrV4, String);
+-fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
++fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>, scope: PeerScope) -> Result<()> {
+     let mask = u32::MAX
+         .checked_shl(32 - prefix.min(32) as u32)
+         .unwrap_or(0);
+     let mdns = ServiceDaemon::new()?;
+     mdns.disable_interface(IfKind::All)?;
+     mdns.enable_interface(IpAddr::V4(local))?;
++    if scope != PeerScope::Upstream {
++        // The daemon may have started with only IPv6, but Lyra requires IPv4.
++        let status = mdns.status()?.recv_timeout(Duration::from_secs(3))?;
++        ensure(matches!(status, mdns_sd::DaemonStatus::Running(state)
++            if state.ipv4_socket().is_bound() && state.enabled_intfs().iter()
++                .filter_map(|i| i.ipv4())
++                .any(|m| m.is_joined() && m.addrs().contains(&IpAddr::V4(local)))),
++            "mDNS IPv4 unavailable")?;
++    }
+     let kinds = ["_lyra-mdns._udp.local.", "_mi-connect._udp.local."];
++    let mut announce_ready = scope != PeerScope::Upstream;
+     while !seen.is_closed() {
+         let streams = [mdns.browse(kinds[0])?, mdns.browse(kinds[1])?];
++        if announce_ready {
++            emit(json!({"event":"discovery_ready"}));
++            announce_ready = false;
++        }
+         let start = Instant::now();
+         while start.elapsed() < Duration::from_secs(15) && !seen.is_closed() {
+             for rx in &streams {
+                 let Ok(ServiceEvent::ServiceResolved(info)) =
+                     rx.recv_timeout(Duration::from_millis(200))
+                 else {
++                    ensure(!rx.is_disconnected(), "mDNS stopped")?;
+                     continue;
+                 };
+                 let Some((name, port)) = info.get_property_val_str("AppData").and_then(app_data)
+@@ -63,6 +120,7 @@ fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
+                 };
+                 for ip in info.get_addresses_v4() {
+                     if ip == local
++                        || !scope.visible(SocketAddrV4::new(ip, port))
+                         || ip.is_loopback()
+                         || ip.is_unspecified()
+                         || ip.is_multicast()
+@@ -89,23 +147,48 @@ fn scan(local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<Seen>) -> Result<()> {
+     mdns.shutdown()?;
+     Ok(())
+ }
+-fn load(rx: bool) -> Result<Account> {
++fn load(rx: bool, scope: PeerScope) -> Result<Account> {
++    ensure(scope != PeerScope::Discover, "discovery only")?;
++    let supervised = scope != PeerScope::Upstream;
+     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?)
+         .join("nekodrop");
+     if rx && root.join("xiaomi-account-receive/device.json").is_file() {
+-        let a = Account::load(root.join("xiaomi-account-receive"))?;
++        let a = Account::load(root.join("xiaomi-account-receive"), supervised)?;
+         ensure(a.kind == 21, "invalid receiver identity")?;
+         return Ok(a);
+     }
+-    let a = Account::load(root.join("xiaomi-account"))?;
++    let a = Account::load(root.join("xiaomi-account"), supervised)?;
+     ensure(!rx || a.kind == 21, "register receive identity first")?;
+     Ok(a)
+ }
++fn identity_failure() -> Box<dyn std::error::Error + Send + Sync> {
++    emit(json!({"event":"identity_failed"}));
++    "invalid Lyra identity".into()
++}
++
++fn selected_identity(rx: bool, scope: PeerScope) -> Result<Account> {
++    if !matches!(scope, PeerScope::Only(_)) {
++        return Err(identity_failure());
++    }
++    load(rx, scope).map_err(|_| identity_failure())
++}
++
+ const SETUP: Duration = Duration::from_secs(55);
+-async fn transmit(job: Job, endpoint: SocketAddrV4, paths: Vec<PathBuf>) -> Result<&'static str> {
++const PEER_TTL: Duration = Duration::from_secs(65);
++async fn transmit(
++    job: Job,
++    endpoint: SocketAddrV4,
++    paths: Vec<PathBuf>,
++    scope: PeerScope,
++) -> Result<&'static str> {
++    let account = if scope == PeerScope::Upstream {
++        load(false, scope)?
++    } else {
++        selected_identity(false, scope)?
++    };
+     let mut s = timeout(
+         SETUP,
+-        Session::connect(load(false)?, job.local, endpoint, &job.name, false),
++        Session::connect(account, job.local, endpoint, &job.name, false),
+     )
+     .await??;
+     let media = timeout(SETUP, s.outbound()).await??;
+@@ -141,12 +224,25 @@ struct Pending {
+     cancel: watch::Sender<bool>,
+ }
+ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
++    let selection = std::env::var_os("ANDROP_LYRA_ONLY_PEER");
++    let scope = PeerScope::parse(selection.as_deref());
++    if opts.extra_args.iter().any(|s| s == "--lyra-check-identity") {
++        selected_identity(true, scope.map_err(|_| identity_failure())?)?;
++        emit(json!({"event":"identity_checked"}));
++        return Ok(());
++    }
++    let scope = scope?;
++    if matches!(scope, PeerScope::Only(_)) {
++        selected_identity(true, scope)?;
++    }
+     let local: Ipv4Addr = opts.address.parse()?;
+     let (seen, mut updates) = mpsc::channel(64);
+     let prefix = opts.prefix;
+     std::thread::spawn(move || {
+-        if let Err(e) = scan(local, prefix, seen) {
+-            eprintln!("Lyra mDNS: {e}")
++        if let Err(e) = scan(local, prefix, seen, scope) {
++            if scope == PeerScope::Upstream {
++                eprintln!("Lyra mDNS: {e}");
++            }
+         }
+     });
+     let (input, mut commands) = mpsc::channel(32);
+@@ -164,13 +260,20 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
+             }
+         }
+     });
++    let mut scanning = true;
+     let mut peers = HashMap::<String, Peer>::new();
+     let mut jobs = HashMap::<String, Pending>::new();
+     let mut tasks = JoinSet::<(String, String)>::new();
+     let mut tick = tokio::time::interval(Duration::from_secs(5));
+     loop {
+         tokio::select! {
+-           Some((ep,name))=updates.recv()=>{
++           update=updates.recv(),if scanning=>{
++               let Some((ep,name))=update else{
++                   emit(json!({"event":"discovery_failed"}));
++                   if scope==PeerScope::Upstream{scanning=false;continue}
++                   break;
++               };
++               if !scope.visible(ep){continue}
+                let id=format!("mlx:{ep}");
+                if peers.len()>=64&&!peers.contains_key(&id){continue}
+                emit(json!({"event":"peer","protocol":"xiaomi-lyra","id":id,"name":name,"model":"Xiaomi HyperOS","address":ep.ip()}));
+@@ -187,11 +290,14 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
+            },
+            _=tick.tick()=>{
+                peers.retain(|id,p|{
+-                   if p.seen.elapsed()>Duration::from_secs(65){emit(json!({"event":"peer_gone","id":id}));false}else{true}
++                   if p.seen.elapsed()>PEER_TTL{emit(json!({"event":"peer_gone","id":id}));false}else{true}
+                });
+                for (peer,p) in &mut peers{
+-                   if p.waiting||p.retry>Instant::now()||tasks.len()>=12{continue}
+-                   let Ok(account)=load(true) else{break};
++                   if !scope.allows(p)||p.waiting||p.retry>Instant::now()||tasks.len()>=12{continue}
++                   let account=if scope==PeerScope::Upstream{
++                       let Ok(account)=load(true,scope) else{break};
++                       account
++                   }else{selected_identity(true,scope)?};
+                    p.waiting=true;p.began=Instant::now();
+                    let id=format!("xlyra:{}",uuid::Uuid::new_v4());
+                    let job=Job{id:id.clone(),local,peer:*p.ep.ip(),name:p.name.clone(),folder:opts.save_folder.clone().into()};
+@@ -200,7 +306,9 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
+                    let ep=p.ep;let name=opts.device_name.clone();let peer=peer.clone();
+                    tasks.spawn(async move{
+                        tokio::select!{
+-                           r=listen(&job,ep,account,name,decision)=>if let Err(e)=r{eprintln!("Lyra receiver {ep}: {e}")},
++                           r=listen(&job,ep,account,name,decision)=>if let Err(e)=r{
++                               if scope==PeerScope::Upstream{eprintln!("Lyra receiver {ep}: {e}")}
++                           },
+                            _=stop.changed()=>emit(json!({"event":"lost","id":id,"reason":"cancelled"}))
+                        }
+                        emit(json!({"event":"busy","id":id,"on":false}));
+@@ -218,7 +326,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
+                    "send"=>{
+                        let paths=serde_json::from_value::<Vec<PathBuf>>(v["files"].clone()).unwrap_or_default();
+                        let peer=peers.get(v["peer"].as_str().unwrap_or_default());
+-                       let Some(p)=peer.filter(|_|!paths.is_empty()&&!jobs.contains_key(&id)&&tasks.len()<24) else{
++                       let Some(p)=peer.filter(|p|scope.allows(p)&&!paths.is_empty()&&!jobs.contains_key(&id)&&tasks.len()<24) else{
+                            emit(json!({"event":"send","id":id,"state":"failed","reason":"Lyra peer or files unavailable"}));continue
+                        };
+                        let ep=p.ep;let job=Job{id:id.clone(),local,peer:*ep.ip(),name:opts.device_name.clone(),folder:PathBuf::new()};
+@@ -226,7 +334,7 @@ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
+                        jobs.insert(id.clone(),Pending{cancel,answer:watch::channel(None).0});
+                        tasks.spawn(async move{
+                            emit(json!({"event":"send","id":id,"state":"asking"}));
+-                           let result=tokio::select!{r=transmit(job,ep,paths)=>r,_=stop.changed()=>Ok("cancelled")};
++                           let result=tokio::select!{r=transmit(job,ep,paths,scope)=>r,_=stop.changed()=>Ok("cancelled")};
+                            match result{
+                                Ok(state)=>emit(json!({"event":"send","id":id,"state":state})),
+                                Err(e)=>emit(json!({"event":"send","id":id,"state":"failed","reason":e.to_string()}))
+@@ -251,3 +359,34 @@ fn advertisement() {
+     );
+     assert!(app_data(&data[..42]).is_none())
+ }
++
++#[test]
++fn invalid_selection_never_falls_back_to_upstream() {
++    for value in ["", " ", "all", "Discover", "192.0.2.1:1", "mlx:host:1234",
++                  "mlx:[::1]:1", "mlx:192.0.2.1:0", "mlx:192.0.2.1:65536",
++                  "mlx:192.0.2.1:001", "mlx:192.0.2.1:1234 ", "mlx:127.0.0.1:1",
++                  "mlx:0.0.0.0:1", "mlx:224.0.0.1:1", "mlx:255.255.255.255:1"] {
++        assert!(PeerScope::parse(Some(value.as_ref())).is_err());
++    }
++}
++
++#[test]
++fn only_a_fresh_selected_peer_can_connect() -> Result<()> {
++    let discovery = PeerScope::parse(Some("discover".as_ref()))?;
++    let selected = PeerScope::parse(Some("mlx:192.0.2.1:1234".as_ref()))?;
++    let original = PeerScope::parse(None)?;
++    assert!(load(true, discovery).is_err() && load(false, discovery).is_err());
++    for (addr, matched) in [("192.0.2.1:1234", true), ("192.0.2.1:1235", false),
++                            ("192.0.2.2:1234", false)] {
++        let ep = addr.parse()?;
++        let now = Instant::now();
++        let mut p = Peer { ep, name: "test".into(), seen: now, retry: now, began: now, waiting: false };
++        assert!(original.visible(ep) && original.allows(&p));
++        assert!(discovery.visible(ep) && !discovery.allows(&p));
++        assert_eq!(selected.visible(ep), matched);
++        assert_eq!(selected.allows(&p), matched);
++        p.seen -= PEER_TTL + Duration::from_secs(1);
++        assert!(!selected.allows(&p));
++    }
++    Ok(())
++}
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs b/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
+index e44e2f0b6941eae8a146c5e2de75df8d187bf2c9..57d00fc7924c340b89046c182692622e4eccad78 100644
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// Modified 2026-12-15 for the anDrop research worker: verify sizes before streaming.
+ use super::*;
+ use express::*;
+ use nekodrop_transfer::atomic::{AsyncAtomicTempFile, AtomicTempFile};
+@@ -55,17 +56,26 @@ async fn describe(p: &Path) -> Result<WireFileInfo> {
+     let mut f = File::open(p).await?;
+     let mut buf = vec![0; 256 * 1024];
+     let mut hash = Sha256::new();
++    let mut count = 0u64;
+     loop {
+         let n = f.read(&mut buf).await?;
+         if n == 0 {
+             break;
+         }
++        count = count.checked_add(n as u64).ok_or("size overflow")?;
+         hash.update(&buf[..n])
+     }
++    ensure(count == meta.len(), "file changed before offer")?;
+     Ok(
+         msg!(WireFileInfo,name:name.into(),size:meta.len(),id:Uuid::new_v4().to_string(),hash:hex::encode(hash.finalize()),mime_type:"application/octet-stream".into()),
+     )
+ }
++async fn open_offered_file(p: &Path, size: u64) -> Result<File> {
++    let file = File::open(p).await?;
++    let meta = file.metadata().await?;
++    ensure(meta.is_file() && meta.len() == size, "file changed after offer")?;
++    Ok(file)
++}
+ impl Job {
+     fn progress(&self, rx: bool, n: u64, total: u64) {
+         emit(if rx {
+@@ -131,7 +141,7 @@ impl Job {
+                 begin.num(1)? == stream && matches!(mode, 1 | 2),
+                 "invalid stream begin",
+             )?;
+-            let mut file = File::open(p).await?;
++            let mut file = open_offered_file(p, f.size()).await?;
+             let mut buf = vec![0; 65536];
+             let mut offset = 0;
+             let mut lane = 0;
+@@ -146,7 +156,7 @@ impl Job {
+                     chunk(&mut lanes[lane], key, stream, offset, &[]).await?;
+                     break;
+                 }
+-                ensure(offset + n as u64 <= f.size(), "file grew while sending")?;
++                ensure(n as u64 <= f.size() - offset, "file grew while sending")?;
+                 digest.update(&buf[..n]);
+                 chunk(&mut lanes[lane], key, stream, offset, &buf[..n]).await?;
+                 if mode == 2 {
+@@ -354,6 +364,21 @@ fn only_a_sha256_is_compared() {
+     assert!(hash_matches("", None) && hash_matches("d41d8cd98f00b204e9800998ecf8427e", Some(&hash)));
+ }
+ 
++#[tokio::test]
++async fn recheck_file_length_before_sending_any_bytes() -> Result<()> {
++    let dir = tempfile::tempdir()?;
++    let path = dir.path().join("test.bin");
++    std::fs::write(&path, b"abc")?;
++    let offer = describe(&path).await?;
++    assert_eq!(offer.size(), 3);
++    assert!(open_offered_file(&path, offer.size()).await.is_ok());
++    for changed in [b"abcd".as_slice(), b"ab", b""] {
++        std::fs::write(&path, changed)?;
++        assert!(open_offered_file(&path, offer.size()).await.is_err());
++    }
++    Ok(())
++}
++
+ #[tokio::test]
+ async fn loopback() -> Result<()> {
+     let ip = Ipv4Addr::LOCALHOST;
+diff --git a/rust/crates/nekodrop-xiaomi/src/main.rs b/rust/crates/nekodrop-xiaomi/src/main.rs
+index acd2e2406ad667bf853bf36b71070f7795fc0d6c..f1903385c540bfb9737a38b60a109e963ec98b4b 100644
+--- a/rust/crates/nekodrop-xiaomi/src/main.rs
++++ b/rust/crates/nekodrop-xiaomi/src/main.rs
+@@ -1,9 +1,13 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// Modified 2026-12-15 for the anDrop research worker: offline identity verification.
+ #[tokio::main]
+ async fn main() -> nekodrop_xiaomi::Result<()> {
+     let opts = nekodrop_plugin_sdk::PluginLaunchOptions::parse(
+         &std::env::args().skip(1).collect::<Vec<_>>(),
+     );
++    if opts.extra_args.iter().any(|s| s == "--lyra-check-identity") {
++        return nekodrop_xiaomi::lyra::run(opts).await;
++    }
+     if opts.extra_args.iter().any(|s| s == "--selftest") {
+         nekodrop_xiaomi::selftest()?;
+         println!("PASS Xiaomi QR control");

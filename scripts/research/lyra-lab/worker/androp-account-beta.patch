@@ -1,0 +1,732 @@
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/beta/tests.rs b/rust/crates/nekodrop-xiaomi/src/lyra/beta/tests.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/beta/tests.rs
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// anDrop, 2026-12-20. Synthetic data only. No account, sockets or filesystem.
++use super::*;
++use super::super::transfer::{envelope, offer};
++
++fn wire(tag: i32, value: impl Message) -> Vec<u8> {
++    envelope(tag, value).encode_to_vec()
++}
++
++#[test]
++fn standalone_is_closed() {
++    assert!(require_owner().is_err());
++}
++
++#[test]
++fn self_is_never_a_destination() {
++    for value in ["", "com.takeruf.anDrop.beta", "unknown", "00150323 ", "Mac"] {
++        assert!(request(value).is_err());
++        assert!(inbound_service(value).is_err());
++    }
++    for value in [NET, ANDROID, "pcmanager:miLyraShareTransfer"] {
++        assert!(inbound_service(value).is_err());
++    }
++    assert!(request("pcmanager:miLyraShareTransfer").is_err());
++}
++
++#[test]
++fn both_directions_identify_only_the_mac() -> Result<()> {
++    let tx: LogicalInner = decode(&request(ANDROID)?.encode_to_vec())?;
++    let rx: LogicalInner = decode(&response().encode_to_vec())?;
++    assert_eq!((tx.kind, rx.kind), (Some(1), Some(2)));
++    let req = tx.service_request.unwrap();
++    assert_eq!(req.service(), "com.miui.mishare.connectivity:miLyraShareTransfer");
++    assert_eq!((req.version, req.trust), (Some(1), Some(48)));
++    let res = rx.service_response.unwrap();
++    assert_eq!((res.version, res.status), (Some(1), Some(0)));
++    for (data, expected) in [(req.user_data(), express::initial()), (res.user_data(), vec![])] {
++        let user: UserInfo = decode(data)?;
++        assert_eq!(user.package_name(), b"com.takeruf.anDrop.beta");
++        assert_eq!(user.platform, Some(5));
++        assert_eq!(user.version, Some(1));
++        assert_eq!(user.user_data, Some(expected));
++    }
++    let net = request(NET)?.service_request.unwrap();
++    assert_eq!(net.service(), "00150323");
++    assert_eq!(net.user_data, Some(vec![]));
++    Ok(())
++}
++
++#[test]
++fn registered_pc_lan_only_no_provider() -> Result<()> {
++    for k in [0, 4, 5, 14, 22] {
++        assert!(devices(k).is_err());
++    }
++    let (p, n) = devices(21)?;
++    let physical: PhysicalDevice = decode(&p.encode_to_vec())?;
++    assert_eq!((physical.device_type, physical.supported_medium), (Some(21), Some(128)));
++    assert_eq!(physical.name(), "Mac");
++    let sync = msg!(NetworkingSyncBody,version:1,device:n.clone());
++    let reply = msg!(NetworkingReplyBody,status:0,version:1,device:n);
++    let a: NetworkingSyncBody = decode(&sync.encode_to_vec())?;
++    let b: NetworkingReplyBody = decode(&reply.encode_to_vec())?;
++    for device in [a.device.unwrap(), b.device.unwrap()] {
++        assert!(device.services.is_empty());
++        assert_eq!((device.name(), device.market_name()), ("Mac", "Mac"));
++        assert_eq!((device.device_type, device.supported_medium), (Some(21), Some(128)));
++    }
++    Ok(())
++}
++
++#[test]
++fn wrong_sync_refusal_and_missing_status_stop() -> Result<()> {
++    let sync = msg!(LogicalInner,kind:5,sync:msg!(LogicalSync,service:ANDROID.into(),trust:16));
++    check_sync(sync.clone(), ANDROID)?;
++    assert!(check_sync(sync, NET).is_err());
++    check_service(response())?;
++    for status in [None, Some(1), Some(50)] {
++        let mut r = response();
++        r.service_response.as_mut().unwrap().status = status;
++        assert!(check_service(r).is_err());
++    }
++    let mut r = response();
++    r.service_response.as_mut().unwrap().version = None;
++    assert!(check_service(r).is_err());
++    let mut mixed = response();
++    mixed.close = Some(LogicalClose::default());
++    assert!(check_service(mixed).is_err());
++    assert!(check_ack(response()).is_err());
++    for status in [None, Some(1), Some(0)] {
++        let ack = LogicalAck { status_code: status, ..Default::default() };
++        assert_eq!(check_ack(msg!(LogicalInner,kind:3,ack:ack)).is_ok(), status == Some(0));
++    }
++    Ok(())
++}
++
++#[test]
++fn offer_decision_finish_and_receipt_round_trip() -> Result<()> {
++    let mut request = offer(37, "job-a".into());
++    request.files.push(msg!(WireFileInfo,name:"example.bin".into(),id:"item".into(),size:13));
++    let tx = Offer::new(&request)?;
++    let offer: FileSendRequestBody = decode(&body(&wire(1, request), 1)?)?;
++    assert_eq!((offer.device_name(), offer.files[0].size()), ("Mac", 13));
++    let rx = Offer::new(&offer)?;
++    assert!(tx.accepted(&body(&wire(2, rx.decision(true)), 2)?)?);
++    assert!(!tx.accepted(&body(&wire(2, rx.decision(false)), 2)?)?);
++    rx.check_completion(&body(&wire(7, tx.completion()), 7)?)?;
++    tx.check_receipt(&body(&wire(8, rx.receipt()), 8)?)?;
++    Ok(())
++}
++
++#[test]
++fn no_default_or_cross_job_success() -> Result<()> {
++    let active = Offer::new(&offer(7, "current".into()))?;
++    for id in [None, Some(-1), Some(0), Some(8)] {
++        let mut r = offer(7, "current".into());
++        r.request_id = id;
++        assert_eq!(Offer::new(&r).is_ok(), id == Some(8));
++        let mut d = active.decision(true);
++        d.request_id = id;
++        assert!(active.accepted(&d.encode_to_vec()).is_err());
++        let mut f = active.completion();
++        f.request_id = id;
++        assert!(active.check_completion(&f.encode_to_vec()).is_err());
++        let mut a = active.receipt();
++        a.request_id = id;
++        assert!(active.check_receipt(&a.encode_to_vec()).is_err());
++    }
++    for job in [None, Some(""), Some(" "), Some("other")] {
++        let mut f = active.completion();
++        f.job_id = job.map(str::to_owned);
++        assert!(active.check_completion(&f.encode_to_vec()).is_err());
++        let mut o = offer(7, String::new());
++        o.job_id = f.job_id;
++        assert_eq!(Offer::new(&o).is_ok(), job == Some("other"));
++    }
++    for code in [None, Some(2)] {
++        let mut reply = active.decision(true);
++        reply.reject_reason = code;
++        assert!(active.accepted(&reply.encode_to_vec()).is_err());
++    }
++    for action in ["wifi", "other", ""] {
++        let mut r = active.receipt();
++        r.action = Some(action.into());
++        assert!(active.check_receipt(&r.encode_to_vec()).is_err());
++    }
++    Ok(())
++}
++
++#[test]
++fn empty_wrong_phase_or_ambiguous_controls_stop() -> Result<()> {
++    let a = Offer::new(&offer(7, "current".into()))?;
++    for tag in [1, 2, 7, 8] {
++        for version in [None, Some(0), Some(2)] {
++            let mut e = envelope(tag, a.receipt());
++            e.version = version;
++            assert!(body(&e.encode_to_vec(), tag).is_err());
++        }
++        for payload in [None, Some(vec![])] {
++            let mut e = envelope(tag, a.receipt());
++            e.body = payload;
++            assert!(body(&e.encode_to_vec(), tag).is_err());
++        }
++    }
++    for tag in [1, 7, 8, 9] {
++        assert!(body(&wire(tag, a.decision(true)), 2).is_err());
++    }
++    assert!(body(&wire(2, a.decision(true)), 8).is_err());
++    for suffix in [&[8, 7][..], &[18, 1, b'x'], &[24, 0]] {
++        let mut raw = a.decision(true).encode_to_vec();
++        raw.extend(suffix);
++        assert!(a.accepted(&raw).is_err());
++    }
++    assert!(a.accepted(&[]).is_err() && a.check_receipt(&[]).is_err());
++    Ok(())
++}
++
++#[test]
++fn local_approval_is_fresh_and_consumed_once() -> Result<()> {
++    let slot = Approval::default();
++    assert!(!slot.answer("early", true));
++    let (key, mut result) = slot.ask()?;
++    let other = Approval::default();
++    let (different, mut second) = other.ask()?;
++    assert!(!slot.answer(&different.to_string(), true));
++    assert!(result.try_recv().is_err());
++    assert!(slot.answer(&key.to_string(), false));
++    assert!(!slot.answer(&key.to_string(), true));
++    assert!(!result.try_recv()?);
++    assert!(slot.ask().is_err());
++    assert!(!other.answer(&key.to_string(), true));
++    assert!(other.answer(&different.to_string(), true));
++    assert!(second.try_recv()?);
++    Ok(())
++}
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/beta.rs b/rust/crates/nekodrop-xiaomi/src/lyra/beta.rs
+new file mode 100644
+--- /dev/null
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/beta.rs
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// anDrop, 2026-12-20. Private wire policy for offline compatibility tests.
++use super::*;
++
++const BUNDLE: &[u8] = b"com.takeruf.anDrop.beta";
++const DARWIN: u32 = 5;
++const OTHER_PC: u64 = 21;
++pub(super) const MAC: &str = "Mac";
++pub(super) const NET: &str = "00150323";
++pub(super) const ANDROID: &str = "com.miui.mishare.connectivity:miLyraShareTransfer";
++
++// No launch argument, environment variable or fixture is evidence of a verified
++// host, owner consent, complete peer identity and a scoped live authorization.
++pub(super) fn require_owner() -> Result<()> {
++    Err("account route unavailable".into())
++}
++
++pub(super) fn inbound_service(_destination: &str) -> Result<()> {
++    // No confirmed assignment to this app. Even its bundle ID is not a service.
++    Err("unassigned inbound service".into())
++}
++
++pub(super) fn devices(kind: u64) -> Result<(PhysicalDevice, NetworkDevice)> {
++    ensure(kind == OTHER_PC, "wrong registered device kind")?;
++    let physical = msg!(PhysicalDevice,version:1,device_type:kind,name:MAC.into(),supported_medium:128);
++    let network = msg!(NetworkDevice,name:MAC.into(),market_name:MAC.into(),
++        device_type:kind,supported_medium:128);
++    // No service advertisements in either the network sync or its reply.
++    Ok((physical, network))
++}
++
++fn user(data: Vec<u8>) -> Vec<u8> {
++    msg!(UserInfo,platform:DARWIN,package_name:BUNDLE.to_vec(),user_data:data,version:1)
++        .encode_to_vec()
++}
++
++pub(super) fn request(destination: &str) -> Result<LogicalInner> {
++    let (data, trust) = match destination {
++        NET => (vec![], 16),
++        ANDROID => (user(express::initial()), 48),
++        _ => return Err("unsupported service".into()),
++    };
++    Ok(msg!(LogicalInner,kind:1,service_request:msg!(ServiceRequest,
++        version:1,service:destination.into(),user_data:data,trust:trust,timeout_ms:30000,flag:1)))
++}
++
++// Only the serializer is testable. Both inbound gates precede the live call.
++pub(super) fn response() -> LogicalInner {
++    msg!(LogicalInner,kind:2,service_response:msg!(ServiceResponse,
++        status:0,user_data:user(vec![]),version:1))
++}
++
++pub(super) fn check_sync(mut frame: LogicalInner, destination: &str) -> Result<()> {
++    let sync = frame.sync.take().ok_or("missing service sync")?;
++    ensure(frame == msg!(LogicalInner,kind:5) && sync.service.as_deref() == Some(destination)
++        && sync.trust == Some(16), "wrong service sync")
++}
++
++pub(super) fn check_service(mut frame: LogicalInner) -> Result<()> {
++    let response = frame.service_response.take().ok_or("missing service response")?;
++    ensure(frame == msg!(LogicalInner,kind:2) && response.version == Some(1)
++        && response.status == Some(0), "service declined")
++}
++
++pub(super) fn check_ack(mut frame: LogicalInner) -> Result<()> {
++    let ack = frame.ack.take().ok_or("missing service acknowledgement")?;
++    ensure(frame == msg!(LogicalInner,kind:3) && ack.status_code == Some(0),
++        "service not acknowledged")
++}
++
++// Strict subset of the pinned proto2 schema. Prost otherwise merges duplicate
++// fields and silently drops unknown fields, including unmodeled job identifiers.
++pub(super) fn decode<M: Message + Default>(raw: &[u8]) -> Result<M> {
++    let value = M::decode(raw)?;
++    ensure(!raw.is_empty() && value.encode_to_vec() == raw, "ambiguous control body")?;
++    Ok(value)
++}
++
++pub(super) fn body(raw: &[u8], tag: i32) -> Result<Vec<u8>> {
++    let e: FileSendEnvelope = decode(raw)?;
++    ensure(e.tag == Some(tag) && e.version == Some(1), "unexpected file control")?;
++    Ok(e.body.filter(|b| !b.is_empty()).ok_or("missing file control")?)
++}
++
++pub(super) struct Offer {
++    id: i32,
++    job: String,
++}
++
++impl Offer {
++    pub(super) fn new(request: &FileSendRequestBody) -> Result<Self> {
++        let id = request.request_id();
++        let job = request.job_id();
++        ensure(id > 0 && !job.trim().is_empty() && job.len() <= 128
++            && !job.chars().any(char::is_control), "invalid offer identity")?;
++        Ok(Self { id, job: job.into() })
++    }
++
++    pub(super) fn decision(&self, accepted: bool) -> FileSendRequestResponseBody {
++        msg!(FileSendRequestResponseBody,request_id:self.id,reject_reason:u64::from(!accepted))
++    }
++
++    pub(super) fn accepted(&self, raw: &[u8]) -> Result<bool> {
++        let reply: FileSendRequestResponseBody = decode(raw)?;
++        ensure(reply.request_id == Some(self.id), "wrong file request")?;
++        match reply.reject_reason {
++            Some(0) => Ok(true),
++            Some(1) => Ok(false),
++            _ => Err("unknown decision".into()),
++        }
++    }
++
++    pub(super) fn completion(&self) -> FileSendCompleteRequestBody {
++        msg!(FileSendCompleteRequestBody,request_id:self.id,job_id:self.job.clone())
++    }
++
++    pub(super) fn check_completion(&self, raw: &[u8]) -> Result<()> {
++        ensure(decode::<FileSendCompleteRequestBody>(raw)? == self.completion(),
++            "wrong completion request")
++    }
++
++    pub(super) fn receipt(&self) -> FileSendCompleteResponseBody {
++        msg!(FileSendCompleteResponseBody,request_id:self.id)
++    }
++
++    pub(super) fn check_receipt(&self, raw: &[u8]) -> Result<()> {
++        ensure(decode::<FileSendCompleteResponseBody>(raw)? == self.receipt(),
++            "wrong completion response")
++    }
++}
++
++// Each receive job owns a fresh slot. No decision is retained before asked.
++// The unpredictable handle binds one local answer to the immutable offer.
++use std::sync::{Mutex, OnceLock};
++use tokio::sync::oneshot;
++use uuid::Uuid;
++
++#[derive(Default)]
++pub(super) struct Approval(OnceLock<(Uuid, Mutex<Option<oneshot::Sender<bool>>>)>);
++
++impl Approval {
++    pub(super) fn ask(&self) -> Result<(Uuid, oneshot::Receiver<bool>)> {
++        let (tx, rx) = oneshot::channel();
++        let handle = Uuid::new_v4();
++        self.0.set((handle, Mutex::new(Some(tx)))).map_err(|_| "offer already shown")?;
++        Ok((handle, rx))
++    }
++
++    pub(super) fn answer(&self, handle: &str, accept: bool) -> bool {
++        let Some((id, slot)) = self.0.get() else { return false };
++        if id.to_string() != handle {
++            return false;
++        }
++        let Ok(mut slot) = slot.lock() else { return false };
++        slot.take().is_some_and(|tx| tx.send(accept).is_ok())
++    }
++
++    #[cfg(test)]
++    pub(super) fn pending_handle(&self) -> Option<String> {
++        self.0.get().map(|(id, _)| id.to_string())
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/express.rs b/rust/crates/nekodrop-xiaomi/src/lyra/express.rs
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/express.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/express.rs
+@@ -184,7 +184,6 @@
+             }
+         }
+-        let env = FileSendEnvelope::decode(&data[..])?;
+-        ensure(env.tag() == tag, "unexpected file response or cancellation")?;
+-        Ok(env.body.unwrap_or_default())
++        // Modified 2026-12-20 for anDrop: require an explicit v1 control.
++        beta::body(&data, tag)
+     }
+ }
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/mod.rs b/rust/crates/nekodrop-xiaomi/src/lyra/mod.rs
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/mod.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/mod.rs
+@@ -58,4 +58,6 @@
+ use link::Link;
+ 
++// Modified 2026-12-20 for the offline anDrop account experiment.
++mod beta;
+ mod express;
+ mod session;
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ // Modified 2026-12-15 for the anDrop research worker: explicit peer selection.
++// Modified 2026-12-20 for anDrop. No live route, one approval per offer.
+ use super::*;
+ use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
+@@ -200,5 +201,5 @@
+     account: Account,
+     name: String,
+-    answer: watch::Receiver<Option<bool>>,
++    answer: Arc<beta::Approval>,
+ ) -> Result<()> {
+     let mut s = timeout(SETUP, Session::connect(account, job.local, ep, &name, true)).await??;
+@@ -221,8 +222,9 @@
+ }
+ struct Pending {
+-    answer: watch::Sender<Option<bool>>,
++    answer: Option<Arc<beta::Approval>>,
+     cancel: watch::Sender<bool>,
+ }
+ pub async fn run(opts: PluginLaunchOptions) -> Result<()> {
++    beta::require_owner()?;
+     let selection = std::env::var_os("ANDROP_LYRA_ONLY_PEER");
+     let scope = PeerScope::parse(selection.as_deref());
+@@ -302,6 +304,6 @@
+                    let id=format!("xlyra:{}",uuid::Uuid::new_v4());
+                    let job=Job{id:id.clone(),local,peer:*p.ep.ip(),name:p.name.clone(),folder:opts.save_folder.clone().into()};
+-                   let (answer,decision)=watch::channel(None);let (cancel,mut stop)=watch::channel(false);
+-                   jobs.insert(id.clone(),Pending{answer,cancel});
++                   let decision=Arc::new(beta::Approval::default());let (cancel,mut stop)=watch::channel(false);
++                   jobs.insert(id.clone(),Pending{answer:Some(decision.clone()),cancel});
+                    let ep=p.ep;let name=opts.device_name.clone();let peer=peer.clone();
+                    tasks.spawn(async move{
+@@ -322,5 +324,9 @@
+                match v["do"].as_str().unwrap_or_default(){
+                    "quit"=>break,
+-                   "answer"=>if let Some(job)=jobs.get(&id){job.answer.send_if_modified(|state|{if state.is_some(){false}else{*state=Some(v["accept"]==true);true}});},
++                   "answer"=>if let (Some(slot),Some(handle),Some(accept))=(
++                       jobs.get(&id).and_then(|job|job.answer.as_ref()),
++                       v["approval"].as_str(),v["accept"].as_bool()){
++                       slot.answer(handle,accept);
++                   },
+                    "cancel"=>if let Some(job)=jobs.get(&id){let _=job.cancel.send(true);},
+                    "send"=>{
+@@ -332,5 +338,5 @@
+                        let ep=p.ep;let job=Job{id:id.clone(),local,peer:*ep.ip(),name:opts.device_name.clone(),folder:PathBuf::new()};
+                        let (cancel,mut stop)=watch::channel(false);
+-                       jobs.insert(id.clone(),Pending{cancel,answer:watch::channel(None).0});
++                       jobs.insert(id.clone(),Pending{cancel,answer:None});
+                        tasks.spawn(async move{
+                            emit(json!({"event":"send","id":id,"state":"asking"}));
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/session.rs b/rust/crates/nekodrop-xiaomi/src/lyra/session.rs
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/session.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/session.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+-const NET: &str = "00150323";
+-const SHARE: &str = "com.miui.mishare.connectivity:miLyraShareTransfer";
++// Modified 2026-12-20 for the offline anDrop account experiment.
++use beta::{ANDROID, NET};
+ 
+ #[derive(Default)]
+@@ -63,8 +63,4 @@
+     Ok(Some(clear[16..].to_vec()))
+ }
+-fn user(data: Vec<u8>) -> Vec<u8> {
+-    msg!(UserInfo,platform:2,package_name:b"org.xconnect.lab".to_vec(),user_data:data,version:1)
+-        .encode_to_vec()
+-}
+ pub struct Session {
+     primary: Link,
+@@ -82,15 +78,20 @@
+         ip: Ipv4Addr,
+         peer: SocketAddrV4,
+-        name: &str,
+-        rx: bool,
++        _name: &str,
++        _rx: bool,
+     ) -> Result<Self> {
++        beta::require_owner()?;
++        let (mut d, mut device) = beta::devices(account.kind)?;
+         let primary = Link::connect(ip, peer).await?;
+         let nonce = rand::random::<[u8; 32]>().to_vec();
+         let cred = msg!(DeviceCredential,signature:account.sign(&nonce),nonce:nonce,certificate:account.cert.clone());
+-        let mut device = msg!(NetworkDevice,name:name.into(),market_name:name.into(),device_type:account.kind,full_id:account.full.as_bytes().to_vec(),account_id:sha(&account.uid).into_bytes(),supported_medium:384,short_id:account.short().into(),lan_ip:ip.to_string().into_bytes(),lan_port:primary.port as u32,group:msg!(DeviceGroupOuter,version:1,group:msg!(DeviceGroupInner,kind:3,credential:cred)));
+-        if rx {
+-            device.services.push(msg!(DeviceService,app:"com.miui.mishare.connectivity".into(),name:"miLyraShare".into(),status:1))
+-        }
+-        let d = msg!(PhysicalDevice,short_id:account.short().as_bytes().to_vec(),version:1,account_id:device.account_id()[..4].to_vec(),device_type:account.kind,name:name.into(),supported_medium:128);
++        device.full_id = Some(account.full.as_bytes().to_vec());
++        device.account_id = Some(sha(&account.uid).into_bytes());
++        device.short_id = Some(account.short().into());
++        device.lan_ip = Some(ip.to_string().into_bytes());
++        device.lan_port = Some(primary.port as u32);
++        device.group = Some(msg!(DeviceGroupOuter,version:1,group:msg!(DeviceGroupInner,kind:3,credential:cred)));
++        d.short_id = Some(account.short().as_bytes().to_vec());
++        d.account_id = Some(device.account_id()[..4].to_vec());
+         let mut s = Self {
+             primary,
+@@ -116,5 +117,5 @@
+         let (_, reply) = s.next(4).await?;
+         let reply = NetworkingReplyBody::decode(&reply[..])?;
+-        ensure(reply.status() == 0, "networking refused")?;
++        ensure(reply.status == Some(0) && reply.version == Some(1), "networking refused")?;
+         Ok(s)
+     }
+@@ -232,4 +233,5 @@
+     }
+     async fn join(&mut self, service: &str, local: u32) -> Result<Channel> {
++        let request = beta::request(service)?;
+         let mut c = Channel {
+             local,
+@@ -238,8 +240,5 @@
+         };
+         self.write(&c, sync(&self.account, service, false)).await?;
+-        ensure(
+-            self.read(&mut c, false).await?.kind() == 5,
+-            "logical sync refused",
+-        )?;
++        beta::check_sync(self.read(&mut c, false).await?, service)?;
+         let id = self.peer_id.clone();
+         let account = self.account.clone();
+@@ -249,19 +248,7 @@
+         self.write(&c, exchange(finish)).await?;
+         c.key = Some(auth.confirm(&self.auth_in(&mut c, false).await?)?);
+-        let data = if service == NET {
+-            vec![]
+-        } else {
+-            user(express::initial())
+-        };
+-        self.write(&c,msg!(LogicalInner,kind:1,service_request:msg!(ServiceRequest,version:1,service:service.into(),user_data:data,trust:if service==NET{16}else{48},timeout_ms:30000,flag:1))).await?;
+-        ensure(
+-            self.read(&mut c, false)
+-                .await?
+-                .service_response
+-                .is_some_and(|r| r.status() == 0),
+-            "service declined",
+-        )?;
+-        self.write(&c, msg!(LogicalInner,kind:3,ack:LogicalAck::default()))
+-            .await?;
++        self.write(&c, request).await?;
++        beta::check_service(self.read(&mut c, false).await?)?;
++        self.write(&c, msg!(LogicalInner,kind:3,ack:msg!(LogicalAck,status_code:0))).await?;
+         Ok(c)
+     }
+@@ -280,7 +267,6 @@
+             };
+             if let Some(s) = c.decode(&f)?.sync {
+-                if matches!(s.service(), SHARE | "pcmanager:miLyraShareTransfer") {
+-                    break (c, s.service().to_owned());
+-                }
++                beta::inbound_service(s.service())?;
++                break (c, s.service().to_owned());
+             }
+         };
+@@ -304,13 +290,10 @@
+             LogicalInner::decode(&inline[..])?
+         };
+-        ensure(
+-            r.service_request.is_some_and(|r| r.service() == service),
+-            "wrong service",
+-        )?;
+-        self.write(&c,msg!(LogicalInner,kind:2,service_response:msg!(ServiceResponse,status:0,user_data:user(vec![]),version:1))).await?;
+-        ensure(
+-            matches!(self.read(&mut c, true).await?.kind(), 2 | 3),
+-            "service not acknowledged",
+-        )?;
++        beta::inbound_service(&service)?;
++        ensure(r.kind == Some(1) && r.service_request.is_some_and(|r|
++            r.version == Some(1) && r.service() == service && r.trust == Some(48)),
++            "wrong service")?;
++        self.write(&c, beta::response()).await?;
++        beta::check_ack(self.read(&mut c, true).await?)?;
+         Ok(c)
+     }
+@@ -336,5 +319,5 @@
+     }
+     pub async fn outbound(&mut self) -> Result<express::Media> {
+-        let c = self.join(SHARE, 2).await?;
++        let c = self.join(ANDROID, 2).await?;
+         let id = random_id() as u64;
+         let key = rand::random::<[u8; 32]>();
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs b/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/transfer.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ // Modified 2026-12-15 for the anDrop research worker: verify sizes before streaming.
++// Modified 2026-12-20 for anDrop. Bind decisions and receipts to one offer.
+ use super::*;
+ use express::*;
+@@ -44,5 +45,5 @@
+         || got.is_some_and(|h| h.eq_ignore_ascii_case(offered))
+ }
+-fn envelope(tag: i32, msg: impl Message) -> FileSendEnvelope {
++pub(super) fn envelope(tag: i32, msg: impl Message) -> FileSendEnvelope {
+     msg!(FileSendEnvelope,tag:tag,version:1,body:msg.encode_to_vec())
+ }
+@@ -76,4 +77,7 @@
+     ensure(meta.is_file() && meta.len() == size, "file changed after offer")?;
+     Ok(file)
++}
++pub(super) fn offer(id: i32, job: String) -> FileSendRequestBody {
++    msg!(FileSendRequestBody,request_id:id,device_name:beta::MAC.into(),job_id:job)
+ }
+ impl Job {
+@@ -107,16 +111,12 @@
+         }
+         let id = random_id() as i32;
+-        let mut request = msg!(FileSendRequestBody,request_id:id,device_name:self.name.clone(),job_id:Uuid::new_v4().to_string());
++        let mut request = offer(id, Uuid::new_v4().to_string());
+         for p in &paths {
+             request.files.push(describe(p).await?)
+         }
+         let total = length(&request.files)?;
++        let pending = beta::Offer::new(&request)?;
+         m.envelope(envelope(1, request.clone())).await?;
+-        let reply = FileSendRequestResponseBody::decode(&m.body(2).await?[..])?;
+-        ensure(
+-            reply.request_id() == 0 || reply.request_id() == id,
+-            "wrong file request",
+-        )?;
+-        if reply.reject_reason() != 0 {
++        if !pending.accepted(&m.body(2).await?)? {
+             return Ok("declined");
+         }
+@@ -176,10 +176,6 @@
+             )?;
+         }
+-        m.envelope(msg!(FileSendEnvelope,tag:7)).await?;
+-        let reply = FileSendCompleteResponseBody::decode(&m.body(8).await?[..])?;
+-        ensure(
+-            reply.request_id() == 0 || reply.request_id() == id,
+-            "wrong completion",
+-        )?;
++        m.envelope(envelope(7, pending.completion())).await?;
++        pending.check_receipt(&m.body(8).await?)?;
+         Ok("sent")
+     }
+@@ -187,5 +183,5 @@
+         &self,
+         mut m: Media,
+-        mut answer: watch::Receiver<Option<bool>>,
++        answer: Arc<beta::Approval>,
+     ) -> Result<Vec<String>> {
+         let listener = TcpListener::bind((self.local, 0)).await?;
+@@ -203,5 +199,6 @@
+         )
+         .await?;
+-        let offer = FileSendRequestBody::decode(&m.body(1).await?[..])?;
++        let offer: FileSendRequestBody = beta::decode(&m.body(1).await?)?;
++        let pending = beta::Offer::new(&offer)?;
+         let total = length(&offer.files)?;
+         let mut files = HashMap::new();
+@@ -217,9 +214,10 @@
+             list.push(json!({"name":file.name(),"size":file.size(),"type":file.mime_type()}))
+         }
++        let (handle, decision) = answer.ask()?;
+         emit(
+-            json!({"event":"asked","id":self.id,"sender":self.name,"model":"Xiaomi HyperOS","address":self.peer,"peer":self.peer,"waits":true,"files":list,"total":total}),
++            json!({"event":"asked","id":self.id,"approval":handle.to_string(),"sender":self.name,"address":self.peer,"peer":self.peer,"waits":true,"files":list,"total":total}),
+         );
+-        let accept = matches!(timeout(IDLE,answer.wait_for(|a|a.is_some())).await,Ok(Ok(v)) if *v==Some(true));
+-        m.envelope(envelope(2,msg!(FileSendRequestResponseBody,request_id:offer.request_id(),reject_reason:u64::from(!accept)))).await?;
++        let accept = matches!(timeout(IDLE, decision).await, Ok(Ok(true)));
++        m.envelope(envelope(2, pending.decision(accept))).await?;
+         ensure(accept, "declined")?;
+         let (tx, mut rx) = mpsc::channel(LANES as usize);
+@@ -273,5 +271,5 @@
+             m.send(5, &[int(1, stream), int(2, 1)]).await?;
+         }
+-        m.body(7).await?;
++        pending.check_completion(&m.body(7).await?)?;
+         let mut saved = vec![];
+         for (t, name) in staged {
+@@ -284,9 +282,5 @@
+             )
+         }
+-        m.envelope(envelope(
+-            8,
+-            msg!(FileSendCompleteResponseBody,request_id:offer.request_id()),
+-        ))
+-        .await?;
++        m.envelope(envelope(8, pending.receipt())).await?;
+         Ok(saved)
+     }
+@@ -400,5 +394,5 @@
+         folder: dir.path().join("received"),
+     };
+-    let (_, rx) = watch::channel(Some(true));
++    let rx = Arc::new(beta::Approval::default());
+     let send = async {
+         let m = Media::client(Link::connect(ip, addr).await?, [3; 32], 7).await?;
+@@ -407,5 +401,11 @@
+     let recv = async {
+         let m = Media::server(Link::accept(socket, ip).await?, [3; 32], 7).await?;
+-        let names = job.receive(m, rx).await?;
++        let fixture = async {
++            while rx.pending_handle().is_none() {
++                tokio::task::yield_now().await;
++            }
++            ensure(rx.answer(&rx.pending_handle().unwrap(), true), "fixture reply")
++        };
++        let (names, ()) = tokio::try_join!(job.receive(m, rx.clone()), fixture)?;
+         ensure(names.len() == 2, "wrong count")
+     };
+diff --git a/rust/crates/nekodrop-xiaomi/src/main.rs b/rust/crates/nekodrop-xiaomi/src/main.rs
+--- a/rust/crates/nekodrop-xiaomi/src/main.rs
++++ b/rust/crates/nekodrop-xiaomi/src/main.rs
+@@ -1,23 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-// Modified 2026-12-15 for the anDrop research worker: offline identity verification.
+-#[tokio::main]
+-async fn main() -> nekodrop_xiaomi::Result<()> {
+-    let opts = nekodrop_plugin_sdk::PluginLaunchOptions::parse(
+-        &std::env::args().skip(1).collect::<Vec<_>>(),
+-    );
+-    if opts.extra_args.iter().any(|s| s == "--lyra-check-identity") {
+-        return nekodrop_xiaomi::lyra::run(opts).await;
+-    }
+-    if opts.extra_args.iter().any(|s| s == "--selftest") {
+-        nekodrop_xiaomi::selftest()?;
+-        println!("PASS Xiaomi QR control");
+-        return Ok(());
+-    }
+-    if opts.save_folder.is_empty() {
+-        return Err("missing save folder".into());
+-    }
+-    if opts.extra_args.iter().any(|s| s == "--lyra") {
+-        return nekodrop_xiaomi::lyra::run(opts).await;
+-    }
+-    nekodrop_xiaomi::run(opts.address.parse()?, opts.save_folder.into()).await
++// Modified 2026-12-20 for anDrop. This development overlay has no live entry point.
++fn main() -> std::process::ExitCode {
++    std::process::ExitCode::from(78)
+ }
