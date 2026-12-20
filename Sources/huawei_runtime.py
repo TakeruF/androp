@@ -420,14 +420,14 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
                 raise ValueError('discovery address or business mismatch')
         if allow_nearby and confirmable and query:
             raise ValueError('discovery address or business mismatch')
-        hbn_non = (not confirmable and not token_size and 3 in by_number
-                   and 12 not in by_number and 'seqNo' not in value)
-        # Preserve the older portless CON picker hint. A CON with a port
-        # goes through ordinary port validation and ACK handling below.
-        portless_con = allow_nearby and confirmable and not query and not ports
         # Regular builds also accept unrelated summary formats. In beta,
         # reject ambiguous HBN metadata before looking at a shared port.
         valid_summary = _share_summary_shape(extension)
+        hbn_non = (not confirmable and not token_size and 12 not in by_number
+                   and 'seqNo' not in value and (3 in by_number or (query and valid_summary)))
+        # Preserve the older portless CON picker hint. A CON with a port
+        # goes through ordinary port validation and ACK handling below.
+        portless_con = allow_nearby and confirmable and not query and not ports
         if (hbn_non and (allow_nearby or valid_summary)) or portless_con:
             # HBN 4.2 uses the registered Share module and deviceId for
             # connectDevice. Keep both roles out of legacy TCP matching.
@@ -437,6 +437,8 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
                     or len(name.encode()) >= 64 or 'devicename' not in value or value.get('bData', '') != ''):
                 raise ValueError('not a Huawei Share discovery record:legacy')
             _check_hbn_service_data(service)
+            # An omitted Uri-Host means the UDP destination, which the native
+            # transport does not report. Only answer a known query target.
             if query and (not include_queries or value['mode'] != 1
                           or by_number.get(3) not in query_hosts):
                 raise ValueError('discovery address or business mismatch')
