@@ -396,7 +396,7 @@ class _Search:
         self.on_visibility = on_visibility
         self.on_complete = on_complete
         self.session = self.link = self.token = self.advertisement = None
-        self.phone_search = False
+        self.phone_search = set()  # GET-only addresses, never direct check targets
         self.generation = 0
         self.sources = {}
         self.attempted = set()
@@ -404,7 +404,7 @@ class _Search:
 
     def _publish(self):
         labels = set()
-        if self.phone_search and not self.sources:
+        if self.phone_search:
             labels.add("honor_searching")
         for peer in self.sources.values():
             labels.add('honor_limited' if peer.scope == 'limited' else 'honor')
@@ -417,7 +417,7 @@ class _Search:
 
     def stop(self, *, completed=False):
         self.link = self.token = self.advertisement = None
-        self.phone_search = False
+        self.phone_search.clear()
         self.sources.clear()
         self.attempted.clear()
         self._publish()
@@ -436,9 +436,12 @@ class _Search:
         # scope change. Never displace a pending check or a restriction.
         victim = next((address for address, peer in self.sources.items()
                        if peer.scope == 'hint' and address not in self.attempted), None)
-        if victim is None:
+        if victim is not None:
+            del self.sources[victim]
+        elif self.phone_search:
+            self.phone_search.pop()
+        else:
             return False
-        del self.sources[victim]
         return True
 
     def sync(self, link, now, note=None):
@@ -496,14 +499,17 @@ class _Search:
         # no reply can be correlated until a token has actually been sent.
         if self.link is None:
             return
-        if 'lan_honor_phone_search' in codes:
-            self.phone_search = True
         limited = 'lan_honor_limited' in codes or 'lan_honor_only_shared' in codes
         if not limited and 'lan_honor_peer' not in codes:
-            if 'lan_honor_phone_search' in codes:
+            if ('lan_honor_phone_search' in codes and peer is None
+                    and len(self.sources) + len(self.phone_search) < _MAX_SOURCES):
+                self.phone_search.add(address)
                 self._publish()
             return
-        if peer is None and len(self.sources) >= _MAX_SOURCES:
+        # A nearby receiver answering our GET says nothing about another
+        # phone still in its send screen. Retire only this source's hint.
+        self.phone_search.discard(address)
+        if peer is None and len(self.sources) + len(self.phone_search) >= _MAX_SOURCES:
             if not (limited or named) or not self._drop_hint():
                 return
         if limited:
