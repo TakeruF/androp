@@ -225,6 +225,8 @@ def read_frame(process, seconds=4):
             break
         chunk = os.read(process.stdout.fileno(), expected - len(data))
         if not chunk:
+            if time.monotonic() < deadline:
+                raise ValueError("incomplete frame" if data else "connection closed")
             break
         data.extend(chunk)
         if len(data) == HEADER.size:

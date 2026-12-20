@@ -14,6 +14,20 @@ import subprocess
 import time
 
 
+def stop_fields(error):
+    # Only include fixed reasons, never receiver data or OS error text.
+    fields = {'stop_type': type(error).__name__}
+    reason = {
+        'incomplete frame or response deadline': 'incomplete_frame_or_deadline',
+        'invalid frame header': 'invalid_frame_header',
+        'connection closed': 'connection_closed',
+        'incomplete frame': 'incomplete_frame',
+    }.get(str(error))
+    if reason is not None:
+        fields['stop_reason'] = reason
+    return fields
+
+
 def investigate(peer_ip, port, kind, seconds=4):
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -93,12 +107,7 @@ def investigate(peer_ip, port, kind, seconds=4):
                 result['channel_request_received'] = True
                 break
     except (ValueError, OSError) as error:
-        # Avoid echoing data from the receiver or OS errors containing addresses.
-        result['stop_type'] = type(error).__name__
-        if str(error) == 'incomplete frame or response deadline':
-            result['stop_reason'] = 'incomplete_frame_or_deadline'
-        elif str(error) == 'invalid frame header':
-            result['stop_reason'] = 'invalid_frame_header'
+        result.update(stop_fields(error))
     finally:
         if keys and result.get('offer_sent') and not result.get('receiver_rejected'):
             transfer.cancel_receive(process, device, keys[0], result, lambda: None)
