@@ -783,6 +783,7 @@ class HuaweiRuntime:
         self.loop = None
         self.responses = {}
         self.incoming_queries = {}
+        self.awaiting_enabled = False
         self.legacy_announcement = None
         self.nearby_announcements = {}
         self.last_rejection = 0
@@ -1240,6 +1241,7 @@ class HuaweiRuntime:
             self.emit('diagnostic', detail=code, phase='discovery')
     def _may_publish_nearby(self):
         return (getattr(sys, '_androp_vendor_beta', False) is True and self.enabled
+                and not self.awaiting_enabled
                 and self.engine.huawei_enabled and self.engine.scan_enabled and self.listener is not None
                 and not self.engine.trusted_only and not self.engine._observer_sleep
                 and not self.engine.busy and self.active is None)

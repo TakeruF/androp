@@ -540,6 +540,54 @@ class DownloadsPublication(unittest.TestCase):
 
 
 class RuntimeRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_nearby_publication_waits_for_host_enabled(self):
+        loop = asyncio.get_running_loop()
+        for beta, trusted, first in ((True, False, True), (True, False, False),
+                                     (True, True, True), (False, False, True)):
+            with self.subTest(beta=beta, trusted=trusted, first=first), patch('engine.emit'), \
+                 patch('engine.Keys', return_value=SimpleNamespace(public=None)), \
+                 patch.object(sys, '_androp_vendor_beta', False, create=True):
+                engine = Engine()
+                share = engine.huawei
+                sys._androp_vendor_beta = beta
+                reader = asyncio.StreamReader()
+                packets = []
+
+                def record(_, data):
+                    body = json.loads(data.rsplit(b'\xff', 1)[1].rstrip(b'\0'))
+                    packets.append((body['bType'], b'summary:' in data))
+
+                def tick(now, allowed):
+                    self.assertFalse(packets)  # Host commands must not trigger a send.
+                    self.assertEqual(share._may_publish_nearby(), allowed)
+                    clock.monotonic.return_value = now
+                    share.announce()
+                    expected = [(5, False), (5, False), (0, allowed)]
+                    if allowed:
+                        expected.append((3, False))
+                    self.assertCountEqual(packets, expected)
+                    packets.clear()
+
+                async def connect(*args):
+                    await engine.command(dict(command='configure', huawei_enabled=True, trusted_only=trusted))
+                    start.assert_called_once()
+                    share.enabled, share.local, share.listener, share.port = True, LOCAL, object(), 1
+                    self.assertTrue(engine.scan_enabled)
+                    tick(0, False)
+                    if not first:
+                        await engine.command(dict(command='enabled', value=False))
+                        tick(3, False)
+                    await engine.command(dict(command='enabled', value=True))
+                    tick(6, beta and not trusted)
+                    reader.feed_eof()
+
+                with patch.object(loop, 'connect_read_pipe', side_effect=connect), \
+                     patch.object(loop, 'add_signal_handler'), patch.object(loop, 'remove_signal_handler'), \
+                     patch('engine.asyncio.StreamReader', return_value=reader), patch.object(engine, 'scanning'), \
+                     patch.object(engine, '_sync_receive_observer'), patch.object(share, 'run') as start, \
+                     patch.object(share, 'send_datagram', side_effect=record), patch('huawei_runtime.time') as clock:
+                    await asyncio.wait_for(engine.run(), 2)
+
     async def test_host_startup_waits_for_configuration(self):
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader()

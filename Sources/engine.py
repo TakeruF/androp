@@ -1847,6 +1847,7 @@ class Engine:
                     self._sync_receive_observer()
             elif command=='enabled':
                 self.scan_enabled=bool(obj.get('value'))
+                self.huawei.awaiting_enabled=False
                 self._observe_enabled=(self.scan_enabled and sys.platform=='darwin' and _lan_beta())
                 if not self.scan_enabled:
                     self.reset_scan_session()
@@ -1989,6 +1990,7 @@ class Engine:
         # Start Huawei once the first host configuration has been processed.
         self.huawei_enabled=False
         self._huawei_start_pending=True
+        self.huawei.awaiting_enabled=getattr(sys,'_androp_vendor_beta',False) is True
         self.read_state();self.launch(self.scanning())
         if self.vivo is not None:self.launch(self.vivo.run())
         emit('ready')
