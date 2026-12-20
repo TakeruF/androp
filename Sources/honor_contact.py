@@ -85,13 +85,21 @@ async def read_opening(conn, *, advertised=None, deadline=None):
     loop = asyncio.get_running_loop()
     if deadline is None:
         deadline = loop.time() + _OPEN_WAIT
+
+    async def receive(size):
+        part = await loop.sock_recv(conn, size)
+        # A ready socket can return without yielding to the timeout callback.
+        if loop.time() >= deadline:
+            raise TimeoutError
+        return part
+
     frame = bytearray()
     try:
         async with asyncio.timeout_at(deadline):
             # Read the clear prefix and at most two length octets. A third
             # would necessarily exceed the size limit. No stream read-ahead.
             for i in range(len(_PREFIX) + 2):
-                part = await loop.sock_recv(conn, 1)
+                part = await receive(1)
                 if not part:
                     return 'unrecognized' if frame else None
                 frame.extend(part)
@@ -107,7 +115,7 @@ async def read_opening(conn, *, advertised=None, deadline=None):
             if length < 20 or size > _MAX_OPENING:
                 return 'unrecognized'
             while len(frame) < size:
-                part = await loop.sock_recv(conn, size - len(frame))
+                part = await receive(size - len(frame))
                 if not part:
                     return 'unrecognized'
                 frame.extend(part)
@@ -184,19 +192,24 @@ class HonorContact:
     async def _observe(self, link, phone, advertised):
         loop = asyncio.get_running_loop()
         unrelated = 0
-        deadline = loop.time() + _WAIT
+        # The 30s limit applies to both accepts. Once accepted, a retry
+        # shares the first read's 1.5s deadline, even across the 30s mark.
+        accept_deadline = loop.time() + _WAIT
         opening_deadline = None
         while self.active():
             retry = opening_deadline is not None
-            if loop.time() >= deadline:
+            if loop.time() >= accept_deadline:
                 return None if retry else 'no_contact'
             try:
-                async with asyncio.timeout_at(min(deadline, loop.time() + _REFRESH)):
+                async with asyncio.timeout_at(min(accept_deadline, loop.time() + _REFRESH)):
                     conn, remote = await loop.sock_accept(self.listener)
             except TimeoutError:
                 if not await self._still_allowed(link, phone):
                     return 'stopped'
                 continue
+            if loop.time() >= accept_deadline:
+                conn.close()
+                return None if retry else 'no_contact'
             if remote[0] != phone:
                 conn.close()
                 unrelated += 1
@@ -213,7 +226,7 @@ class HonorContact:
                 if not retry:
                     self._notice('contact')
                     opening_deadline = loop.time() + _OPEN_WAIT
-                elif loop.time() >= deadline:
+                elif loop.time() >= opening_deadline:
                     return None
                 code = await read_opening(conn, advertised=advertised, deadline=opening_deadline)
             # A FIN/reset before byte one has not presented an opening. Allow
@@ -224,7 +237,7 @@ class HonorContact:
             if not await self._still_allowed(link, phone):
                 return 'stopped'
             if can_retry and code is None:
-                deadline = min(deadline, opening_deadline)
+                accept_deadline = min(accept_deadline, opening_deadline)
                 continue
             if code in ('hello', 'hello_extended', 'hello_extra'):
                 origin = 'unknown' if advertised is None else 'consistent'

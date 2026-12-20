@@ -49,8 +49,9 @@ class HonorHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(native.classify_honor_lan(packet), 'apple_response')
         self.assertIsNone(self.session.listener)
         self.assertIsNone(self.session.job)
+        expected = ['sent'] if result == ('no_contact',) else ['sent', 'contact']
         self.assertEqual([d['code'] for e, d in self.events if e == 'honor_progress'],
-                         ['sent', 'contact', *result])
+                         [*expected, *result])
         self.assertEqual({e for e, _ in self.events}, {'honor_candidates', 'honor_progress', 'diagnostic'})
         self.assertEqual(sum(d['detail'] == 'honor_native_origin_consistent'
                              for e, d in self.events if e == 'diagnostic'), int(result == ('hello',)))
@@ -96,6 +97,83 @@ class HonorHandoff(unittest.IsolatedAsyncioTestCase):
         # Both reads and the intervening accept share one absolute limit.
         self.assertEqual(len({call.args[0] for call in timer.call_args_list[-3:]}), 1)
 
+    async def timed_opening(self, *, first=29.5, retry=29.75, rechecked=None,
+                            first_byte=30.25, body=None):
+        """Drive accept, route validation and immediately readable data independently."""
+        stream = BytesIO(hello())
+        streams = [stream] if retry is None else [BytesIO(), stream]
+        self.simulate(*((conn, self.phone) for conn in streams))
+        start = int(self.loop.time())
+        elapsed = 0
+        accept, read = self.loop.sock_accept, stream.read
+
+        async def timed_accept(sock):
+            nonlocal elapsed
+            conn, address = await accept(sock)
+            elapsed = first if conn is streams[0] else retry
+            return conn, address
+
+        def routes():
+            nonlocal elapsed
+            if elapsed == retry and rechecked is not None:
+                elapsed = rechecked
+            return [self.link]
+
+        def receive(n):
+            nonlocal elapsed
+            elapsed = first_byte if n == 1 or body is None else body
+            return read(n)
+
+        stream.read = Mock(side_effect=receive)
+        with (patch.object(self.loop, 'sock_accept', timed_accept),
+              patch.object(self.loop, 'time', lambda: start + elapsed),
+              patch.object(self.loop, 'slow_callback_duration', 60),
+              patch.object(contact, '_REFRESH', 60), patch.object(contact, 'interfaces', routes),
+              patch.object(asyncio, 'timeout_at', wraps=asyncio.timeout_at) as timer):
+            await self.session.accept(self.select())
+        self.assertTrue(all(conn.closed for conn in streams))
+        return stream.read, [call.args[0] - start for call in timer.call_args_list]
+
+    async def test_first_accept_at_connection_deadline_is_not_contact(self):
+        read, _ = await self.timed_opening(first=30, retry=None)
+        read.assert_not_called()
+        self.check_result('no_contact')
+
+    async def test_first_connection_keeps_its_full_read_window(self):
+        _, deadlines = await self.timed_opening(retry=None, first_byte=30.875)
+        self.check_result('hello')
+        self.assertEqual(deadlines[-2:], [30, 31])
+
+    async def test_retry_first_byte_can_cross_connection_deadline(self):
+        _, deadlines = await self.timed_opening()
+        self.check_result('hello')
+        # First read, second accept, second read. Only accept is capped at 30s.
+        self.assertEqual(deadlines[-3:], [31, 30, 31])
+
+    async def test_timely_retry_can_finish_route_check_after_connection_deadline(self):
+        await self.timed_opening(rechecked=30.125)
+        self.check_result('hello')
+
+    async def test_retry_accepted_at_connection_deadline_is_not_read(self):
+        read, _ = await self.timed_opening(retry=30)
+        read.assert_not_called()
+        self.check_result()
+
+    async def test_retry_accept_cannot_outlast_first_read_window(self):
+        read, deadlines = await self.timed_opening(first=1, retry=2.625, first_byte=2.75)
+        self.assertEqual(deadlines[-2:], [2.5, 2.5])
+        read.assert_not_called()
+        self.check_result()
+
+    async def test_second_wait_does_not_renew_opening_deadline(self):
+        _, deadlines = await self.timed_opening(first=1, retry=2.25, first_byte=2.5)
+        self.assertEqual(deadlines[-3:], [2.5, 2.5, 2.5])
+        self.check_result('silent')
+
+    async def test_retry_body_after_shared_deadline_is_incomplete(self):
+        await self.timed_opening(first_byte=30.875, body=31.125)
+        self.check_result('unrecognized')
+
     async def test_route_lost_before_retry_read(self):
         retry = BytesIO(hello())
         retry.read = Mock(side_effect=AssertionError('read after route loss'))
@@ -106,25 +184,9 @@ class HonorHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(retry.closed)
 
     async def test_route_recheck_cannot_extend_retry_window(self):
-        retry = BytesIO(hello())
-        retry.read = Mock(side_effect=AssertionError('read after deadline'))
-        self.simulate((BytesIO(), self.phone), (retry, self.phone))
-        clock = self.loop.time
-        checks = 0
-
-        def routes():
-            nonlocal checks
-            checks += 1
-            return [self.link]
-
-        def now():
-            return clock() + (contact._OPEN_WAIT if checks >= 3 else 0)
-
-        with (patch.object(contact, 'interfaces', routes), patch.object(self.loop, 'time', now),
-              patch.object(self.loop, 'slow_callback_duration', 5)):
-            await self.session.accept(self.select())
+        read, _ = await self.timed_opening(first=1, retry=2.25, rechecked=2.5, first_byte=2.75)
+        read.assert_not_called()
         self.check_result()
-        self.assertTrue(retry.closed)
 
     async def test_partial_frame_is_terminal(self):
         self.simulate((BytesIO(hello()[:1]), self.phone))
