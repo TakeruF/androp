@@ -366,7 +366,8 @@ def _listening(link, responder):
 @dataclass(slots=True, repr=False)
 class _Source:
     scope: str  # hint (observation only), peer or limited
-    since_round: int
+    last_round: int  # latest correlated reply or restriction
+    unanswered_get: bool = False
     due: float | None = None
     token: bytes | None = None
     deadline: float = 0
@@ -408,6 +409,8 @@ class _Search:
             labels.add("honor_searching")
         for peer in self.sources.values():
             labels.add('honor_limited' if peer.scope == 'limited' else 'honor')
+            if peer.unanswered_get:
+                labels.add('honor_searching')
             if peer.confirmed:
                 labels.add('honor_rechecked')
         if labels != self.visible:
@@ -501,9 +504,15 @@ class _Search:
             return
         limited = 'lan_honor_limited' in codes or 'lan_honor_only_shared' in codes
         if not limited and 'lan_honor_peer' not in codes:
-            if ('lan_honor_phone_search' in codes and peer is None
-                    and len(self.sources) + len(self.phone_search) < _MAX_SOURCES):
+            if 'lan_honor_phone_search' not in codes:
+                return
+            if peer is None and len(self.sources) + len(self.phone_search) < _MAX_SOURCES:
                 self.phone_search.add(address)
+                self._publish()
+            elif peer and peer.scope == 'hint' and peer.last_round < self.round:
+                # A nameless reply in an earlier round doesn't answer this
+                # search. Keep its identity evidence and reuse its slot.
+                peer.unanswered_get = True
                 self._publish()
             return
         # A nearby receiver answering our GET says nothing about another
@@ -520,12 +529,15 @@ class _Search:
             return
         if peer and peer.scope == 'limited':
             # A delayed duplicate of this round cannot lift a restriction.
-            if peer.since_round == self.round:
+            if peer.last_round == self.round:
                 return
             note('lan_honor_scope_opened')
             peer = None
         if peer is None:
             self.sources[address] = peer = _Source('hint', self.round)
+        else:
+            peer.last_round = self.round
+            peer.unanswered_get = False
         if named:
             peer.scope = 'peer'
 
