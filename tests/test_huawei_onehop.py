@@ -194,7 +194,7 @@ class Runtime(unittest.TestCase):
         frame = wire.encode_frame(wire.SHARE, ID, b'{"rev":"MainCtrl","payload":"unrelated"}')
         header = START.post(ID, LOCAL.address).split(b'service_msg\xff', 1)[0]
         self.assertEqual(self.send(header + b'service_msg\xff' + frame), [])
-        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_other', phase='discovery')
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_mainctrl', phase='discovery')
         self.assertNotIn('unrelated', str(self.share.emit.call_args_list))
 
     def test_opaque_is_never_accepted_as_plaintext_or_logged(self):

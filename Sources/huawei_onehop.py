@@ -97,6 +97,10 @@ class _OtherReceiver(ValueError):
     """Well-formed control addressed to a different OneHop component."""
 
 
+class _MainCtrlReceiver(_OtherReceiver):
+    """The validated envelope is addressed to the wireless control component."""
+
+
 @dataclass(frozen=True, repr=False)
 class Control:
     """Transport envelope. Protected values are opaque to the CoAP layer."""
@@ -110,6 +114,8 @@ class Control:
         for value in fields:
             if not isinstance(value, str) or not value.strip() or '\0' in value or len(value.encode()) > 512:
                 raise ValueError('invalid DMsg field')
+        if self.receiver == 'MainCtrl':
+            raise _MainCtrlReceiver('not a DMsg receiver')
         if self.receiver not in (CLIENT, SERVER):
             raise _OtherReceiver('not a DMsg receiver')
 
@@ -294,6 +300,13 @@ class Receiver:
             control = Control.decode(message)
             if control.iv is None:
                 parse_command(control.receiver, control.payload.encode(), local)
+        except _MainCtrlReceiver:
+            # This only identifies the outer component, not a connection.
+            self._expire(now)
+            observation = self._routes.get(host)
+            if observation is not None and observation[0] == route_id(host, identity):
+                return 'huawei_onehop_mainctrl', None
+            return 'huawei_onehop_other', None
         except _OtherReceiver:
             return 'huawei_onehop_other', None
         except ValueError:
