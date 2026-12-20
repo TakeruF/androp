@@ -4,6 +4,67 @@ import Foundation
 import Testing
 @testable import anDropIdentity
 
+@MainActor @Test func huaweiSendRoutesRequireVendorSendAndExplicitTransferID() throws {
+    let id = UUID().uuidString
+    for code in ["huawei_send_current", "huawei_send_legacy_seq", "huawei_send_legacy_other"] {
+        let input: [String: Any] = [
+            "event": "diagnostic", "detail": code, "direction": "send", "transfer_id": id,
+            "id": UUID().uuidString, "name": "private", "seqNo": 1234, "state": "complete",
+            "phase": "connect", "errno": 61, "error_type": "OSError", "address": "192.0.2.1"
+        ]
+        #if VENDOR_BETA
+        let event = try #require(DiagnosticsStore.sanitized(input))
+        #expect(event.code == code && event.direction == "send" && event.transfer == id.lowercased())
+        let fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(event)) as? [String: Any])
+        #expect(Set(fields.keys) == ["time", "event", "code", "transfer", "direction"])
+        #else
+        #expect(DiagnosticsStore.sanitized(input) == nil)
+        #endif
+        for (key, value) in [("direction", "receive"), ("direction", nil), ("transfer_id", "invalid"), ("transfer_id", nil)] {
+            var invalid = input
+            invalid[key] = value
+            #expect(DiagnosticsStore.sanitized(invalid) == nil)
+        }
+        var unknown = input
+        unknown["detail"] = code + "_private"
+        #expect(DiagnosticsStore.sanitized(unknown)?.code == nil)
+    }
+}
+
+@MainActor @Test func huaweiSendRoutesStayWithTheirTransferAfterReloadAndFeedback() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let cases = [(UUID().uuidString.lowercased(), "huawei_send_current", "complete"),
+                 (UUID().uuidString.lowercased(), "huawei_send_legacy_seq", "failed")]
+    func progress(_ id: String, _ state: String) {
+        store.record(["event": "transfer", "id": id, "direction": "send", "state": state])
+        store.recordContext(id: id, direction: "send", state: state, filenames: [], count: 1,
+                            allTypesKnown: false, brand: "Huawei", kind: "phone", apps: [])
+    }
+    for (id, _, _) in cases { progress(id, "preparing") }
+    for (id, code, _) in cases {
+        store.record(["event": "diagnostic", "detail": code, "direction": "send",
+                      "transfer_id": id.replacingOccurrences(of: "-", with: ""), "name": "private"])
+    }
+    for (id, _, state) in cases.reversed() { progress(id, state) }
+    let restored = DiagnosticsStore(folder: folder)
+    for (id, code, state) in cases {
+        let file = try restored.makeReport(transfer: id, appVersion: "test", feedback: true)
+        let report = try JSONDecoder().decode(DiagnosticsStore.Report.self, from: Data(contentsOf: file.url))
+        #expect(!file.text.contains("private"))
+        #expect(report.events.last?.state == state && report.selectedTransfer == id)
+        #expect(report.events.allSatisfy { $0.transfer == id && $0.direction == "send" })
+        #if VENDOR_BETA
+        let expected = [code]
+        #else
+        let expected: [String] = []
+        #endif
+        #expect(restored.events.filter { $0.transfer == id }.compactMap(\.code) == expected)
+        #expect(report.events.compactMap(\.code) == expected)
+    }
+}
+
 @MainActor @Test func ignoredSendStatusesKeepOnlyTheFixedReasonAndPhase() throws {
     for code in ["send_status_wrong_task", "send_status_invalid_type", "send_status_early"] {
         let event = try #require(DiagnosticsStore.sanitized([

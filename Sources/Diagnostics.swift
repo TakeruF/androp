@@ -320,10 +320,23 @@ final class DiagnosticsStore {
         guard let raw, let uuid = UUID(uuidString: raw) ?? UUID(uuidString: raw.count == 32 ? "\(raw.prefix(8))-\(raw.dropFirst(8).prefix(4))-\(raw.dropFirst(12).prefix(4))-\(raw.dropFirst(16).prefix(4))-\(raw.suffix(12))" : "") else { return nil }
         return uuid.uuidString.lowercased()
     }
+    // All builds must keep these out of the unfiltered legacy status files.
+    static let huaweiSendRoutes: Set<String> = [
+        "huawei_send_current", "huawei_send_legacy_seq", "huawei_send_legacy_other"
+    ]
     static func sanitized(_ value: [String: Any], now: Date = Date()) -> Event? {
         guard let event = value["event"] as? String, ["transfer", "diagnostic", "ready", "error"].contains(event) else { return nil }
         func allowed(_ field: String, _ values: Set<String>) -> String? {
             guard let text = value[field] as? String, values.contains(text) else { return nil }; return text
+        }
+        if event == "diagnostic", let code = allowed("detail", huaweiSendRoutes) {
+            #if VENDOR_BETA
+            guard value["direction"] as? String == "send",
+                  let id = transferID(value["transfer_id"] as? String) else { return nil }
+            return Event(time: now.ISO8601Format(), event: event, transfer: id, direction: "send", code: code)
+            #else
+            return nil
+            #endif
         }
         #if XIAOMI_BETA
         if event == "diagnostic", let code = allowed("detail", lyraNegotiationCodes) {
@@ -458,6 +471,9 @@ final class DiagnosticsStore {
         if let data = try? Data(contentsOf: folder.appendingPathComponent("recent.json")), data.count <= 524_288,
            let saved = try? JSONDecoder().decode([Event].self, from: data) {
             events = Array(saved.suffix(300))
+            #if !VENDOR_BETA
+            events.removeAll { Self.huaweiSendRoutes.contains($0.code ?? "") }
+            #endif
             if let last = events.compactMap(\.run).max(), last > 0, last < Int.max { run = last + 1 }
         }
     }
@@ -695,7 +711,10 @@ final class DiagnosticsStore {
         for (_, prefix) in Self.snapshotKinds {
             let url = folder.appendingPathComponent(prefix + id + ".json")
             guard let data = try? Data(contentsOf: url), data.count <= 524_288,
-                  let saved = try? JSONDecoder().decode(Snapshot.self, from: data) else { continue }
+                  var saved = try? JSONDecoder().decode(Snapshot.self, from: data) else { continue }
+            #if !VENDOR_BETA
+            saved.events.removeAll { Self.huaweiSendRoutes.contains($0.code ?? "") }
+            #endif
             return saved
         }
         return nil

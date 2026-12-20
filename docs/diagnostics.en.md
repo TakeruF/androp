@@ -80,6 +80,8 @@ The beta can queue a receiver announcement (`huawei_nearby_coap_publish`). If a 
 
 ### Ordinary sending and receiving
 
+Only the vendor beta (`VENDOR_BETA`) records the selected Huawei Share candidate once it observes a valid stage after the send worker starts the connection process. `huawei_send_current` marks the current format, `huawei_send_legacy_seq` a legacy NON with `bType=0` and a valid sequence number, and `huawei_send_legacy_other` any other legacy format. Check the final state using events with the same transfer ID (`events[].transfer`). The selection is unknown if only discovery messages were sent or received, or if codes are missing or conflict. These codes cannot identify the OS version or confirm a successful connection, user approval on the phone or compatibility with devices running HarmonyOS 4.2.
+
 - The recipient picker records `picker_started`, `picker_found`, `picker_empty`, `picker_hidden` and `picker_ended`. Empty or hidden indicates the visible list at export or close. These events do not establish that a particular phone was present.
 
 - While receiving is enabled and idle, the beta observes sharing advertisements with duplicate filtering and renews the scan every 120 seconds. The observer yields to transfers, sleep and the ordinary picker. It does not initiate a connection or write anything to a phone. See `ble_nearby_listening`, `ble_nearby_listen_failed`, `ble_nearby_listen_end` and `ble_failure_*`. Repeated signals may be suppressed.

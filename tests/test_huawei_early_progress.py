@@ -7,7 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
 import huawei_runtime as runtime
@@ -22,12 +22,13 @@ FULL = dict(DONE, status='dfile_batch_completed', receiver_accepted=True, dfile_
 
 
 class EarlyProgress(unittest.IsolatedAsyncioTestCase):
-    async def simulate(self, final, *, previous=None, code=0, cancel=False, count=1, size=1, on_close=None):
+    async def simulate(self, final, *, previous=None, code=0, cancel=False, count=1, size=1, on_close=None,
+                       candidate=None, route=None, beta=True):
         engine = Mock(huawei_enabled=True, discovering=True, reset=AsyncMock())
         engine.update.side_effect = lambda session, state, **kw: session.update(state=state)
         share = runtime.HuaweiRuntime(engine, Mock())
         share.visible_peers = Mock()
-        share.peers['fixture'] = dict(brand='Huawei', kind='phone', host='fixture', port=1)
+        share.peers['fixture'] = candidate or dict(brand='Huawei', kind='phone', host='fixture', port=1)
         batch = SimpleNamespace(entries=[], name=b'fixture', count=count, size=size)
 
         def launch(command, **kwargs):
@@ -46,13 +47,16 @@ class EarlyProgress(unittest.IsolatedAsyncioTestCase):
             else:
                 publish(final)
             async def advance(_):
+                if route and isinstance(previous, dict) and previous.get('stage') in runtime.SEND_PHASES:
+                    share.emit.assert_called_once_with('diagnostic', detail=route, direction='send',
+                                                       transfer_id=engine.start_outgoing.call_args.args[0]['id'])
                 publish(final)
                 if cancel:
                     raise asyncio.CancelledError
             sleep.side_effect = advance
             return Mock(poll=Mock(side_effect=[None, code] if previous is not None else [code]))
 
-        with patch.object(sys, '_androp_vendor_beta', True, create=True), \
+        with patch.object(sys, '_androp_vendor_beta', beta, create=True), \
              patch.object(runtime, 'Processes') as processes, \
              patch.object(runtime, 'protocol') as protocol, \
              patch.object(runtime.subprocess, 'Popen', side_effect=launch), \
@@ -68,14 +72,32 @@ class EarlyProgress(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(share.senders)
             engine.reset.assert_awaited_once()
         outcome = engine.update.call_args.args[1]
+        diagnostics = list(share.emit.call_args_list)
+        if route:
+            self.assertEqual(diagnostics.pop(0), call('diagnostic', detail=route, direction='send',
+                                                      transfer_id=engine.start_outgoing.call_args.args[0]['id']))
         if outcome == 'failed':
-            share.emit.assert_called_once()
-            event = share.emit.call_args.kwargs
+            failed, = diagnostics
+            event = failed.kwargs
             self.assertEqual(event['detail'], 'huawei_send_failed')
             self.assertNotIn('sensitive', json.dumps(event))
             return event['phase'], event['failure_kind']
-        share.emit.assert_not_called()
+        self.assertFalse(diagnostics)
         return outcome
+
+    async def test_route_requires_worker_stage_and_is_reported_once_even_on_failure(self):
+        from test_huawei_discovery_legacy import HOST, LOCAL, mobile
+        with patch.object(sys, '_androp_vendor_beta', True, create=True):
+            peer, _, _ = runtime.decode_advertisement(mobile(mode=0, seqNo=7), HOST, LOCAL)
+        opening = {'stage': 'auth_opening'}
+        for previous in (None, b'{', opening):
+            self.assertEqual(await self.simulate(opening, previous=previous, code=-9, candidate=peer,
+                                                 route='huawei_send_legacy_other'), ('huawei_opening', 'other'))
+        self.assertEqual(await self.simulate(DONE, previous=opening, candidate=peer,
+                                             route='huawei_send_legacy_other'), 'complete')
+        for missing in (None, b'{', {'stage': 'unknown'}, {'stage': ['sensitive']}):
+            self.assertEqual(await self.simulate(missing, candidate=peer), ('waiting', 'other'))
+        self.assertEqual(await self.simulate(DONE, candidate=peer, beta=False), 'complete')
 
     async def test_abrupt_exit(self):
         for stage, phase in STAGES:

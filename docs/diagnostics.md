@@ -80,6 +80,8 @@ Mac 接收时，等待完成请求、保存文件、回复对方分开处理。�
 
 ### 日常收发
 
+仅厂商测试版（`VENDOR_BETA`）记录华为分享发送时实际选用的候选格式，且须在发送进程启动连接流程后观测到有效阶段。`huawei_send_current` 表示现行格式，`huawei_send_legacy_seq` 表示带有效序号的旧版 NON（`bType=0`），`huawei_send_legacy_other` 表示其他旧格式。请用同一传输 ID（`events[].transfer`）的事件核对最终状态。若仅收发了发现报文，或代码缺失、相互矛盾，所选格式未知。这些代码无法确定系统版本，也不能证明连接成功、用户已在手机界面确认或鸿蒙 4.2 实机兼容。
+
 - `picker_started`、`picker_found`、`picker_empty`、`picker_hidden` 和 `picker_ended` 记录发送窗口打开、有可选设备、没有设备、设备均被隐藏和窗口关闭。后两种列表状态在导出或关闭时记录，无法据此识别某一台手机。
 
 - 开启接收并处于空闲状态时，测试版持续观察华为分享蓝牙信号，合并重复通知，每 120 秒刷新一次。传输、睡眠和正常发送窗口优先。观察本身不会连接手机或写入数据。可查看 `ble_nearby_listening`、`ble_nearby_listen_failed`、`ble_nearby_listen_end` 和 `ble_failure_*`。

@@ -484,6 +484,10 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
     brand = 'Apple' if kind == 'computer' and os_types == ['2'] else 'Huawei'
     peer = {'id': identifier, 'host': host, 'port': port, 'name': name, 'brand': brand,
             'kind': kind, 'last': time.monotonic()}
+    if port is not None and getattr(sys, '_androp_vendor_beta', False) is True:
+        # Only decoded send candidates carry this bit. Never retain the sequence.
+        peer['legacy_seq'] = (value.get('bType') == 0 and not confirmable
+                              and type(value.get('seqNo')) is int and 0 <= value['seqNo'] <= 65535)
     if legacy:
         peer['legacy'] = True
         if nearby:
@@ -1824,12 +1828,28 @@ class HuaweiRuntime:
                 command += ['--peer-ip', peer['host'], '--port', str(peer['port']), '--network-lan', '--seconds', '60',
                             '--display-name', self.engine.name, '--output', str(output)]
                 if self.persistent: command += ['--identity-key', str(self.identity_path)]
-                if peer.get('legacy') and getattr(sys, '_androp_vendor_beta', False) is True:
+                beta = getattr(sys, '_androp_vendor_beta', False) is True
+                route = None
+                if peer.get('legacy') and beta:
                     # Legacy announcements and the receiver's opening use
                     # ProtocolV2 byte order. Keep this enabled for all three
                     # outgoing channels to the selected legacy endpoint.
                     command.append('--protocol-v2-identity')
+                    if type(peer.get('legacy_seq')) is bool:
+                        route = 'huawei_send_legacy_seq' if peer['legacy_seq'] else 'huawei_send_legacy_other'
+                elif beta and peer.get('legacy_seq') is False:
+                    route = 'huawei_send_current'
                 for path in snapshot_paths: command += ['--send-file', str(path)]
+
+                def read_progress():
+                    nonlocal state, route
+                    state = read_send_state(output, state, batch)
+                    # A known stage follows the worker's connection process launch.
+                    # It says nothing about whether the connection succeeded.
+                    if route and state.get('stage') in SEND_PHASES:
+                        detail, route = route, None
+                        self.emit('diagnostic', detail=detail, direction='send', transfer_id=session['id'])
+
                 child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                          start_new_session=True)
                 exit_code = None
@@ -1837,14 +1857,14 @@ class HuaweiRuntime:
                     children.append_group(child)
                     self.engine.update(session, 'waiting', count=batch.count, total=batch.size)
                     while (exit_code := child.poll()) is None:
-                        state = read_send_state(output, state, batch)
+                        read_progress()
                         if state.get('receiver_accepted'):
                             self.engine.progress(session, state.get('data_bytes_queued', 0), batch.size)
                         await asyncio.sleep(.2)
                 finally:
                     # Stop and reap the writer before the last read and directory cleanup.
                     children.close()
-                    state = read_send_state(output, state, batch)
+                    read_progress()
                     completed = send_done(state, batch, require_full=exit_code not in (None, 0))
                 if state.get('status') == 'receiver_declined_or_cancelled':
                     worker_failure = state

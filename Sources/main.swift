@@ -1803,6 +1803,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             // updateTransfer merges partial engine events with native state.
             // Record each progress observation once, after that merge.
             if event != "transfer" { diagnostics.record(value) }
+            if event == "diagnostic", let detail = value["detail"] as? String,
+               DiagnosticsStore.huaweiSendRoutes.contains(detail) { continue }
             #if XIAOMI_BETA
             // Keep Lyra diagnostics in the filtered store only. Legacy status
             // files copy the original detail and the advertised device name.
