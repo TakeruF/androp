@@ -227,6 +227,26 @@ def route_id(host, identity):
     return 'huawei:' + hashlib.sha256((host + '\0' + identity).encode()).hexdigest()
 
 
+@dataclass(repr=False)
+class _Delivery:
+    observation: tuple
+    fingerprint: bytes
+    retry: int = 0
+
+    def repeat_receipt(self, observation, fingerprint, first, now):
+        # A new picker can rediscover the same ID on the same clock tick.
+        if observation is not self.observation or fingerprint != self.fingerprint:
+            return False
+        # t2stack coap_client.c sets a 1–1.2 s initial timeout and two
+        # retries. CoAP doubles the interval. Allow one ACK per window,
+        # always measured from the original delivery, even if retry 1 was lost.
+        for attempt, (low, high) in enumerate(((1, 1.2), (3, 3.6)), 1):
+            if self.retry < attempt and first + low <= now <= first + high:
+                self.retry = attempt
+                return True
+        return False
+
+
 class Receiver:
     """Only a short-lived matching Share announcement permits a transport receipt."""
     def __init__(self, lifetime):
@@ -258,6 +278,7 @@ class Receiver:
                 or header[:2] != bytes([0x40 + len(header) - 4, 2])):
             return 'huawei_onehop_invalid', None
         try:
+            endpoint = _address(local).encode()
             module, identity, message = decode_frame(frame)
             if module != SHARE:
                 return 'huawei_onehop_other', None
@@ -269,17 +290,23 @@ class Receiver:
         except ValueError:
             return 'huawei_onehop_invalid', None
         self._expire(now)
-        if self._routes.get(host, (None,))[0] != route_id(host, identity):
+        observation = self._routes.get(host)
+        if observation is None or observation[0] != route_id(host, identity):
             return 'huawei_onehop_unmatched', None
         key = host, header[2:4]
-        if key in self._received:
-            return 'huawei_onehop_repeated', None
-        if len(self._received) >= 64:
-            return 'huawei_onehop_limited', None
-        self._received[key] = (None, now)
         # nStackX reports 2.01 on delivery to the module. This response must
         # not be confused with the separately authenticated StartServerOK.
         receipt = bytes([0x60 + len(header) - 4, 0x41]) + header[2:]
+        # Bind the MID to the local endpoint, token and exact service frame
+        # without retaining the message body or delivering it a second time.
+        fingerprint = hashlib.sha256(endpoint + b'\0' + header + frame).digest()
+        if key in self._received:
+            delivery, first = self._received[key]
+            repeat = delivery.repeat_receipt(observation, fingerprint, first, now)
+            return 'huawei_onehop_repeated', receipt if repeat else None
+        if len(self._received) >= 64:
+            return 'huawei_onehop_limited', None
+        self._received[key] = (_Delivery(observation, fingerprint), now)
         if control.iv is not None:
             return 'huawei_onehop_protected', receipt
         return ('huawei_onehop_start' if control.receiver == SERVER else 'huawei_onehop_reply'), receipt
