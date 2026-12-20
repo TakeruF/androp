@@ -5,6 +5,7 @@ Addresses, IDs, names, ports, sequence values, summary contents, remaining
 capability bits and times are synthetic. Matching legacy and current ports
 in the discovery tests are a test assumption.
 """
+import asyncio
 from pathlib import Path
 import sys
 import tempfile
@@ -120,8 +121,8 @@ class PuraDiscovery(unittest.TestCase):
 
 
 class PuraSelection(unittest.IsolatedAsyncioTestCase):
-    async def test_legacy_only_send_tracks_the_latest_service_port(self):
-        self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
+    def picker(self, beta=True):
+        self.enterContext(patch.object(sys, '_androp_vendor_beta', beta, create=True))
         self.enterContext(patch('engine.Keys'))
         self.enterContext(patch('engine.BookmarkAccess'))
         events = self.enterContext(patch('engine.emit'))
@@ -135,6 +136,10 @@ class PuraSelection(unittest.IsolatedAsyncioTestCase):
         engine.destination = self.enterContext(tempfile.TemporaryDirectory())
         selected = Path(engine.destination) / 'fixture.txt'
         selected.write_bytes(b'fixture')
+        return engine, selected, now, launch, events
+
+    async def test_legacy_only_send_tracks_the_latest_service_port(self):
+        engine, selected, now, launch, events = self.picker()
 
         # The same picker row must follow a new service port while still visible.
         for seq, port in ((7, 51437), (8, 62981)):
@@ -157,3 +162,57 @@ class PuraSelection(unittest.IsolatedAsyncioTestCase):
             for flag, expected in (('--peer-ip', HOST), ('--port', str(port))):
                 self.assertEqual(argv.count(flag), 1)
                 self.assertEqual(argv[argv.index(flag) + 1], expected)
+
+    async def prepared_send(self, beta, update, port, v2):
+        engine, selected, now, launch, _ = self.picker(beta)
+        share = engine.huawei
+        now.return_value = 10
+        share.datagram(record(legacy(seqNo=7, port=51437)))
+        row, = share.visible_peers()
+
+        # Run after selection, at the first await while snapshotting the file.
+        async def refresh():
+            now.return_value = 11
+            update(share, now)
+
+        pending = asyncio.create_task(refresh())
+        await engine.send(row['id'], [selected], row['name'], preserve_originals=True)
+        await pending
+        launch.assert_called_once()
+        argv = launch.call_args.args[0]
+        self.assertEqual(argv[argv.index('--peer-ip') + 1], HOST)
+        self.assertEqual(argv[argv.index('--port') + 1], str(port))
+        self.assertEqual('--protocol-v2-identity' in argv, v2)
+
+    async def test_refresh_during_preparation_uses_one_complete_route(self):
+        for beta in (False, True):
+            with self.subTest(beta=beta, mode='legacy'):
+                await self.prepared_send(beta, lambda s, _: s.datagram(record(legacy(seqNo=8, port=62981))),
+                                         62981, beta)
+            with self.subTest(beta=beta, mode='current'):
+                await self.prepared_send(beta, lambda s, _: s.datagram(record(CON_SHARE)), 2468, False)
+
+    async def test_preparation_keeps_selection_without_an_unambiguous_live_update(self):
+        def update(share, now):
+            if case == 'other host':
+                other = '192.168.30.4'
+                share.datagram(record(legacy(seqNo=8, port=62981, wlanIp=other), other))
+                return
+            if case == 'other kind':
+                share.datagram(record(legacy(seqNo=8, port=62981, type=17)))
+                return
+            if case != 'long copy':
+                share.datagram(record(CON_SHARE))
+            if case == 'ambiguous':
+                share.datagram(record(legacy(seqNo=9, deviceId='other')))
+            elif case in ('closed', 'reopened'):
+                share.engine.reset_scan_session()
+                share.engine.discovering = case == 'reopened'
+            elif case == 'disabled':
+                share.engine.huawei_enabled = False
+            else:
+                now.return_value = 21
+
+        for case in ('long copy', 'expired', 'other host', 'other kind', 'ambiguous', 'closed', 'reopened', 'disabled'):
+            with self.subTest(case=case):
+                await self.prepared_send(True, update, 51437, True)

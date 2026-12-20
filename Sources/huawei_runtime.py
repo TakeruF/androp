@@ -1770,6 +1770,7 @@ class HuaweiRuntime:
                           phase='preparing', failure_kind='busy')
             self.engine.update(session, 'failed', detail=t('This device or the receiver is busy. Please try again shortly.',
                                                          '此设备或接收服务正忙，请稍后重试。')); return
+        picker = self.engine.picker_token
         children = Processes(); self.senders[session['id']] = children
         state = {}
         completed = False
@@ -1807,6 +1808,18 @@ class HuaweiRuntime:
                                           '无法准备华为分享文件。请检查文件访问权限、可用磁盘空间及 DFile 协议限制。暂不支持文件夹、链接及同名文件。')) from None
                 snapshot_paths = [entry.path for entry in batch.entries]
                 self.engine.update(session, 'preparing', count=batch.count, total=batch.size, name=batch.name.decode('utf-8'))
+                # Snapshotting can outlast a discovery lease. Keep the selection
+                # unless the same picker has a fresh, unambiguous replacement.
+                if self.enabled and self._nearby_picker_active() and self.engine.picker_token is picker:
+                    self.visible_peers()
+                    latest = self.peers.get(peer_id)
+                    if (latest and latest is not peer and latest['id'] == peer_id
+                            and latest['host'] == peer['host'] and latest['kind'] == peer['kind']
+                            and peer['last'] <= latest['last'] <= time.monotonic()
+                            and type(latest['port']) is int and 1 <= latest['port'] <= 65535
+                            and not any(p['host'] == peer['host'] and p['id'] != peer_id
+                                        for p in (*self.peers.values(), *self.incoming_queries.values()))):
+                        peer = latest
                 command = ([sys.executable, '--huawei-send'] if getattr(sys, 'frozen', False) else [sys.executable, str(Path(__file__).with_name('engine.py')), '--huawei-send'])
                 command += ['--peer-ip', peer['host'], '--port', str(peer['port']), '--network-lan', '--seconds', '60',
                             '--display-name', self.engine.name, '--output', str(output)]
