@@ -70,12 +70,19 @@ WSS と HTTPS の両方がそこへ届くことを確認した。Android 16・17
 この組み合わせは検証用に作った。市販端末が 8084 を通知することや、
 端末から Mac へ無線で接続できたことを示す結果ではない。
 
+## 12月20日　同名ファイルの保持と再選択
+
+Android 17（API 37、16 KiB）で `VIVO_COMBINED=1` が終了コード 0。上記の 8084 の組み合わせとは別に、**通常ベータ**（1155、ポート指定なし）で PD2224 純正の交渉・送信要求と ZIP（100 MiB、空、MediaStore 13 バイト）を再生した。保存先の同名 3 件は全ケースで内容を保持。拒否（GET なし）と承認後の 2 MiB での中断では、元の 3 件だけが残った。承認後に全量取得すると 3 件を連番付きで追加保存し、再読込したサイズと SHA-256 が一致した。上表の各 status を確認し、完了通知への応答は模擬相手が返した。実機の共有画面での選択・初回認証・同一 LAN での双方完了は未確認。
+
+[再選択試験](../../tests/test_vivo_native_archive_handoff.py)では PD2224・X300 形式の制御文と ZIP を合成した。同じ受信エンジンで毎回候補を選び直し、前回の承認は無効。PD2224 形式の保存後、X300 形式の名前不一致・CRC 不一致では既存分を残して追加保存せず、再承認した正常分は保存できた。模擬相手が完了通知に応答せず切断した回は、Mac 側は `complete`、受領待ちは `closed` となった。
+
 ## 再現手順
 
 [仮想端末の準備](virtual-union/oem.md)に従い、同時に起動する仮想端末は 1 台とする。第 2 引数は `vivo_pd2224_dump.apk` のあるフォルダ。ConnBase 標本の場所は `VIVO_APK_DIR` で指定可能。既定は `/Applications/pcsuite.app/Contents/Resources/updateApk`。
 
 ```sh
 PYTHONPATH=tests build/sandbox-venv/bin/python -B -m unittest test_vivo_pc_guest test_vivo_connbase test_vivo_discovery test_vivo_pc_archive test_vivo_pc_transfer test_vivo_pc
+PYTHONPATH=tests:scripts/research build/sandbox-venv/bin/python -B -m unittest test_vivo_native_archive_handoff test_vivo_share_roundtrip
 bash scripts/research/virtual-union/oem.sh 37 build/lightweight-13907 vivo-pc
 bash scripts/research/virtual-union/oem.sh 36 build/lightweight-13907 vivo-pc
 # 組み合わせ試験では同じフォルダに iqoo_connbase_3080.apk を用意する。8084 が使用中なら試験は失敗する。
@@ -83,4 +90,4 @@ VIVO_COMBINED=1 bash scripts/research/virtual-union/oem.sh 36 build/lightweight-
 VIVO_COMBINED=1 bash scripts/research/virtual-union/oem.sh 37 build/lightweight-13907 vivo-pc
 ```
 
-最初のコマンドは純正 APK なしで検証側を点検する。後の 2 コマンドで初めて純正の処理を実行する。いずれも合成データのみを使用する。
+先頭の 2 コマンドは純正 APK 不要。以降は仮想端末で純正コードを実行する。入力はいずれも合成データのみ。
