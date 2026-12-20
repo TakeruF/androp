@@ -16,6 +16,14 @@
 | 待受 | 0x30ccc の StartListening が成功した後に 0x30cec の SendStartServerOkMsg。0x31230–0x31298 と 0x31354 は DMsgClient 宛 StartServerOK と port。0x3bf14 の候補は 63300–63427。0x2a45c–0x2a488 で読む。ここで決まるのは DMsg の接続先。 |
 | 承認と本体 | HwNearby の `j/c` 38–147、`j/h` 594–706 の acceptConnect と、一覧を見てからの HuaweiShare の `service/h` 91–128、`common/d` 3783–3824 は別段階。[DTCP 901 の調査](dtcp.md)に一覧、確認、完了条件を記載。 |
 
+### 初回接続で確認できる API の範囲
+
+HBN の `HwNearby/com/huawei/nearby/j/g.smali` 1984–1996 は `HwConnection.connectDevice` を呼ぶ。`native/HwConnection.java` 459–466 の戻り値 0 は引数検査後に `putMessage` を呼んだことを示すだけで、接続完了ではない。同 629–644 ではサービス不在時のキュー投入が失敗する場合もあり、0 は投入成功の保証でもない。後続の `handleConnect` は同 973–987 でサービスの `connect` を呼び、同 1338–1352 は初期化と状態更新のコールバックを転送する。`HwNearby/com/huawei/nearby/j/c.smali` 38–147 では初期化通知のモジュールと状態を確認して `acceptConnect` を呼ぶ。これはファイルごとのユーザー承認と別である。
+
+これらは端末側の静的な呼び出し箇所であり、初回本人確認における両端の完全な API 順序や、Mac から呼べる対向 API の証明ではない。`HwConnection` は Android の `Context` と `CommunicationManager` の Binder サービスに依存する（同 Java 337–355、699–706）。抽出済み Java だけでは macOS 用 SDK にならない。公開 DSoftBus の README は接続前の端末バインドと権限を必要とし、t2stack の README は発見・転送 API を説明するが、どちらも HBN の純正共有画面に接続する macOS の初回認証手順を示していない。
+
+`git grep -n 'Negotiation(' 56e79fd -- Sources scripts/research/huawei42 tests/test_huawei_onehop.py` では `Sources` に呼び出し元はなく、試験ドライバーとモック試験だけが見つかる。認証済みセッションを実際に提供できる正規インターフェースが確認できるまでは、到着通知や `connectDevice` の戻り値を本人確認の成功として扱えない。
+
 [Huawei の公開 Share Engine](https://developer.huawei.com/consumer/cn/share-kit/) は Android、Linux、Windows の統合と Bluetooth での発見・認証、P2P Wi-Fi による転送を案内する。[OneHop Kit の Linux 例](https://developer.huawei.com/consumer/en/codelab/onehopkit-device-linux/) は NFC と P2P を使う。今回の macOS から既存の LAN で純正アプリと初回セッションを作れる公開インターフェースは、調べた資料では確認できなかった。端末認証を代替する仕組み、Wi-Fi を切り替える操作、QR、スマホへの追加インストールはアプリに入れていない。
 
 ## アプリが扱う範囲
@@ -63,6 +71,26 @@ while read -r hash name; do cp "build/hbn-replay/$name" "$base/dmsg/"; done < sc
 build/sandbox-venv/bin/python -B scripts/research/huawei42/control_trial.py
 bash scripts/research/huawei42/dfile/run.sh --approve-combined-fixture
 ```
+
+## ベータ 14038 の転送試験
+
+2026-12-20 JST。対象は HBN 104.2.0.185 の HwNearby 4.2.0.019。以下の処理は、本人確認を済ませた同一の相手に結び付いた通信路がある場合に限る。通常のベータ版は初回接続を作れず、探索だけではこの処理を呼ばない。
+
+- **Mac から送る場合**　[送信処理](../../../Sources/huawei_dtcp.py)に `coap_dfile_tcp=True` の手順を追加した。DTCP 901 で両端の能力 1 と 3 を確認する。受信側がプレビューを受け取り、利用者の承認を示す `confirm` が届いてからファイル用ポートを要求する。`Negotiate` の番号と `DfileStartServerOk` がこの順にそろうと、呼び出し元が用意した同じ相手への転送を開始する。一般サービスのポートは使わない。[メモリ上の試験](../../../tests/test_huawei_hbn_send.py)と[接続済みストリームでの試験](../../../tests/test_huawei_hbn42_port.py)で拒否、容量不足、切断、異常な順序を確認した。
+- **スマホから送る場合**　確認した純正送信処理は PC 宛てに能力照会を省略する分岐を持つ。通常のファイル用待受要求は `dfileCreateSocketServerReq`。Mac 側の受信処理は従来の固定ポート手順を維持した。
+- **転送ライブラリの実行**　外部への通信を遮断した API 36 ゲストで、同一の 4.2 純正 DFile に対してループバックの 63128 を指定した。指定を追加しない場合は UDP、セッション作成前に純正の TCP 指定を行うと TCP の待受と接続受理を観測した。どちらも13バイトの試料を読み戻し、原本と一致した。Mac と実機の間の通信や純正共有画面の操作は含まない。
+
+根拠は ROM の `HwNearby/com/huawei/nearby/DTCP/session/` にある `SessionAbilityUtil` 179–212、350–365 行、`RecvSession` 3975–3990、4437–4472、7238–7385、7578–7789 行、`SendSession` 4552–4592、11250–11558 行と `SendSession$j` 535–567 行。Hmtp のモード 1 は、同梱 `libhmtp_jni.so` の送信側 0x8aac–0x8acc、受信側 0x8b2c–0x8b4c で `NSTACKX_DFileSetCapabilities(4, 4)` に対応する。
+
+### ポート交渉から受信ファイルまでの統合結果
+
+[追加試験](dfile/README.md#dtcp-901-のポート通知と-tcp-転送の追加試験)で、試験用 TLS 接続から `send_901` を呼び出した。対向の DTCP 制御は[試験ドライバー](combined/tcp_transfer.py)で再現した。制御メッセージはゲスト内の純正 DMsg1 を通し、ファイル本体は同じゲスト内の純正 DFile で送受信した。
+
+1. 受取拒否と容量不足の2件では、ファイル用の待受と転送が始まらなかった。
+2. 承認時は試験相手が選んだ 63128 を通知し、同じポートで TCP の待受と接続受理を確認した。試験側で選んだ値は固定で、スマホによる空きポートの割当は試していない。
+3. 3件の合計で DMsg1 の36メッセージを照合した。転送完了後に受信ファイルを読み戻し、13バイトの原本と一致した。SHA-256 は `dfc935044cbbecf8aad83eb9391e7d0be7fda9dc7dd51b34185b5a9e1246b193`。
+
+この試験は同一 LAN の物理端末間での初回接続、純正 DTCP の相手による受理、端末上の承認操作を含まない。
 
 ## ベータ 14036 の初回接続診断
 
