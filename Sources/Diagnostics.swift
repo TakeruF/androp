@@ -508,6 +508,14 @@ final class DiagnosticsStore {
                 }.suffix(32))
             }
             guard clocks[id, default: TransferClock(start: uptime)].observe(&entry, raw: value, at: uptime) else { return }
+            // The ACK can outlive the cancellation in the recent event ring.
+            if entry.phase == "cancelled", entry.lanStep == "receipt",
+               let previous = events.last(where: { $0.transfer == id }),
+               var saved = savedSnapshot(id), saved.receiptFailure == nil,
+               let failure = saved.interruptedReceiptFailure(in: [previous, entry]) {
+                saved.receiptFailure = failure
+                try? write(saved, to: folder.appendingPathComponent("cancelled-" + id + ".json"))
+            }
             if entry.code == "peer_platform", let major = entry.reportedAndroidMajor {
                 contexts[id]?.peerOS = "Android " + String(major)
                 contexts[id]?.peerModel = entry.reportedModel
@@ -590,6 +598,7 @@ final class DiagnosticsStore {
         var events: [Event]
         var host: DiagnosticHost?
         var surroundings: [Event]?
+        var receiptFailure: Event?
 
         // vivo_receive._receipt commits cancellation before replying to the
         // phone. Only that single ACK can fail after a fully saved interruption.
@@ -601,13 +610,31 @@ final class DiagnosticsStore {
                   let stop = events.dropLast().last, stop.event == "diagnostic", stop.code == "lan_trace",
                   stop.direction == "receive", stop.phase == "transferring",
                   stop.lanStep == "receipt", stop.lanOutcome == "cancelled",
-                  recent.dropLast().last == end, let reply = recent.last,
+                  let reply = receiptFailure ?? recent.last, reply.transfer == end.transfer,
+                  (recent.dropLast().last == end && recent.last == reply) ||
+                    (receiptFailure != nil && (recent.isEmpty || recent == [reply])),
                   reply.run == run, let offset = reply.offsetMs, offset >= finish,
                   reply.event == "diagnostic", reply.direction == "receive", reply.state == nil,
                   reply.code == "lan_trace", reply.phase == "cancelled", reply.lanStep == "receipt",
                   ["closed", "timeout", "failed"].contains(reply.lanOutcome) else { return nil }
             return reply
         }
+    }
+
+    // vivo_receive.stop commits the local refusal before sending it. The
+    // subsequent receive_failed has no direction and starts a new pending buffer.
+    private static func refusalFailure(in recent: [Event], context: Context?) -> Event? {
+        guard context?.direction == "receive", context?.peerBrand == "vivo",
+              let reply = recent.last, reply.event == "diagnostic", reply.code == "receive_failed",
+              reply.phase == "negotiate", reply.direction == nil, reply.state == nil, reply.errorType != nil,
+              let end = recent.dropLast().last, end.event == "transfer", end.state == "declined",
+              end.direction == "receive", let run = end.run, run > 0, reply.run == run,
+              let finish = end.offsetMs, let offset = reply.offsetMs, offset >= finish,
+              let decision = recent.dropLast(2).last, decision.code == "lan_trace", decision.direction == "receive",
+              decision.phase == "request", decision.lanStep == "approval", decision.lanOutcome == "declined",
+              let request = recent.dropLast(3).last, request.event == "transfer", request.state == "request",
+              request.direction == "receive" else { return nil }
+        return reply
     }
     // Wi-Fi cleanup finishes after the transfer snapshot has been frozen.
     // Keep that outcome with this operation even after recent.json rolls over.
@@ -728,20 +755,27 @@ final class DiagnosticsStore {
             // A reused ID may still have a snapshot of a different operation.
             // Detect aliases before requiring the store's canonical UUID form.
             let history = Dictionary(grouping: events) { Self.transferID($0.transfer) }
-            func operation(_ key: String) -> (events: [Event], context: Context?, receiptFailure: Event?)? {
+            func operation(_ key: String) -> (events: [Event], context: Context?, replyFailure: Event?)? {
                 guard Self.transferID(key) == key, id == nil || id == key else { return nil }
                 let frozen = id == nil ? savedSnapshot(key) : snapshot
                 let recent = history[key] ?? []
-                let related = frozen?.events ?? (id == nil ? recent : pending[key] ?? recent)
                 let context = frozen == nil ? contexts[key] : frozen?.context
+                let refusal = frozen == nil ? Self.refusalFailure(in: recent, context: context) : nil
+                let related = if refusal != nil {
+                    Array(recent.dropLast().suffix(150))
+                } else {
+                    frozen?.events ?? (id == nil ? recent : pending[key] ?? recent)
+                }
                 guard let last = related.last, context == nil || context?.transfer == key,
                       let direction = context?.direction ?? last.direction,
                       direction == "send" || direction == "receive" else { return nil }
-                let receiptFailure = frozen?.interruptedReceiptFailure(in: recent)
+                let replyFailure = refusal ?? frozen?.interruptedReceiptFailure(in: recent)
                 func matches(_ records: [Event]) -> Bool {
+                    // The cancellation may have rolled off one event before its saved ACK.
+                    if let replyFailure, records == [replyFailure] { return frozen?.receiptFailure == replyFailure }
                     guard let index = records.lastIndex(of: last), !records[..<index].contains(where: terminal),
                           records[(index + 1)...].allSatisfy({
-                              frozen != nil && ($0 == receiptFailure || Self.isFollowUp($0, after: last, direction: direction))
+                              $0 == replyFailure || (frozen != nil && Self.isFollowUp($0, after: last, direction: direction))
                           }) else { return false }
                     return records.allSatisfy {
                         $0.transfer == key && $0.run == last.run && ($0.direction == nil || $0.direction == direction) &&
@@ -757,17 +791,20 @@ final class DiagnosticsStore {
                         guard !fileManager.fileExists(atPath: folder.appendingPathComponent(prefix + key + ".json").path) else { return nil }
                     }
                 }
-                return (related, context, receiptFailure)
+                return (related, context, replyFailure)
             }
             if let id {
                 if let source = operation(id) {
                     report.context = source.context
-                    // Keep the ACK error visible without changing the frozen outcome.
-                    if let failure = source.receiptFailure {
+                    // Keep the reply error visible without changing the local outcome.
+                    if let failure = source.replyFailure {
+                        report.events = source.events
                         if report.events.count == 150 { report.events.remove(at: 8) }
                         report.events.append(failure)
                     }
-                    if let nearby = snapshot?.surroundings ?? surroundings[id], !nearby.isEmpty {
+                    // A failed refusal starts its own buffer after the request is over.
+                    if snapshot != nil || source.replyFailure == nil,
+                       let nearby = snapshot?.surroundings ?? surroundings[id], !nearby.isEmpty {
                         report.surroundings = nearby.filter(Self.isSurrounding)
                     }
                 } else {

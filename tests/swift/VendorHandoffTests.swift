@@ -52,6 +52,103 @@ struct VendorHandoffTests {
         return try JSONDecoder().decode(DiagnosticsStore.Report.self, from: data)
     }
 
+    private func declinedReceive() -> DiagnosticsStore {
+        let store = DiagnosticsStore(folder: folder)
+        func transfer(_ state: String) {
+            let files = state == "verifying" ? [] : ["private.txt"]
+            store.record(["event": "transfer", "id": id, "direction": "receive", "state": state])
+            store.recordContext(id: id, direction: "receive", state: state, filenames: files, count: 1,
+                                allTypesKnown: !files.isEmpty, brand: "vivo", kind: nil, apps: [])
+        }
+        func trace(_ step: String, _ outcome: String, _ phase: String) {
+            store.record(["event": "diagnostic", "transfer_id": id, "direction": "receive", "detail": "lan_trace",
+                          "phase": phase, "lan_step": step, "lan_outcome": outcome])
+        }
+        // LocalDecision.check_reply in test_vivo_pc_withdraw.py, from the validated offer onward.
+        transfer("verifying")
+        trace("file_offer", "ok", "verifying")
+        trace("approval", "start", "verifying")
+        transfer("request")
+        trace("approval", "declined", "request")
+        transfer("declined")
+        return store
+    }
+
+    private func refusalFailure(_ error: String) -> [String: Any] {
+        ["event": "diagnostic", "transfer_id": id, "detail": "receive_failed", "phase": "negotiate",
+         "error_type": error, "failure_kind": error == "TimeoutError" ? "timeout" : "disconnected",
+         "message": "private message", "device_identifier": peer]
+    }
+
+    @Test(arguments: ["ConnectionResetError", "TimeoutError"])
+    func refusalDeliveryFailureKeepsLocalFileDecision(_ error: String) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = declinedReceive()
+        let decision = try #require(try report(store, selected: id).outcomes?.first)
+        var other = refusalFailure("TimeoutError")
+        other["transfer_id"] = UUID().uuidString
+        store.record(other)
+        store.record(["event": "diagnostic", "detail": "picker_started"])
+        store.record(refusalFailure(error))
+        for source in [store, DiagnosticsStore(folder: folder)] {
+            let general = try report(source, selected: nil)
+            let pinned = try report(source, selected: id)
+            #expect(pinned.events == general.events.filter { $0.transfer == id })
+            #expect(pinned.events.compactMap(\.state) == ["verifying", "request", "declined"])
+            #expect(pinned.events.filter { $0.lanStep == "approval" }.compactMap(\.lanOutcome) == ["start", "declined"])
+            #expect(pinned.events.dropLast().last?.state == "declined")
+            #expect(pinned.events.last?.code == "receive_failed" && pinned.events.last?.errorType == error)
+            #expect(pinned.events.last?.phase == "negotiate" && pinned.events.last?.direction == nil)
+            #expect(pinned.surroundings == nil)
+            #expect(general.outcomes == pinned.outcomes)
+            if source === store {
+                #expect(pinned.outcomes == [decision])
+                #expect(pinned.context?.fileCount == 1 && general.recentTransfer?.fileCount == 1)
+            } else {
+                #expect(pinned.context == nil && general.recentTransfer == nil && pinned.outcomes == nil)
+            }
+        }
+        #expect(decision.result == "declined" && decision.lastStep == "approval" && decision.lastOutcome == "declined")
+        #expect(decision.savedCount == nil && decision.failureCode == nil && decision.failureKind == nil)
+    }
+
+    @Test(arguments: ["laterRun", "duplicate", "newRequest", "wrongPhase", "send"])
+    func unrelatedFailureCannotBorrowLocalDecision(_ conflict: String) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = declinedReceive()
+        var event = refusalFailure("ConnectionResetError")
+        if conflict == "send" { event["direction"] = "send" }
+        if conflict == "wrongPhase" { event["phase"] = "request" }
+        if conflict == "duplicate" { store.record(event) }
+        if conflict == "newRequest" {
+            store.record(["event": "transfer", "id": id, "direction": "receive", "state": "verifying"])
+        }
+        let source = conflict == "laterRun" ? DiagnosticsStore(folder: folder) : store
+        source.record(event)
+        let pinned = try report(source, selected: id)
+        let general = try report(source, selected: nil)
+        #expect(pinned.context == nil && pinned.outcomes == nil && general.outcomes == nil && general.recentTransfer == nil)
+        #expect(!pinned.events.contains { $0.state == "declined" })
+    }
+
+    @Test func interruptedReceiptSurvivesRecentEventRollover() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = cancelledReceive()
+        store.record(reply("closed"))
+        let original = try report(store, selected: id)
+        for count in 1...300 {
+            store.record(["event": "diagnostic", "detail": "picker_started"])
+            guard count >= 298 else { continue }
+            let restored = DiagnosticsStore(folder: folder)
+            let pinned = try report(restored, selected: id)
+            #expect(pinned.context?.savedCount == 2 && pinned.outcomes == original.outcomes, "after \(count)")
+            #expect(pinned.events == original.events, "after \(count)")
+            let general = try report(restored, selected: nil)
+            #expect(general.events.count == 300)
+            #expect(general.outcomes == (count == 298 ? original.outcomes : nil))
+        }
+    }
+
     @Test(arguments: ["closed", "timeout", "failed"])
     func interruptedReceiptKeepsSavedCancellationAndReplyFailure(_ fault: String) throws {
         defer { try? FileManager.default.removeItem(at: folder) }
