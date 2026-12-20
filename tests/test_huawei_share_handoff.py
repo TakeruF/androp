@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Delayed ordinary Share searches at the discovery / TCP handoff. No LAN traffic."""
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,8 @@ from unittest.mock import AsyncMock, Mock, patch
 from test_huawei_discovery_legacy import HOST, LOCAL, mobile, runtime
 from test_huawei_hbn_discovery import direct, with_mid
 from test_huawei_native_compat import record
-from test_huawei_onehop import START, announce
+from test_huawei_onehop import ID, START, announce
+from test_huawei_runtime import packet
 
 
 class ShareHandoff(unittest.IsolatedAsyncioTestCase):
@@ -25,11 +27,99 @@ class ShareHandoff(unittest.IsolatedAsyncioTestCase):
         self.share.listener, self.share.identity, self.share.port = Mock(), 'fixture', 12345
         self.send = self.enterContext(patch.object(self.share, 'send_datagram'))
         self.search = with_mid(mobile(serviceData='port:4444,'), 1)
+        self.current = with_mid(packet(deviceId=ID, capabilityBitmap=[192], serviceData='port:4444,'), 20)
 
     def deliver(self, at, packet):
         self.now.return_value = at
         self.send.reset_mock()
         self.share.datagram(record(packet))
+
+    def test_busy_receiver_can_answer_retry_under_matching_current_route(self):
+        self.engine.discovering = False
+        self.engine.busy = True
+        self.deliver(10, self.current)
+        self.send.assert_called_once_with(HOST, b'\x60\x00\x00\x14')
+        self.deliver(11, self.search)
+        self.send.assert_not_called()
+        self.engine.busy = False
+        self.share._awaiting_discovery = runtime._DiscoveryWait(HOST, Mock())
+        self.deliver(13.2, self.search)
+        self.send.assert_called_once()
+        host, reply = self.send.call_args.args
+        self.assertEqual((host, reply[:2]), (HOST, b'\x40\x02'))
+        fields = json.loads(reply.split(b'device_discover\xff')[1][:-1])
+        self.assertEqual((fields['bType'], fields['mode'], fields['serviceData']), (0, 10, 'port:12345,'))
+        self.assertFalse(self.share._legacy_pending)
+        self.share._awaiting_discovery.event.set.assert_not_called()
+        self.deliver(14, self.search)
+        self.send.assert_not_called()
+        route, = self.share._incoming_candidates(HOST)
+        self.assertEqual((route['port'], route['last'], route.get('legacy')), (4444, 10, None))
+        self.deliver(20, self.search)
+        self.send.assert_not_called()
+        self.assertFalse(self.share._incoming_candidates(HOST))
+
+    def test_retry_checks_receiver_state_before_throttling(self):
+        for start, current in ((10, False), (30, True)):
+            if current:
+                self.deliver(start, self.current)
+            with patch.object(self.engine, 'busy', True):
+                self.deliver(start + 1, self.search)
+            for owner, field, value in ((self.engine, 'trusted_only', True), (self.engine, 'scan_enabled', False),
+                                        (self.engine, '_observer_sleep', True), (self.engine, 'busy', True),
+                                        (self.share, 'active', object()), (self.share, 'listener', None)):
+                with self.subTest(current=current, field=field), patch.object(owner, field, value):
+                    self.deliver(start + 3, self.search)
+                    self.send.assert_not_called()
+            self.deliver(start + 3.1, self.search)
+            self.send.assert_called_once()
+
+    def test_retry_cannot_answer_another_device_on_the_same_address(self):
+        for start, current, other in ((10, False, 5), (30, True, 5), (50, True, 0)):
+            with self.subTest(current=current, other=other):
+                with patch.object(self.engine, 'busy', True):
+                    if current:
+                        self.deliver(start, self.current)
+                    self.deliver(start + 1, self.search)
+                    self.deliver(start + 2, mobile(mode=0, bType=other, deviceId='B', serviceData='port:4444,'))
+                self.deliver(start + 4, self.search)
+                self.send.assert_not_called()
+                self.assertFalse(self.share._legacy_pending)
+
+    def test_matching_fresh_route_cannot_extend_an_old_search(self):
+        for start, fresh in ((10, mobile(mode=0, serviceData='port:4444,')), (30, self.current)):
+            with self.subTest(start=start):
+                with patch.object(self.engine, 'busy', True):
+                    self.deliver(start, self.search)
+                    self.deliver(start + 5, fresh)
+                    self.deliver(start + 8, self.search)
+                self.deliver(start + 10, self.search)
+                self.send.assert_not_called()
+                route, = self.share._incoming_candidates(HOST)
+                self.assertEqual((route['port'], route['last']), (4444, start + 5))
+
+    def test_retry_near_expiry_cannot_schedule_another_con_on_a_later_reply(self):
+        with patch.object(self.engine, 'busy', True):
+            self.deliver(10, self.search)
+            self.deliver(15, mobile(mode=0, serviceData='port:4444,'))
+        self.deliver(19, self.search)
+        self.send.assert_called_once()
+        self.send.reset_mock()
+        self.now.return_value = 22
+        self.share._retry_legacy(22)
+        self.send.assert_not_called()
+
+    def test_current_route_must_match_search_port_and_device_kind(self):
+        for start, changes in ((10, dict(serviceData='port:5555,')), (30, dict(type=17))):
+            with self.subTest(start=start):
+                self.deliver(start, self.current)
+                search = mobile(**(dict(serviceData='port:4444,') | changes))
+                with patch.object(self.engine, 'busy', True):
+                    self.deliver(start + 1, search)
+                self.deliver(start + 4, search)
+                self.send.assert_not_called()
+                route, = self.share._incoming_candidates(HOST)
+                self.assertEqual((route['port'], route['kind'], route['last']), (4444, 'phone', start))
 
     def test_delayed_search_does_not_reverse_a_direct_port_change(self):
         for i, reply in enumerate((mobile(mode=10, serviceData='port:2468,'),

@@ -35,6 +35,7 @@ from received_files import mark_download
 IDENTITY = Path.home() / 'Library/Application Support/anDrop/Huawei/identity.pem'
 SHARE_CAPABILITY = 256  # OpenHarmony DSoftBus capability bit 8 (share).
 PEER_LIFETIME = 10
+LEGACY_RETRY_GRACE = 2
 # Native UDP passes through the Mac host's IPC pipe. A TCP opening can
 # overtake its discovery query by a few scheduler ticks.
 DISCOVERY_GRACE = .35
@@ -902,14 +903,16 @@ class HuaweiRuntime:
         self._expire_peers(peer['last'])
         previous = self.peers.get(peer['id'])
         legacy_direct = peer.pop('legacy_direct', False)
-        if peer.pop('legacy_port_query', False) and self._repeated_legacy(self._legacy_searches, data, peer['last']):
-            # A delayed NON can cross a port change or the switch to a saved
-            # direct reply. Answer only for a still-live matching endpoint,
-            # without renewing its lease, waking TCP or displacing a newer query.
-            if self._can_repeat_legacy_search(peer, previous):
-                self._answer_discovery(peer, previous, confirmable, legacy_query=True)
-            return
-        if legacy_direct and self._repeated_legacy(self._legacy_replies, data, peer['last']):
+        if peer.pop('legacy_port_query', False):
+            first = self._legacy_repeat_since(self._legacy_searches, data, peer['last'])
+            if first is not None:
+                # A current-format route can cover the same endpoint. Answer
+                # the NON without refreshing the route or waking TCP.
+                if peer['last'] - first < PEER_LIFETIME and self._can_repeat_legacy_search(peer, previous):
+                    self._answer_discovery(peer, previous, confirmable, legacy_query=previous.get('legacy', False),
+                                           search_started=first)
+                return
+        if legacy_direct and self._legacy_repeat_since(self._legacy_replies, data, peer['last']) is not None:
             # A retransmission can require an ACK even after its route was
             # superseded. It cannot refresh a peer or cancel a newer query.
             if confirmable:
@@ -1016,10 +1019,15 @@ class HuaweiRuntime:
             self.engine.publish_peers()
 
     def _can_repeat_legacy_search(self, peer, previous):
-        if (not previous or not previous.get('legacy') or previous.get('nearby_coap')
+        if (not previous or previous.get('nearby_coap') or not self._may_publish_nearby()
                 or previous['port'] != peer['port'] or previous['kind'] != peer['kind']):
             return False
         host, route, now = peer['host'], peer['id'], peer['last']
+        # A current-format announcement and a legacy search can coexist at
+        # one IP. Do not answer across formats if another ID owns a route.
+        if any(p['host'] == host and p['id'] != route and not (previous.get('legacy') and p.get('legacy'))
+               for p in self.peers.values()):
+            return False
         pending = self._legacy_pending.get(host)
         if pending and (pending[1] != route or pending[3]):
             return False
@@ -1029,7 +1037,7 @@ class HuaweiRuntime:
         return not any(entry.query_host == host and entry.route != route and now - entry.first_seen < PEER_LIFETIME
                        for entry in self._share_discoveries.values())
 
-    def _answer_discovery(self, peer, previous, confirmable, legacy_query):
+    def _answer_discovery(self, peer, previous, confirmable, legacy_query, *, search_started=None):
         legacy = peer.get('legacy', False)
         nearby = peer.get('nearby_coap', False)
         query_only = peer['port'] is None
@@ -1049,11 +1057,14 @@ class HuaweiRuntime:
                 if getattr(sys, '_androp_vendor_beta', False) is True and legacy_query:
                     # Some senders send only one NON query. Retry the CON
                     # publication once on loss, within the same peer lease.
-                    delay = 2 + secrets.randbelow(1001) / 1000
-                    self._legacy_pending[peer['host']] = (peer['last'] + delay, peer['id'], reply, nearby,
-                                                         self._may_publish_nearby())
-                    if len(self._legacy_pending) > 64:
-                        self._legacy_pending.pop(next(iter(self._legacy_pending)))
+                    due = peer['last'] + 2 + secrets.randbelow(1001) / 1000
+                    # A later direct reply may outlive the original search.
+                    # Include the scheduler's late allowance in the deadline.
+                    if search_started is None or due + LEGACY_RETRY_GRACE < search_started + PEER_LIFETIME:
+                        self._legacy_pending[peer['host']] = (due, peer['id'], reply, nearby,
+                                                             self._may_publish_nearby())
+                        if len(self._legacy_pending) > 64:
+                            self._legacy_pending.pop(next(iter(self._legacy_pending)))
                 if self.engine.discovering:
                     self.engine.scan_diagnostic('huawei_legacy_reply')
                 elif previous is None and not query_only:
@@ -1069,15 +1080,17 @@ class HuaweiRuntime:
                 entry.query_host = None
 
     @staticmethod
-    def _repeated_legacy(history, data, now):
-        # Each validated datagram includes the source, MID and payload.
-        # Searches, direct replies and HBN have independent bounds.
+    def _legacy_repeat_since(history, data, now):
+        # The source, MID and payload identify a copy. Keep suppressing it
+        # until a full quiet interval, but date replies from the first copy.
         key = hashlib.sha256(data).digest()
-        last = history.pop(key, None)
-        history[key] = now
+        prior = history.pop(key, None)
+        repeated = prior is not None and 0 <= now - prior[1] < PEER_LIFETIME
+        first = prior[0] if repeated else now
+        history[key] = first, now
         if len(history) > 128:
             history.pop(next(iter(history)))
-        return last is not None and 0 <= now - last < PEER_LIFETIME
+        return first if repeated else None
 
     def _share_discovery(self, data, now):
         # A delayed copy must not retire a newer sender or reopen a picker
@@ -1210,7 +1223,7 @@ class HuaweiRuntime:
             if now < due:
                 continue
             del self._legacy_pending[host]
-            if (now - due > 2 or not self.enabled or not self.engine.huawei_enabled
+            if (now - due > LEGACY_RETRY_GRACE or not self.enabled or not self.engine.huawei_enabled
                     or self.engine.busy or self.active is not None or self.listener is None):
                 continue
             if public and not nearby:
