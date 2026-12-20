@@ -187,3 +187,33 @@
 - **独立実装との対照**　HyperClix と NekoDrop のそれぞれで、一覧を双方向に照合し（1件・256件）、257件と提示前の転送開始を拒否。完了要求の ID も一致した。別試験で HyperClix とは鍵合意開始までの同期3例・交渉拒否2例と取消を確認。NekoDrop とは長さの異なる5種類の暗号化データを双方向に照合し、改変・途中切れを拒否した。
 
 GUI 操作・純正端末との認証・実機での送受信は未検証。旧版で報告された Xiaomi の失敗が解消したかは分からず、**4社8方向とも未確認**。既存の β版の公開・配布は行っていない。
+
+## 12月20日追記　同じ相手への再試行と、接続後に残る確認
+
+`3a0b729..5e0effe` の静的照合・合成試験・ループバック試験。**3社とも純正の共有画面で選んだ相手と、同じ LAN で双方が完了するところまでは未確認。**
+
+[送信先一覧](../../Sources/main.swift)を開いたままファイルを選び直すと、[終了した vivo・HONOR の探索を再開](../../Sources/native_discovery.py)できる。[合成試験](../../tests/test_vendor_picker_refresh.py)では後から現れた端末を検出し、有効な vivo 候補や接続応答待ちは維持した。表示後に選べるのは vivo の接続要求まで。
+
+### Mac → vivo　X300 Pro の PC Suite で「接続に同意」した後
+
+- **端末内の処理**　[手動同意の隔離試験](vivo-wlan-14023.md)ではサービス起動を要求し、`acceptConnection` を呼ぶ。[ConnBase の同意分岐](vivo_wlan_evidence.py#L86-L95)は保持中のソケットを `f1(1, …)` に渡して戻る。[同じクラスの `m0`](vivo-night-check.py#L116-L131) が `port` を転記するのは要求値 0 の組み立て時。これを同意返信のアップロード先には使えない。
+- **Mac の応答待ち**　[模擬接続](../../tests/test_vivo_suite_replies.py)で同意応答に比較用のポートを加えても、[判定](../../Sources/vivo_connbase.py)はどちらも `phone_accept`。変わるのはヒントの有無だけで、[本体](../../Sources/vivo_request.py)は最初の応答で接続を閉じ、次のフレームを読まなかった。[経路失効の試験](../../tests/test_vivo_request.py)では待機中と判定直前に元の経路を再確認し、失効後の同意を採用しなかった。
+- **次に確認する引き継ぎ**　[純正 Mac 版](vivo-mac-sharing.md)は接続結果の取得後もファイル管理の準備を待つ。未連携の Mac が、選んだ相手との正規認証を経て HTTPS の宛先・証明書の指紋・セッションを受け取り、受信者が今回の一覧を承認できる公開手段は未確認。[既存の連携を前提にする処理](../../Sources/vivo_srp.py)と[承認済みアップロード](../../Sources/vivo_pc_upload.py)は本体から呼ばれない。
+- **送信関数単体**　[承認済みの模擬相手](../../tests/test_vivo_upload_session.py)では、分解形で USTAR の名前欄を超えるファイルも、NFC で収まれば一覧・TAR・受領名が一致した。一覧拒否なら本体を送らない。一覧への空の応答だけでは本人の承認を確認できず、全量送出と受領名の一致だけでは端末での保存・再読込や双方完了を判定できない。
+
+### vivo → Mac　写真の一覧と保存後の中止
+
+- **一覧**　第3巡の上限（131,072文字）を超える提示にも、[X300 Pro 形式の二つの一覧と追加項目を検査](../../Sources/vivo_pc.py)して対応した。192 KiB 未満・500件までの制限は維持。[合成画像500件](../../tests/test_vivo_pc_compatibility.py)は承認後に保存・再読込が一致し、模擬相手から完了の受領応答が届いた。拒否時は取得しない。
+- **保存後**　[完了通知と中止が交差する試験](../../tests/test_vivo_receive_lifecycle.py)では、[受領待ち](../../Sources/vivo_receive.py)で同じタスクの中止（整数の 3）を受けると、保存済みの内容を残して中止を確定し、応答を試みる。返信が途切れても完了に戻さない。送出済みの完了通知を相手がどう扱ったかは不明。
+
+### HONOR → Mac　新しい許可で同じポートを使う
+
+- [探索要求の重複判定](../../Sources/honor_native.py)により、[A、B、A の複製の順に届く試験](../../tests/test_honor_responder.py)では B に返信し、複製で許可期限を延ばさない。
+- Mac が先に切断して TCP の `TIME_WAIT` が残ると、再許可してもポート使用中と誤判定していた。[本体の待受（TCP 5700）](../../Sources/honor_contact.py)に `SO_REUSEADDR` を指定した。[ループバック試験](../../tests/test_honor_contact_lifecycle.py)では初回に確保した空きポートを再使用し、新たな許可で初回要求まで届いた。別の待受があれば探索に返信せず、旧 ID の要求は停止する。保護応答・認証は未確認。
+- 純正 Mac 向けの[MagicOS 9 の案内](https://www.honor.com/cn/support/content/zh-cn15880301/)は超级工作台と同一 LAN を挙げる。アカウント不要とは判断できない。[MagicOS 10](https://www.honor.com/cn/support/content/zh-cn15886296/)は同一 LAN・同一アカウント・Bluetooth・Mac 版 1.0.1440 以降を案内する。これらは純正製品の条件で、anDrop の利用条件には加えていない。
+
+### Huawei 4.2　探索の再応答と OneHop の配送受領
+
+- [HBN 探索](../../Sources/huawei_runtime.py)では、[古い要求の複製](../../tests/test_huawei_hbn_discovery.py)が同じ IP の新しい相手を取り消さない。元の期限内で応答間隔を満たせば再度返信できるが、期限は延ばさない。
+- [OneHop の配送処理](../../Sources/huawei_onehop.py)は同じ探索記録・送信元・宛先・メッセージ ID・トークン・内容が揃う再送に限り、元の CoAP 2.01 ACK を再度依頼する。[初回 ACK を捨てる合成試験](../../tests/test_huawei_onehop_handoff.py)では初回から 1.1 秒後と 3.3 秒後に再依頼し、直後の複製は抑止した。実機の再送時刻や ACK 到達は未確認。
+- **配送受領から TCP の候補は生じず、認証やファイル承認には進まなかった。** [公開 Share Engine](https://developer.huawei.com/consumer/cn/doc/connectivity-guides/introduction-0000001062275178/) の説明は Android・Linux・Windows、Bluetooth 認証と Wi-Fi P2P が対象。既存 LAN 上で macOS から[共有モジュール登録・正規の初回認証を経て同じ相手の DMsg を得る手段](huawei42/onehop.md)は未確認。
