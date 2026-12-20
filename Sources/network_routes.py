@@ -11,6 +11,47 @@ class LANAddress:
     network: ipaddress.IPv4Network
 
 
+_PRIVATE_LANS = tuple(map(ipaddress.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+
+
+def single_private_link(links):
+    """Public LAN receivers must bind to one unambiguous physical interface."""
+    active = [x for x in links if re.fullmatch(r'en\d+', x.interface)
+              and x.network.prefixlen <= 30 and any(x.network.subnet_of(net) for net in _PRIVATE_LANS)]
+    return active[0] if len(active) == 1 else None
+
+
+def unique_link_source(address, link, links):
+    """Reject local addresses, broadcasts, and peers with overlapping routes."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    return (str(ip) == address and ip in link.network
+            and ip not in (link.network.network_address, link.network.broadcast_address)
+            and all(address != item.address for item in links)
+            and [item for item in links if ip in item.network] == [link])
+
+
+def wifi_channel(interface):
+    """Return current (channel number, CoreWLAN band) when available. No scan, SSID or BSSID lookup."""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        import objc
+        with objc.autorelease_pool():
+            objc.loadBundle('CoreWLAN', {}, scan_classes=False,
+                            bundle_path='/System/Library/Frameworks/CoreWLAN.framework')
+            client = objc.lookUpClass('CWWiFiClient').sharedWiFiClient()
+            link = client.interfaceWithName_(interface)
+            channel = link.wlanChannel() if link is not None else None
+            if channel is not None:
+                return int(channel.channelNumber()), int(channel.channelBand())
+    except Exception:
+        # Optional metadata can be unavailable under the sandbox or on Ethernet.
+        return None
+
+
 def private_ipv4(value):
     try:
         ip = ipaddress.ip_address(value)
@@ -40,9 +81,12 @@ def parse_interfaces(text):
     return [item for item in result if item.interface not in inactive]
 
 
+def interface_snapshot():
+    return subprocess.check_output(['/sbin/ifconfig', '-a'], text=True, stderr=subprocess.DEVNULL, timeout=3)
+
+
 def interfaces():
-    text = subprocess.check_output(['/sbin/ifconfig', '-a'], text=True, stderr=subprocess.DEVNULL, timeout=3)
-    return parse_interfaces(text)
+    return parse_interfaces(interface_snapshot())
 
 def lan_addresses(peer=None):
     return rank_addresses(interfaces(),peer)

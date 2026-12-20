@@ -2,11 +2,30 @@
 # Copyright (c) 2026 anDrop contributors
 import sys, unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
-from network_routes import parse_interfaces,rank_addresses,private_ipv4
+from network_routes import parse_interfaces,rank_addresses,private_ipv4,wifi_channel
 from engine import local_endpoint
 
 class RouteTests(unittest.TestCase):
+    def test_channel_band_uses_selected_interface_and_stays_optional(self):
+        objc = MagicMock()
+        client = objc.lookUpClass.return_value.sharedWiFiClient.return_value
+        selected = client.interfaceWithName_.return_value
+        radio = selected.wlanChannel.return_value
+        radio.channelNumber.return_value = 5
+        with patch.dict(sys.modules, objc=objc), patch.object(sys, 'platform', 'darwin'):
+            for band in (1, 3):
+                radio.channelBand.return_value = band
+                self.assertEqual(wifi_channel('en7'), (5, band))
+                client.interfaceWithName_.assert_called_with('en7')
+            selected.wlanChannel.return_value = None
+            self.assertIsNone(wifi_channel('en7'))
+            client.interfaceWithName_.side_effect = PermissionError
+            self.assertIsNone(wifi_channel('en7'))
+            selected.ssid.assert_not_called()
+            selected.bssid.assert_not_called()
+
     def setUp(self):
         self.text='''lo0: flags=1<UP,LOOPBACK,RUNNING>
     inet 127.0.0.1 netmask 0xff000000

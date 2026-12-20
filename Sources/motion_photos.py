@@ -8,11 +8,13 @@ Apple metadata and remuxing in the bundled native helper, without Photos access.
 """
 import asyncio
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import struct
 import sys
 from sandbox_files import bookmarks_for
@@ -570,10 +572,30 @@ async def prepare_send(paths, workspace, target='android'):
     return [replacements.get(path, path) for path in paths if path not in consumed]
 
 
+async def _package_sha256(output):
+    """Hash staged resources in name order as name NUL, uint64-BE size, data."""
+    def open_resource(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    digest = hashlib.sha256()
+    for child in sorted(output.iterdir()):
+        with open(child, 'rb', opener=open_resource) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise MotionPhotoError('live_photo_invalid_bundle')
+            digest.update(os.fsencode(child.name) + b'\0' + struct.pack('!Q', info.st_size))
+            while block := stream.read(1024 * 1024):
+                digest.update(block)
+                await asyncio.sleep(0)
+            if stream.tell() != info.st_size:
+                raise MotionPhotoError('motion_photo_source_changed')
+    return digest.hexdigest()
+
+
 async def materialize_received(saved, diagnostic=None):
-    """Save Live Photo packages; consume OLive transport ZIPs after conversion."""
+    """Return all completion paths, keeping one save per input in case of interruption."""
     result = list(saved)
-    for item in saved:
+    for index, item in enumerate(saved):
         source = Path(item['path'])
         try:
             archive = is_olive_archive(source)
@@ -602,6 +624,10 @@ async def materialize_received(saved, diagnostic=None):
                 output = folder / 'photo.pvt'
                 await native('apple', still, video, output, timestamp)
                 (output / 'metadata.plist').write_bytes(plistlib.dumps({'PFVideoComplementMetadataVersionKey': '1'}))
+                if archive:
+                    # A consumed ZIP's digest cannot describe its replacement.
+                    staged = output.stat(follow_symlinks=False)
+                    digest = await _package_sha256(output)
                 # Every derived resource keeps the same quarantine as its source.
                 quarantine = _quarantine(source)
                 if quarantine:
@@ -618,8 +644,11 @@ async def materialize_received(saved, diagnostic=None):
                         continue
                 else:
                     raise MotionPhotoError('live_photo_name_collision')
-                result.append({'path': str(package), 'bytes': sum(p.stat().st_size for p in package.iterdir()),
-                               'kind': 'live_photo', 'original_path': str(source)})
+                if archive and not os.path.samestat(staged, package.stat(follow_symlinks=False)):
+                    raise MotionPhotoError('motion_photo_source_changed')
+                photo = {'path': str(package), 'bytes': sum(p.stat().st_size for p in package.iterdir()),
+                         'kind': 'live_photo'}
+                result.append(dict(photo, original_path=str(source)))
                 if diagnostic:
                     diagnostic('live_photo_converted')
                 if archive:
@@ -633,13 +662,14 @@ async def materialize_received(saved, diagnostic=None):
                         if diagnostic:
                             diagnostic('live_photo_cleanup_failed')
                     else:
-                        # Deleted transport files must not survive in the
-                        # completion event or persisted Finder history.
-                        result = [record for record in result if record.get('path') != item['path']]
+                        # A later cancellation or error leaves callers holding
+                        # saved, not the return value. Commit before yielding.
+                        saved[index] = dict(photo, sha256=digest)
+                        result[index] = None
         except asyncio.CancelledError:
             raise
         except (OSError, ValueError, KeyError, asyncio.TimeoutError):
             # Failed conversion keeps the received original and transfer success.
             if diagnostic:
                 diagnostic('live_photo_conversion_failed')
-    return result
+    return [record for record in result if record is not None]

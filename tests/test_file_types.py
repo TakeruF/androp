@@ -5,7 +5,7 @@ import unittest
 import subprocess
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
-from file_types import offer_mime_type
+from file_types import file_mime_type, offer_mime_type
 
 
 class OfferFileTypes(unittest.TestCase):
@@ -29,6 +29,7 @@ assert offer_mime_type(['fixture.pdf']) == 'application/pdf'
             '写真.JPG': 'image/jpeg', 'photo.png': 'image/png',
             'photo.HEIC': 'image/heic', 'movie.mp4': 'video/mp4',
             'sound.mp3': 'audio/mpeg', '書類.PDF': 'application/pdf',
+            'app.APK': 'application/vnd.android.package-archive',
             'note.txt': 'text/plain', 'archive.zip': 'application/zip',
             'word.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
             'sheet.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -40,6 +41,11 @@ assert offer_mime_type(['fixture.pdf']) == 'application/pdf'
         for filename, expected in cases.items():
             with self.subTest(filename=filename):
                 self.assertEqual(offer_mime_type([Path(filename)]), expected)
+
+    def test_unknown_file_fallback_is_specific_to_receiver(self):
+        for name in ('README', 'foo.bin', 'image.jpg.other', '.pdf'):
+            self.assertEqual(file_mime_type(name, fallback='application/octet-stream'), 'application/octet-stream')
+            self.assertEqual(offer_mime_type([name]), 'file/*')
 
     def test_batches_describe_every_file(self):
         cases = [
