@@ -276,10 +276,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         case let .selected(target, _, status): "\(target.address) · \(status.message)"
         }
     }
-    private var mayRequestVivo: Bool {
-        recipientPanel?.isVisible == true && engineReady && !trustedOnly && !busy &&
+    private var canUseVendorPicker: Bool {
+        engineReady && !trustedOnly && !busy &&
         !asleep && !terminating && !checkingLAN && !trial.running && !vendorSession.running &&
         !radioStage.running && !selectedFiles.isEmpty && outgoing.isEmpty && betaRadioAvailable
+    }
+    private var mayRequestVivo: Bool {
+        recipientPanel?.isVisible == true && canUseVendorPicker
     }
 
     private static func isPrivateAddress(_ address: String) -> Bool {
@@ -1057,10 +1060,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 catch { self.error = L("Could not access the shared files. Share them again.", "无法访问共享文件，请重新共享。"); showWindow(); return }
             }
         }
-        if !files.isEmpty { selectFiles(files); showRecipients() }
+        if !files.isEmpty { selectFiles(files) }
     }
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        selectFiles(filenames.map { URL(fileURLWithPath: $0) }); showRecipients(); sender.reply(toOpenOrPrint: .success)
+        selectFiles(filenames.map { URL(fileURLWithPath: $0) })
+        sender.reply(toOpenOrPrint: .success)
     }
     // Finder Services supplies the selected file URLs directly, before the
     // Share menu's Automatic format can render HEIC photos as metadata-free PNGs.
@@ -1071,7 +1075,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             return
         }
         selectFiles(urls, preserveOriginals: true)
-        showRecipients()
     }
     @objc func sleeping() {
         asleep = true
@@ -1422,18 +1425,27 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         for transfer in active { cancel(transfer) }
         if active.isEmpty && !wasRetrying { closeRecipients() }
     }
-    func showRecipients() {
+    func showRecipients(fileHandoff: Bool = false) {
         #if VENDOR_BETA
+        // The engine knows whether discovery is already open, even when the
+        // panel is hidden while Finder hands us the next selection.
+        let refresh = fileHandoff && canUseVendorPicker && vivoAttempt == nil
         clearDiscoveryRequests()
         vendorSession.stop(.busy)
         #endif
         stopRadioTrial()
         if recipientPanel?.isVisible != true {
-            clearPeers()
+            clearPeers(reopeningPicker: true)
             pickerLoggedCandidate = false
             logActivity("picker_started")
         }
+        #if VENDOR_BETA
+        var scan: [String: Any] = ["command": "scan", "value": true]
+        if refresh { scan["file_handoff"] = true }
+        command(scan)
+        #else
         command(["command": "scan", "value": true])
+        #endif
         if recipientPanel == nil {
             let panel = RecipientPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
             panel.title = L("Choose a Recipient", "选择接收设备"); panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.delegate = self
@@ -1555,10 +1567,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             if !outgoingActive { outgoing = []; selectedFiles = [] }
         }
     }
-    private func clearPeers() {
+    private func clearPeers(reopeningPicker: Bool = false) {
         #if VENDOR_BETA
         if !vivoTargets.isEmpty { vivoTargets = [] }
-        if vivoRequest != nil && !mayRequestVivo { clearVivoAttempt() }
+        if vivoRequest != nil && !(reopeningPicker ? canUseVendorPicker : mayRequestVivo) { clearVivoAttempt() }
         #endif
         peers = []; lastPeerUpdate = nil
         xiaomiUnionVisible = false
@@ -2143,6 +2155,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // a previous unsubmitted selection from being sent a second time.
         selectedFiles = []
         addFiles(urls, preserveOriginals: preserveOriginals)
+        #if VENDOR_BETA
+        if !selectedFiles.isEmpty && vivoAttempt == nil && vivoRequest != nil { vivoRequest = nil }
+        #endif
+        showRecipients(fileHandoff: true)
     }
     @objc func pickAndSend() {
         let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = true; panel.message = L("Choose files to send", "选择要发送的文件"); panel.prompt = L("Select", "选择")
@@ -2150,7 +2166,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let urls = panel.urls
         guard urls.contains(where: \.isFileURL) else { return }
         selectFiles(urls)
-        showRecipients()
     }
     func chooseDestination() {
         guard !busy else { return }

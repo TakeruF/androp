@@ -85,6 +85,8 @@ class BetaReceiverTests(unittest.TestCase):
                                                  attempt='e' * 32, confirmed=True))
                         connect.assert_awaited_once()
                         writer.close.assert_called_once()
+                        self.assertNotIn('error', [e['event'] for e in events],
+                                         'Engine.command failed while handling the Suite reply')
                         self.assertEqual([e['code'] for e in events if e['event'] == 'vivo_request_status'],
                                          ['connecting', 'sent', result])
                         self.assertEqual([e['detail'] for e in events if e['event'] == 'diagnostic'],
@@ -172,6 +174,7 @@ class BetaReceiverTests(unittest.TestCase):
         if value["command"] as? String == "huawei_size_decision" { sizeDecisions.append(value) }
         if value["command"] as? String == "honor_accept" { honorDecisions.append(value) }
         if value["command"] as? String == "vivo_accept" { vivoDecisions.append(value) }
+        if value["command"] as? String == "scan" { pickerScans.append(value) }
         if ["vivo_request", "vivo_request_cancel"].contains(value["command"] as? String ?? "") { vivoCommands.append(value) }
         if value["command"] as? String == "decision" { fileDecisions.append(value) }
         return true
@@ -181,6 +184,7 @@ class BetaReceiverTests(unittest.TestCase):
     var vivoCommands: [[String: Any]] = []
     var commandCount = 0
     var pickerVisible = false
+    var pickerScans: [[String: Any]] = []
     var fileDecisions: [[String: Any]] = []
     var sizeDecisions: [[String: Any]] = []
     var enabledCommands: [Bool] = []
@@ -193,8 +197,10 @@ class BetaReceiverTests(unittest.TestCase):
             for old, new in [
                 ('guard recipientPanel?.isVisible == true, receiving, engineReady else',
                  'guard pickerVisible, receiving, engineReady else'),
-                ('recipientPanel?.isVisible == true && engineReady && !trustedOnly',
-                 'pickerVisible && engineReady && !trustedOnly'),
+                ('recipientPanel?.isVisible == true && canUseVendorPicker',
+                 'pickerVisible && canUseVendorPicker'),
+                ('if recipientPanel?.isVisible != true {', 'if !pickerVisible {'),
+                ('private var showVivoRequest: Bool {', 'fileprivate var showVivoRequest: Bool {'),
                 ('recipientPanel?.isVisible != true && betaRadioAvailable',
                  '!pickerVisible && betaRadioAvailable'),
                 ('        NSApp.activate(ignoringOtherApps: true)\n        alert.window.makeKeyAndOrderFront(nil)',
@@ -208,8 +214,74 @@ class BetaReceiverTests(unittest.TestCase):
             ]:
                 self.assertEqual(source.count(old), 1, old)
                 source = source.replace(old, new)
+            # Exercise the real selectFiles, showRecipients and view predicate.
+            # Replace only window creation and activation after the scan command.
+            start = source.index('        if recipientPanel == nil {', source.index('    func showRecipients('))
+            end = source.index('        updateCompletedRecipientDismissal()', start)
+            source = source[:start] + '        pickerVisible = true\n' + source[end:]
+            tests = (ROOT / 'tests/ui/BetaReceiverTests.swift').read_text()
+            anchor = '        // A replacement while waiting cancels only the old request.'
+            self.assertEqual(tests.count(anchor), 1)
+            tests = tests.replace(anchor, r'''
+        do {
+            let next = file.deletingLastPathComponent().appendingPathComponent("next.pdf")
+            let initial = vivoCommands.count
+            func checkScan(_ handoff: Bool, _ action: () -> Void) {
+                let count = pickerScans.count
+                action()
+                precondition(pickerVisible && pickerScans.count == count + 1)
+                let scan = pickerScans[count]
+                precondition(scan["value"] as? Bool == true)
+                precondition(handoff ? scan["file_handoff"] as? Bool == true : scan["file_handoff"] == nil)
+            }
+            // The preceding real Suite refusal survives progress redisplay.
+            let refusal = vivoRequestMessage
+            checkScan(false) { showSendProgress() }
+            precondition(refusal != nil && vivoRequestMessage == refusal && panel.rootView.showVivoRequest)
+            checkScan(true) { selectFiles([next]) }
+            consume(Data("{\"event\":\"peers\",\"peers\":[],\"lan_signals\":[\"honor_rechecked\"]}\n".utf8))
+            precondition(selectedFiles == [next] && vivoRequestMessage == nil && !panel.rootView.showVivoRequest)
+            precondition(discoveryBrands == ["HONOR"] && lanDiscoveryHint != nil && visiblePeers.isEmpty)
+
+            show(target)
+            checkScan(true) { selectFiles([file]) }
+            precondition(vivoTargets == [target] && vivoCommands.count == initial)
+            pickerVisible = false
+            requestVivo(target)
+            precondition(vivoCommands.count == initial && vivoAttempt == nil)
+            pickerVisible = true
+            requestVivo(target)
+            guard let pending = vivoAttempt else { preconditionFailure("Missing explicit request") }
+            checkScan(false) { selectFiles([next]) }
+            try status(pending, "sent")
+            pickerVisible = false
+            checkScan(false) { selectFiles([file]) }
+            precondition(vivoAttempt == pending && vivoCommands.count == initial + 1)
+            try status(pending, "no_reply")
+            let timeout = vivoRequestMessage
+            pickerVisible = false
+            checkScan(false) { showSendProgress() }
+            precondition(timeout != nil && vivoRequestMessage == timeout)
+            pickerVisible = false
+            checkScan(true) { selectFiles([next]) }
+            try status(pending, "accepted")
+            precondition(vivoRequestMessage == nil && vivoAttempt == nil && selectedFiles == [next])
+
+            pickerVisible = false
+            trustedOnly = true
+            checkScan(false) { selectFiles([file]) }
+            trustedOnly = false
+            pickerVisible = false
+            otherReceiverRunning = true
+            checkScan(false) { selectFiles([file]) }
+            otherReceiverRunning = false
+            precondition(vivoCommands.count == initial + 1 && outgoing.isEmpty && transfers.isEmpty)
+            print("Picker handoff preserved pending requests and revealed HONOR")
+        }
+
+''' + anchor)
             host = stage / 'main.swift'
-            host.write_text(source + '\n' + (ROOT / 'tests/ui/BetaReceiverTests.swift').read_text())
+            host.write_text(source + '\n' + tests)
             radio = (LAB / 'apple-radio/Radio.swift').read_text()
             start = radio.index('        manager = CBPeripheralManager(')
             end = radio.index('\n    }', start)
@@ -315,4 +387,5 @@ extension Session {
             self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
             self.assertIn('HONOR discovery: explicit consent, no transfer', executed.stdout)
             self.assertIn('Beta receiver lifecycle passed', executed.stdout)
+            self.assertIn('Picker handoff preserved pending requests and revealed HONOR', executed.stdout)
             self.assertIn('vivo LAN: 6 replies, 4 PC candidates, separate Suite outcomes, no file sent', executed.stdout)

@@ -12,10 +12,12 @@ from lyra_discovery import LyraFlush, account_beta, account_device_tag
 from vendor_lan import LYRA_DESKTOP_TYPES, observe
 
 
-async def observe_honor_lan(*args, **kwargs):
+async def observe_honor_lan(*args, on_visibility, **kwargs):
     # The Xiaomi build ships no HONOR listener or contact handler.
     from honor_native import observe_honor_lan as listen
-    await listen(*args, **kwargs)
+    await listen(*args, on_visibility=on_visibility,
+                 on_complete=lambda session: on_visibility(session, frozenset(), completed=True),
+                 **kwargs)
 
 
 # A network reply can explain an empty destination list. It cannot establish
@@ -94,6 +96,8 @@ class NativeDiscovery:
         self._withdraw_timer = None
         self._generation = 0
         self._search = None
+        self._search_started = 0
+        self._honor_completed = None
         self._signals = {}
         self._honor_signals = frozenset()
         self._honor_contact = None
@@ -121,7 +125,7 @@ class NativeDiscovery:
         if self._lyra_only or self._search is None or signal is None:
             return
         first = signal not in self.signals()
-        # The listener is opened once per picker. Its failure lasts until
+        # The listener is opened once per search. Its failure lasts until
         # the next search, even after other observations have expired.
         self._signals[signal] = float('inf') if code in _PICKER_FAILURES else time.monotonic() + 20
         if first:
@@ -276,7 +280,20 @@ class NativeDiscovery:
                 and not engine.busy and not (engine.lan_check and not engine.lan_check.done())
                 and not (engine.trial and engine.trial.job and not engine.trial.job.done()))
 
-    def sync(self, *, rescan=False):
+    def _can_refresh_public(self):
+        # HONOR keeps listening after its active search. Keep the full
+        # backoff for an unstarted, interrupted or failed search.
+        engine = self.engine
+        if self._lyra_only or engine.vivo is None or engine.vivo_requester is None:
+            return False
+        from honor_native import _ATTEMPTS, _EXTRA_ATTEMPTS, _INTERVAL
+        # A pending connection has already consumed its row.
+        return ((self._honor_completed == self._search
+                 or time.monotonic() - self._search_started >= (_ATTEMPTS + _EXTRA_ATTEMPTS) * _INTERVAL)
+                and engine.vivo._watcher is None and engine.vivo_requester.job is None
+                and not engine.vivo.rows())
+
+    def sync(self, *, rescan=False, file_handoff=False):
         engine = self.engine
         registration = self._binding_generation() if self._account else None
         changed = registration != self._registration
@@ -300,9 +317,16 @@ class NativeDiscovery:
             self._search = None
             self._signals.clear()
             self._honor_signals = frozenset()
-        elif self._search is None:
+        elif self._search is None or (file_handoff and self._can_refresh_public()):
+            refreshing = self._search is not None
             self._generation += 1
             self._search = self._generation
+            if not self._lyra_only:
+                self._search_started = time.monotonic()
+            if refreshing:
+                self._signals.clear()
+                self._honor_signals = frozenset()
+                engine.publish_peers()
         # Outgoing Lyra scans use the same eligibility on every handoff.
         # The public session is only needed for the optional final query.
         if (rescan and self._lyra_only and lyra_picker
@@ -398,13 +422,26 @@ class NativeDiscovery:
             elif family == 'honor' and not self._lyra_only:
                 from honor_contact import HonorContact
 
-                def searching():
-                    return self.searching() if self._active.get(family) is owner else None
+                observed = None
 
-                def visibility(session, labels):
+                def searching():
+                    nonlocal observed
+                    session = self.searching() if self._active.get(family) is owner else None
+                    if session is not None and session != observed:
+                        # Interface setup can delay the first HONOR round.
+                        observed = session
+                        self._search_started = time.monotonic()
+                        self._honor_completed = None
+                    return session
+
+                def visibility(session, labels, *, completed=False):
                     # Diagnostics are throttled. UI changes must never wait for
                     # the next log entry, or apply to a newly opened picker.
-                    if session is not None and session == searching() and labels != self._honor_signals:
+                    if session is None or session != self._search or not current():
+                        return
+                    if completed:
+                        self._honor_completed = session
+                    if labels != self._honor_signals:
                         self._honor_signals = labels
                         self.engine.publish_peers()
 

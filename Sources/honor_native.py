@@ -391,9 +391,10 @@ class _Source:
 class _Search:
     """Ephemeral, per-picker evidence. No association with a BLE identity."""
 
-    def __init__(self, searching, on_visibility=None):
+    def __init__(self, searching, on_visibility=None, on_complete=None):
         self.searching = searching
         self.on_visibility = on_visibility
+        self.on_complete = on_complete
         self.session = self.link = self.token = self.advertisement = None
         self.phone_search = False
         self.generation = 0
@@ -414,12 +415,15 @@ class _Search:
             if self.on_visibility:
                 self.on_visibility(self.session, self.visible)
 
-    def stop(self):
+    def stop(self, *, completed=False):
         self.link = self.token = self.advertisement = None
         self.phone_search = False
         self.sources.clear()
         self.attempted.clear()
         self._publish()
+        # Closing, losing the route or failing to send is not a full search.
+        if completed and self.on_complete and self.sent_rounds == self.round >= _ATTEMPTS:
+            self.on_complete(self.session)
 
     def _next_recheck(self):
         if len(self.attempted) >= _MAX_RECHECKS:
@@ -445,7 +449,7 @@ class _Search:
             if session is not None:
                 self.generation += 1
                 self.link = link
-                self.round = 0
+                self.round = self.sent_rounds = 0
                 self.next_at = self.started = now
                 self.until = now + (_ATTEMPTS + _EXTRA_ATTEMPTS) * _INTERVAL
                 self.display_until = now
@@ -465,7 +469,7 @@ class _Search:
         waiting = 'honor_limited' in self.visible or 'honor_searching' in self.visible
         rounds = _ATTEMPTS + (_EXTRA_ATTEMPTS if waiting else 0)
         if now >= self.until:
-            self.stop()
+            self.stop(completed=True)
             return False
         queued = self._next_recheck()
         if queued is not None and max(now, queued[0]) + _REPLY_WINDOW > self.until:
@@ -476,7 +480,7 @@ class _Search:
                 return True
             # Allow a final in-flight recheck after a restriction is lifted.
             if now >= self.display_until and queued is None and not any(p.token for p in self.sources.values()):
-                self.stop()
+                self.stop(completed=True)
                 return False
         return queued is not None and queued[0] <= now
 
@@ -567,6 +571,7 @@ class _Search:
             note(action + '_failed')
             return
         if address is None:
+            self.sent_rounds += 1
             self.token = token
         else:
             peer.token = token
@@ -574,11 +579,11 @@ class _Search:
         note(action)
 
 
-async def observe_honor_lan(record, *, searching=None, on_visibility=None, responder=None):
+async def observe_honor_lan(record, *, searching=None, on_visibility=None, on_complete=None, responder=None):
     """Observe until cancelled, reporting fixed labels to a synchronous sink."""
     loop = asyncio.get_running_loop()
     last = {}
-    search = _Search(searching, on_visibility) if searching is not None else None
+    search = _Search(searching, on_visibility, on_complete) if searching is not None else None
 
     def note(code):
         now = loop.time()

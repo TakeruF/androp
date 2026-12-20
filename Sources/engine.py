@@ -1106,11 +1106,11 @@ class Engine:
                 and (not self.lan_check or self.lan_check.done())
                 and (not self.trial or not self.trial.job or self.trial.job.done()))
 
-    def _sync_receive_observer(self,completed=None,*,rescan=False):
+    def _sync_receive_observer(self,completed=None,*,rescan=False,file_handoff=False):
         if getattr(sys,'_androp_vendor_beta',False) is True:
             self.huawei.sync_nearby_visibility()
         if self.direct is not None:self.direct.sync()
-        if self.native_discovery is not None:self.native_discovery.sync(rescan=rescan)
+        if self.native_discovery is not None:self.native_discovery.sync(rescan=rescan,file_handoff=file_handoff)
         if self.lyra_receiver is not None:self.lyra_receiver.sync()
         if self.vivo is not None:
             self.vivo.sync(enabled=self._may_observe_receiver() and not self.trusted_only)
@@ -1868,10 +1868,13 @@ class Engine:
             elif command=='scan':
                 value=bool(obj.get('value'))
                 # A new file handoff can show the same, still-visible picker.
-                rescan=self.discovering and obj.get('value') is True and _xiaomi_beta()
+                reopening=self.discovering and obj.get('value') is True
+                rescan=reopening and _xiaomi_beta()
+                file_handoff=(reopening and not rescan and obj.get('file_handoff') is True
+                              and getattr(sys,'_androp_vendor_beta',False) is True)
                 if not value or not self.discovering:self.reset_scan_session()
                 self.discovering=value
-                self._sync_receive_observer(rescan=rescan)
+                self._sync_receive_observer(rescan=rescan,file_handoff=file_handoff)
             elif command=='lyra_refresh' and self.native_discovery is not None and self.discovering:
                 self.native_discovery.refresh_lyra()
             elif command=='subscribe':
