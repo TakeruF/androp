@@ -190,6 +190,102 @@ class InboundSelection(unittest.IsolatedAsyncioTestCase):
         writer.write.assert_not_called()
         self.client.assert_not_called()
 
+    async def stalled_selection(self, arrival, extra=()):
+        # A searches just once (0..2.7 s). Allow at 1 s, so the last
+        # observation at selection is 0.9 s and its lease ends at 15.9 s.
+        for n in range(4):
+            self.observe(n * 0.3)
+        first, = self.rows()[-1]
+        self.clock.return_value = 1
+        pending = [(n * 0.3, QUERY, SOURCE) for n in range(4, 10)]
+        pending.extend(extra)
+
+        def advance(at):
+            while pending and pending[0][0] <= at:
+                self.observe(*pending.pop(0))
+            self.clock.return_value = at
+            self.assertEqual(self.rows(), [[first], []])
+            self.assertEqual(self.progress(), ['waiting'])
+
+        async def connect(server):
+            advance(arrival)
+            peer = Mock()
+            peer.getsockname.return_value = (LINK.address, 10191)
+            return peer, (IP, 45000)
+
+        async def stalled(size):
+            advance(arrival + 10)
+            raise TimeoutError
+
+        self.accept.side_effect = connect
+        writer = Mock(wait_closed=AsyncMock())
+        stream = SimpleNamespace(readexactly=stalled)
+        self.enterContext(patch.object(asyncio, 'open_connection', return_value=(stream, writer)))
+        await self.allow(first['id'])
+        self.assertEqual(self.progress(), ['waiting', 'timeout'])
+        self.udp.sendto.assert_called_once()
+        self.assertEqual(self.udp.sendto.call_args.args[1], SOURCE)
+        writer.write.assert_not_called()
+        self.client.assert_not_called()
+        return first
+
+    async def test_single_burst_stays_consumed_at_11_5_seconds(self):
+        first = await self.stalled_selection(1.5)
+        self.assertEqual(self.rows(), [[first], []])
+
+    async def test_single_burst_stays_consumed_at_16_seconds(self):
+        first = await self.stalled_selection(6)
+        self.assertEqual(self.rows(), [[first], []])
+
+    async def check_second_phone(self, arrival):
+        source = ('192.168.88.41', 2200)
+        packet = QUERY.replace(b'abc123', b'abc456')
+        burst = [(5 + n * 0.3, packet, source) for n in range(10)]
+        first = await self.stalled_selection(arrival, burst)
+        self.assertEqual([row['address'] for row in self.rows()[-1]], [source[0]])
+        second, = self.rows()[-1]
+        self.assertNotEqual(first['id'], second['id'])
+        await self.allow(first['id'])
+        self.assertEqual(self.progress()[-1], 'expired')
+        # B's last query at 7.7 s controls its deadline, even when the
+        # timeout falls on the other side of A's original expiry.
+        self.clock.return_value = 22.699
+        self.app.vivo._expire()
+        self.assertEqual(self.rows(), [[first], [], [second]])
+        self.clock.return_value = 22.7
+        await self.allow(second['id'])
+        self.assertEqual(self.progress()[-2:], ['expired', 'expired'])
+        self.assertEqual(self.rows()[-1], [])
+        self.udp.sendto.assert_called_once()
+        self.client.assert_not_called()
+
+    async def test_second_phone_survives_frame_timeout_at_11_5_seconds(self):
+        await self.check_second_phone(1.5)
+
+    async def test_only_second_phone_survives_frame_timeout_at_16_seconds(self):
+        await self.check_second_phone(6)
+
+    async def test_new_search_at_selected_deadline_needs_a_new_allow(self):
+        first = await self.stalled_selection(6, [(15.9, QUERY, SOURCE)])
+        fresh, = self.rows()[-1]
+        self.assertNotEqual(first['id'], fresh['id'])
+        await self.allow(first['id'])
+        self.assertEqual(self.progress()[-1], 'expired')
+        self.udp.sendto.assert_called_once()
+        self.accept.side_effect = TimeoutError
+        await self.allow(fresh['id'])
+        self.assertEqual(self.progress()[-2:], ['waiting', 'timeout'])
+        self.assertEqual(self.udp.sendto.call_count, 2)
+        self.client.assert_not_called()
+
+    async def test_changing_either_sender_or_address_starts_a_separate_search(self):
+        other = ('192.168.88.41', 2200)
+        changed = QUERY.replace(b'abc123', b'abc456')
+        first = await self.stalled_selection(1.5, [(5, QUERY, other), (6, changed, SOURCE)])
+        rows = self.rows()[-1]
+        self.assertCountEqual([row['address'] for row in rows], [other[0], IP])
+        self.assertNotIn(first['id'], [row['id'] for row in rows])
+
     async def test_new_allow_rechecks_the_route_before_responding(self):
         await self.missed_selection(lambda: self.observe(29))
         fresh, = self.rows()[-1]

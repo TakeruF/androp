@@ -109,6 +109,7 @@ class VivoReceiver:
         self.enabled = False
         self._wake = asyncio.Event()
         self._queries = {}
+        self._selected = None
         self._targets = {}
         self._used = {}
         self._route_lost = False
@@ -177,13 +178,20 @@ class VivoReceiver:
         if sender is None or not _source(phone, link, links):
             return
         self._expire()
+        now = time.monotonic()
+        selected = self._selected
+        # Consume the rest of the selected search against its original
+        # deadline. A repeat must neither extend it nor occupy another slot.
+        if (selected is not None and now < selected.expires
+                and (phone, sender, link) == (selected.phone, selected.sender, selected.link)):
+            return
         old = self._queries.get(phone)
         if old is not None and old.sender == sender and old.link == link:
-            old.expires = time.monotonic() + _TTL
+            old.expires = now + _TTL
             return
         if old is None and len(self._queries) >= _MAX_CANDIDATES:
             return
-        self._queries[phone] = _Query(secrets.token_hex(16), phone, sender, link, time.monotonic() + _TTL)
+        self._queries[phone] = _Query(secrets.token_hex(16), phone, sender, link, now + _TTL)
         self._publish(discovered=True)
 
     def sync(self, *, enabled):
@@ -523,6 +531,7 @@ class VivoReceiver:
         self._clear()
         sock = self._udp
         result = None
+        self._selected = item
         self._opening = asyncio.create_task(self._open(item, sock, allow_offer is True))
         try:
             result = await self._opening
@@ -541,11 +550,10 @@ class VivoReceiver:
         except _NETWORK_ERRORS as error:
             result = _failure(error)
         finally:
-            # A short frame timeout can occur while the original search is
-            # still fresh. Don't re-offer its trailing datagrams, or carry a
-            # queued prompt into a transfer or across a stop.
-            if (result == 'timeout' and self._available() and self._udp is sock
-                    and time.monotonic() >= item.expires):
+            self._selected = None
+            # Only a timeout on the same listener can release queued searches.
+            # Each keeps its own deadline from the last observation.
+            if result == 'timeout' and self._available() and self._udp is sock:
                 self._expire()
             else:
                 self._queries.clear()
