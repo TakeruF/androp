@@ -94,6 +94,11 @@ public final class Probe extends Activity {
         return "coap-pc";
     }
 
+    private Object lookup(String summary) throws Exception {
+        return Class.forName("com.huawei.nearby.controller.d").getMethod("g", String.class)
+                .invoke(null, summary);
+    }
+
     private void runCases() throws Exception {
         JSONObject packets;
         try (InputStream in = getAssets().open("packets.json")) {
@@ -105,10 +110,22 @@ public final class Probe extends Activity {
         check("14027", p, old, true, true, "missing-store-key");
         check("remove-summary-only", p, extension.replaceFirst("summary:[0-9A-F]{40},", ""), true, true, "missing-store-key");
         check("add-summary-only", p, extension.split(",")[0] + "," + old, true, true, "coap-pc");
+        String[] parts = extension.split(",", 2);
+        if (parts.length != 2 || !parts[0].matches("summary:[0-9A-F]{40}"))
+            throw new AssertionError("fixture shape");
+        String key = parts[0].substring(8);
+        Object advertised = null;
+        boolean reused = true;
         for (String label : new String[]{"publish", "reply", "query"}) {
             JSONObject current = packets.getJSONObject(label);
             if (!extension.equals(current.getString("extendServiceData"))) throw new AssertionError(label);
+            if (!p.getString("deviceId").equals(current.getString("deviceId")))
+                throw new AssertionError("fixture identity");
             check(label, current, extension, true, true, "coap-pc");
+            Object stored = lookup(key);
+            if (stored == null) throw new AssertionError("candidate absent");
+            if ("publish".equals(label)) advertised = stored;
+            else reused &= stored == advertised;
         }
         check("missing-ip", p, extension, true, false, "json");
         check("missing-extension", p, null, true, true, "json");
@@ -116,6 +133,25 @@ public final class Probe extends Activity {
         check("rssi-65", p, extension + ",rssi:-65", true, true, "peer");
         check("rssi-64", p, extension + ",rssi:-64", true, true, "coap-pc");
         check("unknown-rssi", p, extension + ",rssi:-127", true, true, "coap-pc");
+        results.append("roles=").append(reused ? "same" : "changed").append('\n');
+
+        // Use the post-control baseline. Missing input and rotation are separate trials.
+        Object prior = lookup(key);
+        if (prior == null) throw new AssertionError("baseline absent");
+        check("omit", p, parts[1], true, true, "missing-store-key");
+        Object retained = lookup(key);
+        results.append("omit=").append(retained == prior ? "same" : retained == null ? "gone" : "other")
+                .append('\n');
+        if (retained == null) check("restore", p, extension, true, true, "coap-pc");
+        prior = lookup(key);
+        String next = (key.startsWith("0") ? "1" : "0") + key.substring(1);
+        if (prior == null || lookup(next) != null) throw new AssertionError("rotation baseline");
+        check("rotate", p, "summary:" + next + "," + parts[1], true, true, "coap-pc");
+        Object fresh = lookup(next);
+        Object original = lookup(key);
+        if (fresh == null) throw new AssertionError("new candidate absent");
+        results.append("rotate=").append(original == null ? "gone" : original == fresh ? "alias"
+                : original == prior ? "both" : "other").append('\n');
     }
 
     @Override protected void onCreate(Bundle state) {
