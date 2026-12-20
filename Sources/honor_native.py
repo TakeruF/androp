@@ -368,6 +368,7 @@ class _Source:
     scope: str  # hint (observation only), peer or limited
     last_round: int  # latest correlated reply or restriction
     unanswered_get: bool = False
+    recovering_name: bool = False
     due: float | None = None
     token: bytes | None = None
     deadline: float = 0
@@ -473,6 +474,11 @@ class _Search:
         # screen is closed. Keep the remaining scheduled broadcasts while
         # the picker shows either hint. A GET never queues a direct check.
         waiting = 'honor_limited' in self.visible or 'honor_searching' in self.visible
+        # The first STA reply after a scope or role change can lack BtName.
+        # Give it the next scheduled broadcast, never a direct check by itself.
+        if not waiting and len(self.attempted) < _MAX_RECHECKS:
+            waiting = any(p.recovering_name and p.due is None and p.last_round == self.round
+                          for p in self.sources.values())
         rounds = _ATTEMPTS + (_EXTRA_ATTEMPTS if waiting else 0)
         if now >= self.until:
             self.stop(completed=True)
@@ -517,6 +523,8 @@ class _Search:
             return
         # A nearby receiver answering our GET says nothing about another
         # phone still in its send screen. Retire only this source's hint.
+        was_waiting = (address in self.phone_search if peer is None else
+                       peer.scope == 'limited' or peer.unanswered_get or peer.recovering_name)
         self.phone_search.discard(address)
         if peer is None and len(self.sources) + len(self.phone_search) >= _MAX_SOURCES:
             if not (limited or named) or not self._drop_hint():
@@ -542,7 +550,11 @@ class _Search:
             peer.scope = 'peer'
 
         # Even a nameless response can reveal a different device at this IP.
-        if not peer.observe_id(device, self.round) or not named:
+        consistent_id = peer.observe_id(device, self.round)
+        # A delayed nameless copy can cancel a queued check. Keep recovery
+        # until the actual attempt unless the ID becomes inconsistent.
+        if not consistent_id or not named:
+            peer.recovering_name = was_waiting and consistent_id and address not in self.attempted
             peer.due = peer.token = None
             peer.confirmed = False
         elif directed:
@@ -572,6 +584,7 @@ class _Search:
         else:
             peer = self.sources[address]
             peer.due = None
+            peer.recovering_name = False
             self.attempted.add(address)
             if not links or not _source(address, self.link, links):
                 note('lan_honor_recheck_failed')
