@@ -34,8 +34,10 @@ class DeviceSelection(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.app.command, dict(command='scan', value=False))
         await self.app.command(dict(command='scan', value=True))
 
-    async def observe(self, services, marker, *, source=SOURCE, **fields):
+    async def observe(self, services, marker, *, source=SOURCE, stamp=None, **fields):
         packet = mobile_reply(services=services, exposed=marker, **fields)
+        if stamp is not None:
+            packet = packet.replace(b'DATE:2026-12-19', b'DATE:' + stamp.encode('ascii'))
         with patch.object(asyncio.get_running_loop(), 'sock_recvfrom',
                           side_effect=[(packet, source), TimeoutError]):
             with self.assertRaises(TimeoutError):
@@ -49,6 +51,82 @@ class DeviceSelection(unittest.IsolatedAsyncioTestCase):
         await self.app.command(dict(command='vivo_request', id=row['id'], attempt='a' * 32,
                                     confirmed=confirmed))
         return [data['code'] for name, data in self.events if name == 'vivo_request_status'][-1]
+
+    async def test_older_probes_cannot_restore_a_withdrawn_row(self):
+        first, = await self.observe(SUITE, 'probe', stamp='2026-12-19 23:59:58')
+        self.assertEqual(await self.observe(SHARE, 'exposed', stamp='2026-12-19 23:59:59'), [])
+        self.assertEqual(await self.observe(SHARE, 'exposed', stamp='2026-12-20 00:00:01'), [])
+        for stamp in ('2026-12-19 23:59:58', '2026-12-20 00:00:00'):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(await self.observe(SUITE, 'probe', stamp=stamp), [])
+        fresh, = await self.observe(BOTH, 'probe', stamp='2026-12-20 00:00:02')
+        self.assertNotEqual(first['id'], fresh['id'])
+        self.assertEqual(await self.request(first), 'expired')
+        self.assertEqual(await self.request(fresh, confirmed=False), 'invalid')
+        self.connect.assert_not_called()
+
+    async def test_late_share_notice_cannot_hide_a_new_selection(self):
+        first, = await self.observe(BOTH, 'exposed', stamp='2026-12-19 10:00:01', kind='pad')
+        self.assertEqual(await self.observe(SHARE, 'exposed', stamp='2026-12-19 10:00:03', kind='pad'), [])
+        fresh, = await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:04', kind='pad')
+        rows = await self.observe(SHARE, 'exposed', stamp='2026-12-19 10:00:03', kind='pad')
+        self.assertEqual(rows, [fresh])
+        self.assertNotEqual(first['id'], fresh['id'])
+        self.assertEqual(await self.request(first), 'expired')
+        self.assertNotIn('2026-12-19', repr(self.events))
+        self.connect.assert_not_called()
+
+    async def test_duplicate_or_older_suite_does_not_extend_the_lease(self):
+        with patch.object(vivo_native, 'time') as clock:
+            clock.monotonic.return_value = 100
+            row, = await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:01')
+            selected = self.app.vivo.select(row['id'])
+            clock.monotonic.return_value = 102
+            self.assertEqual(await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:03'), [row])
+            renewed = self.app.vivo.select(row['id'])
+            self.assertGreater(renewed.expires, selected.expires)
+            self.assertTrue(self.app.vivo.is_current(selected))
+            clock.monotonic.return_value = 105
+            for stamp in ('2026-12-19 10:00:03', '2026-12-19 10:00:02'):
+                self.assertEqual(await self.observe(SUITE, 'probe', stamp=stamp), [row])
+                self.assertEqual(self.app.vivo.select(row['id']).expires, renewed.expires)
+            clock.monotonic.return_value = renewed.expires
+            self.assertIsNone(self.app.vivo.select(row['id']))
+        self.connect.assert_not_called()
+
+    async def test_same_second_switch_still_requires_a_new_handle(self):
+        stamp = '2026-12-19 10:00:01'
+        first, = await self.observe(SUITE, 'probe', stamp=stamp)
+        self.assertEqual(await self.observe(SHARE, 'exposed', stamp=stamp), [])
+        fresh, = await self.observe(BOTH, 'probe', stamp=stamp)
+        self.assertNotEqual(first['id'], fresh['id'])
+        self.assertEqual(await self.request(first), 'expired')
+        self.connect.assert_not_called()
+
+    async def test_only_connbase_dates_order_updates_while_hidden(self):
+        first, = await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:01')
+        self.assertEqual(await self.observe(SHARE, 'exposed', stamp='2026-12-19 10:00:02'), [])
+        self.assertEqual(await self.observe(BOTH, 'exposed', stamp='2026-12-19 10:00:04'), [])
+        for unsupported in ('2026-12-20', '2026-12-31 01:00:00+08:00', '2026-12-32 10:00:05'):
+            self.assertEqual(await self.observe(SHARE, 'exposed', stamp=unsupported), [])
+        self.assertEqual(await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:03'), [])
+        fresh, = await self.observe(SUITE, 'probe', stamp='2026-12-19 10:00:05')
+        self.assertNotEqual(first['id'], fresh['id'])
+        self.connect.assert_not_called()
+
+    async def test_crossed_share_notice_retires_only_its_own_source(self):
+        other = ('192.168.88.33', SOURCE[1])
+        first, = await self.observe(SUITE, 'probe', stamp='2030-01-01 10:00:01')
+        second = dict(source=other, deviceName='Other', deviceId='def456')
+        rows = await self.observe(BOTH, 'probe', stamp='2020-01-01 10:00:01', **second)
+        self.assertEqual(len(rows), 2)
+        crossed = await self.observe(SHARE, 'exposed', source=other, deviceName='Other',
+                                     stamp='2020-01-01 10:00:02')
+        self.assertEqual(crossed, [first])
+        self.assertEqual(await self.observe(SUITE, 'probe', stamp='2030-01-01 10:00:02'), [first])
+        self.assertEqual(await self.observe(BOTH, 'probe', stamp='2020-01-01 10:00:03', **second), [first])
+        self.assertEqual(await self.request(rows[1]), 'expired')
+        self.connect.assert_not_called()
 
     async def test_suite_returns_after_share_announcement_requires_fresh_manual_selection(self):
         self.assertEqual(await self.observe(SHARE, 'exposed'), [])

@@ -18,7 +18,8 @@ import subprocess
 import time
 import unicodedata
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from network_routes import (LANAddress, bind_interface, interfaces, single_private_link as _link,
                             unique_link_source as _source)
@@ -99,6 +100,8 @@ class SuiteTarget:
     link: LANAddress
     epoch: int
     expires: float
+    # Ordering metadata may change while the same manual selection is live.
+    stamp: datetime | None = field(default=None, compare=False)
 
 
 class VivoReceiver:
@@ -327,7 +330,7 @@ class VivoReceiver:
                 target = next(iter(self._targets.values()))
                 await self._valid_route(target, lambda: self._current(epoch) and target.phone in self._targets)
 
-    def _record_target(self, identity, phone, link, epoch, pc_id, *, notice=False, probe=False):
+    def _record_target(self, identity, phone, link, epoch, pc_id, *, notice=False, probe=False, stamp=None):
         if not self._current(epoch) or self._route_lost:
             return
         if self._prune_targets():
@@ -337,19 +340,33 @@ class VivoReceiver:
         expires = time.monotonic() + _TARGET_TTL
         if old and (old.sender, old.name, old.kind, old.link, old.pc_id) == (
                 identity.sender, identity.name, identity.kind, link, pc_id):
+            # Compare only this source's own dated advertisements. Same-second
+            # transitions are possible. Only the monotonic clock sets expiry.
+            if stamp is not None and old.stamp is not None and stamp < old.stamp:
+                return
+            latest = stamp or old.stamp
             if notice:
                 # Withdraw immediately. A scan notice neither consumes a manual
                 # request nor extends the previous Suite advertisement.
+                self._targets[phone] = replace(old, handle=None, stamp=latest)
                 if old.handle is not None:
-                    self._targets[phone] = replace(old, handle=None)
                     self.engine.publish_peers()
             elif old.handle is not None:
-                self._targets[phone] = replace(old, expires=expires)
+                if stamp is None or stamp != old.stamp:
+                    self._targets[phone] = replace(old, expires=expires, stamp=latest)
             elif probe:
                 # Only a full Suite probe can offer a new manual selection.
                 # Never restore an old handle, even during a pending connect.
-                self._targets[phone] = replace(old, handle='vivo:' + secrets.token_hex(16), expires=expires)
+                self._targets[phone] = replace(old, handle='vivo:' + secrets.token_hex(16),
+                                               expires=expires, stamp=latest)
                 self.engine.publish_peers()
+            elif latest != old.stamp:
+                self._targets[phone] = replace(old, stamp=latest)
+            return
+        if notice:
+            # A mismatched Share notice can revoke only its own source.
+            if old:
+                self._retire([old])
             return
         # Never redirect an existing prompt, even if a new reply reuses its
         # name or source. Keep the quarantine bounded by the picker row limit.
@@ -357,12 +374,12 @@ class VivoReceiver:
         if conflicts:
             self._retire(conflicts)
             return
-        if notice or phone in self._used or sender in self._used.values():
+        if phone in self._used or sender in self._used.values():
             return
         if len(self._targets) + len(self._used) >= _MAX_CANDIDATES:
             return
         self._targets[phone] = SuiteTarget('vivo:' + secrets.token_hex(16), identity.name, identity.kind,
-                                           phone, identity.sender, pc_id, link, epoch, expires)
+                                           phone, identity.sender, pc_id, link, epoch, expires, stamp)
         if self._target_monitor is None or self._target_monitor.done():
             self._target_monitor = asyncio.create_task(self._monitor_targets(epoch))
         self.engine.publish_peers()
@@ -488,13 +505,13 @@ class VivoReceiver:
             if source[1] == VIVO_DISCOVERY_PORT and _source(source[0], link, links):
                 observation = picker_update(data)
                 if observation:
-                    kind, probe, identity, notice = observation
+                    kind, probe, identity, notice, stamp = observation
                     self.engine.scan_diagnostic('lan_vivo_' + kind)
                     if probe:
                         self.engine.scan_diagnostic('lan_vivo_probe_reply')
                     if identity or (notice and source[0] in self._targets):
                         self._record_target(identity or notice, source[0], link, epoch, pc_id,
-                                            notice=notice is not None, probe=probe)
+                                            notice=notice is not None, probe=probe, stamp=stamp)
                     elif source[0] in self._targets:
                         # A subsequent mobile response at this address no longer
                         # offers a compatible PC Suite profile. Revoke the prompt.

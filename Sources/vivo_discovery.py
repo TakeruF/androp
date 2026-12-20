@@ -172,6 +172,17 @@ def _picker_shape(pairs):
     return shape
 
 
+def _picker_date(date):
+    # ConnBase 3080/3111 SSDPResponseMsg.getTime uses local time to the
+    # second. Other accepted DATE headers carry no ordering information.
+    if re.fullmatch(rb'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d', date):
+        try:
+            return datetime.fromisoformat(date.decode('ascii'))
+        except ValueError:
+            pass
+    return None
+
+
 def _response(packet, detailed, *, picker=False):
     if not packet.startswith(_RESPONSE) or not packet.endswith(b'\r\n'):
         return None
@@ -203,7 +214,8 @@ def _response(packet, detailed, *, picker=False):
         if kind == 'pc' or not (suite or share) or not shape.get('validServices'):
             return None
         profile = ('_pc_share' if share else '_pcsuite') if suite else '_share_only'
-        return kind + profile, shape.get('exposed', False), shape.get('suiteIdentity'), shape.get('shareNotice')
+        return (kind + profile, shape.get('exposed', False), shape.get('suiteIdentity'),
+                shape.get('shareNotice'), _picker_date(date))
     # VivoConnService 7.2.1 checks the actual decoded text before parsing
     # the JSON. Also require the matching top-level fields, never a name or
     # nested service record. No port in the response authorizes a connection.
