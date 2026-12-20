@@ -1,0 +1,40 @@
+{
+  "vivo": {
+    "CFBundleIdentifier": "com.vivo.pcsuite",
+    "CFBundleShortVersionString": "7.2.1",
+    "CFBundleVersion": "7.2.1",
+    "sha256": {
+      "Resources/vivoesService/VivoConnService/VivoConnService": "798df83749821aea1c9d85366354e1a585e9505feb25f37cb9f532d783f94211",
+      "Resources/app.asar/dist/electron/app-connection.js": "dbc7184724f303ea76dedd58eb74bdd71f1b91f7e5864287187417b836b20312",
+      "Resources/app.asar/dist/electron/child-window.js": "92787cbe3e71e780c3ce8ce80be211092149cc3f52eb0fa2d7f70cfb3c48a37e",
+      "Resources/app.asar/dist/electron/main.js": "a8dac5a73574af98543d3c59db3562a6c73966485710bc64e9857c349f7ae8fe"
+    }
+  },
+  "HONOR": {
+    "CFBundleIdentifier": "com.hihonor.hihonornote",
+    "CFBundleShortVersionString": "1.0.1633",
+    "CFBundleVersion": "1.0.1633",
+    "sha256": {
+      "OfficeCenter/HnOfficeCenter": "e2008b9485f66319e4a2f0cbba3e4ecb269d0beeeb87581e387d347620fe10c0",
+      "OfficeCenter/libhonorshare.dylib": "95d6a297788ce986ebc53ffc62ff36dba4b29eb685c23546631ce8319c5cfd71",
+      "OfficeCenter/libCoapResourceManager.dylib": "5feecdaaa1720d28664d1e11813339d27bf480147259b3b687a58f836242172c",
+      "OfficeCenter/plugins/libHonorFileShareServicePlugin.dylib": "2d0513256be6e0a749814efdeacbbc8943ebbb40f9af0c221cbf03fc6f83d0fd",
+      "OfficeCenter/libnstackx_dfile.dylib": "6342e23d4ee31e69b10226b7c66f93551c0f4d6a21ca056c9531c74e30971bc1",
+      "Resources/app.asar/dist/sdk/hnOfficeService.js": "0a17ad257f6dc95b3a6e596bb23dc8d4e1d55fc537afe06833b432c6edb4ef65"
+    }
+  },
+  "Xiaomi": {
+    "CFBundleIdentifier": "com.xiaomi.hyperConnect",
+    "CFBundleShortVersionString": "4.0.0",
+    "CFBundleVersion": "524",
+    "NSBonjourServices": [
+      "_lyra-mdns._udp."
+    ],
+    "sha256": {
+      "Resources/hyperconnect-addon/frameworks/HyperConnectSDK.framework/Versions/A/HyperConnectSDK": "40bc90f867b8f2a6ddb4f60ab24b9227ac6b0497720fdbe8ee26ab83c817aaf6",
+      "Resources/hyperconnect-addon/frameworks/micontinuity_sdk.framework/Versions/A/micontinuity_sdk": "fce84d12b2b8507a73d0a6966d41677781b7a455821465af37cd26ce68c4d12f",
+      "Resources/hyperconnect-addon/frameworks/miexpress.framework/Versions/A/miexpress": "660431606532e907a66694ee59af4b7e833f3f85a67b2c1214b7348253e6af98",
+      "Resources/app.asar/dist-electron/main.js": "b984fc873809e48e0fe00e2ed45a31cf3df2b454c6b1a7ed824d20a59d639f11"
+    }
+  }
+}

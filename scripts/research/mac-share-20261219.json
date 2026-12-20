@@ -1,0 +1,66 @@
+{
+  "vivo": {
+    "CFBundleIdentifier": "com.vivo.pcsuite",
+    "CFBundleShortVersionString": "7.2.1",
+    "CFBundleVersion": "7.2.1",
+    "sha256": {
+      "Resources/vivoesService/VivoConnService/VivoConnService": "798df83749821aea1c9d85366354e1a585e9505feb25f37cb9f532d783f94211",
+      "Resources/app.asar/dist/electron/app-connection.js": "dbc7184724f303ea76dedd58eb74bdd71f1b91f7e5864287187417b836b20312",
+      "Resources/app.asar/dist/electron/child-window.js": "92787cbe3e71e780c3ce8ce80be211092149cc3f52eb0fa2d7f70cfb3c48a37e",
+      "Resources/app.asar/dist/electron/main.js": "a8dac5a73574af98543d3c59db3562a6c73966485710bc64e9857c349f7ae8fe"
+    },
+    "extensions": {
+      "Resources/PlugIns/pcsuite_ex.appex": {
+        "CFBundleIdentifier": "com.vivo.pcsuite.pcsuite-ex",
+        "NSExtensionPointIdentifier": "com.apple.FinderSync"
+      },
+      "Resources/vdfs/vdfs.app/Contents/PlugIns/FileProviderExt.appex": {
+        "CFBundleIdentifier": "com.vivo.pcsuite.vdfs.fileproviderExt",
+        "NSExtensionPointIdentifier": "com.apple.fileprovider-nonui"
+      }
+    },
+    "comparison": {
+      "baseline": "mac-share-evidence.json",
+      "CFBundleShortVersionString": "7.2.1",
+      "CFBundleVersion": "7.2.1",
+      "changed": [],
+      "unchangedCount": 4
+    }
+  },
+  "HONOR": {
+    "CFBundleIdentifier": "com.hihonor.hihonornote",
+    "CFBundleShortVersionString": "1.0.1662",
+    "CFBundleVersion": "1.0.1662",
+    "sha256": {
+      "OfficeCenter/HnOfficeCenter": "d6a50249953d414025b34f9c3c242fd35a471a67b6f863c70fa75c78fd3af944",
+      "OfficeCenter/libhonorshare.dylib": "dacaf57c17770f8a09386720f16e05f962655936ef35e91f4861b76ce4283ebc",
+      "OfficeCenter/libCoapResourceManager.dylib": "e64e491a21923b8d9fdf91ff56cdd32099a788be54624f6f4285b8fc87cef036",
+      "OfficeCenter/plugins/libHonorFileShareServicePlugin.dylib": "2c8adb67914ccd7220a673d44d41375638d3ae1a7fa6cea52b30a59749d25f58",
+      "OfficeCenter/libnstackx_dfile.dylib": "bbaf34313f443d9df686cca3288214df844ba1efc4dcdd800c9035e8c482c20c",
+      "Resources/app.asar/dist/sdk/hnOfficeService.js": "0a17ad257f6dc95b3a6e596bb23dc8d4e1d55fc537afe06833b432c6edb4ef65"
+    },
+    "extensions": {
+      "PlugIns/notifextension.appex": {
+        "CFBundleIdentifier": "com.hihonor.hihonornote.notifextension",
+        "NSExtensionPointIdentifier": "com.apple.usernotifications.content-extension"
+      },
+      "PlugIns/shareextension.appex": {
+        "CFBundleIdentifier": "com.hihonor.hihonornote.shareextension",
+        "NSExtensionPointIdentifier": "com.apple.share-services"
+      }
+    },
+    "comparison": {
+      "baseline": "mac-share-evidence.json",
+      "CFBundleShortVersionString": "1.0.1633",
+      "CFBundleVersion": "1.0.1633",
+      "changed": [
+        "OfficeCenter/HnOfficeCenter",
+        "OfficeCenter/libhonorshare.dylib",
+        "OfficeCenter/libCoapResourceManager.dylib",
+        "OfficeCenter/plugins/libHonorFileShareServicePlugin.dylib",
+        "OfficeCenter/libnstackx_dfile.dylib"
+      ],
+      "unchangedCount": 1
+    }
+  }
+}
