@@ -729,6 +729,7 @@ class HuaweiRuntime:
         self._legacy_pending = {}
         self._legacy_replies = {}
         self._legacy_searches = {}
+        self._consumed_nearby_replies = {}
         self._legacy_sequence = None
         self._nearby_summary = None
         self._nearby_query_at = None
@@ -934,10 +935,21 @@ class HuaweiRuntime:
                 # the phone is searching, only its direct response qualifies.
                 if not confirmable:
                     self._nearby_fact('huawei_nearby_coap_non', peer['last'])
+                # The validated datagram includes wlanIp, MID and payload.
+                # A copy can outlive its listener but cannot answer a second
+                # TCP check or become a picker route. Never renew its expiry.
+                key = hashlib.sha256(data).digest()
+                if key in self._consumed_nearby_replies:
+                    if confirmable and self._may_publish_nearby():
+                        self.send_datagram(peer['host'], b'\x60\x00' + message_id)
+                    return
                 waiting = self._awaiting_discovery
                 if (waiting and waiting.host == peer['host'] and waiting.check_started is not None
                         and not waiting.event.is_set() and self._may_publish_nearby()
                         and 0 <= peer['last'] - waiting.check_started < DISCOVERY_GRACE):
+                    self._consumed_nearby_replies[key] = peer['last']
+                    if len(self._consumed_nearby_replies) > 64:
+                        self._consumed_nearby_replies.pop(next(iter(self._consumed_nearby_replies)))
                     self._supersede_share_queries(peer['host'], peer['id'])
                     waiting.response = dict(peer, port=None)
                     waiting.event.set()
@@ -1275,6 +1287,9 @@ class HuaweiRuntime:
             self._nearby_scan = None
 
     def _expire_peers(self, now):
+        if self._consumed_nearby_replies:
+            self._consumed_nearby_replies = {k: at for k, at in self._consumed_nearby_replies.items()
+                                             if 0 <= now - at < PEER_LIFETIME}
         for key, peer in list(self.peers.items()):
             if now - peer['last'] >= PEER_LIFETIME:
                 reply = peer.get('legacy_reply')
@@ -1411,6 +1426,7 @@ class HuaweiRuntime:
                         self.incoming_queries.clear()
                         self._legacy_replies.clear()
                         self._legacy_searches.clear()
+                        self._consumed_nearby_replies.clear()
                         self.responses.clear()
                         self.legacy_announcement = None
                         self.nearby_announcements.clear()
