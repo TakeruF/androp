@@ -2,13 +2,16 @@
 """Pura 70 (ADY-AL10, 7.0.0.130 SP6) discovery shapes, offline.
 
 Addresses, IDs, names, ports, sequence values, summary contents, remaining
-capability bits and times are synthetic. Equal ports are a test assumption.
+capability bits and times are synthetic. Matching legacy and current ports
+in the discovery tests are a test assumption.
 """
+from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from test_huawei_discovery_legacy import HOST, LOCAL, runtime
+from test_huawei_discovery_legacy import Engine, HOST, LOCAL, runtime
 from test_huawei_hbn_discovery import with_mid
 from test_huawei_native_compat import active_sender_reply, record
 from test_huawei_onehop import EXT, ID, wire
@@ -16,8 +19,8 @@ from test_huawei_onehop import EXT, ID, wire
 
 # Addressed mode 1 without coapUri. Only legacy NON carried SHARE in h6d/e.
 # Both legacy NON and current CON carried SHARE in h6public1/2.
-def legacy(**fields):
-    raw = active_sender_reply(bType=0, devicename='Legacy', serviceData='port:2468,',
+def legacy(*, port=2468, **fields):
+    raw = active_sender_reply(bType=0, devicename='Legacy', serviceData=f'port:{port},',
                               extendServiceData=EXT, **fields)
     return b'\x50' + raw[1:]
 
@@ -114,3 +117,43 @@ class PuraDiscovery(unittest.TestCase):
 
     def test_share_con_repeat_after_legacy_renews_one_candidate(self):
         self.late_repeat_after_non(CON_SHARE)
+
+
+class PuraSelection(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_only_send_tracks_the_latest_service_port(self):
+        self.enterContext(patch.object(sys, '_androp_vendor_beta', True, create=True))
+        self.enterContext(patch('engine.Keys'))
+        self.enterContext(patch('engine.BookmarkAccess'))
+        events = self.enterContext(patch('engine.emit'))
+        now = self.enterContext(patch.object(runtime, 'time')).monotonic
+        launch = self.enterContext(patch.object(runtime.subprocess, 'Popen', side_effect=ConnectionRefusedError))
+        engine = Engine()
+        engine.read_state = Mock()
+        engine.discovering = True
+        engine.huawei.enabled, engine.huawei.local = True, LOCAL
+        engine.huawei.send_datagram = Mock()
+        engine.destination = self.enterContext(tempfile.TemporaryDirectory())
+        selected = Path(engine.destination) / 'fixture.txt'
+        selected.write_bytes(b'fixture')
+
+        # The same picker row must follow a new service port while still visible.
+        for seq, port in ((7, 51437), (8, 62981)):
+            now.return_value = 10 + seq
+            packet = with_mid(legacy(port=port, seqNo=seq), seq)
+            await engine.command(dict(command='huawei_datagram', **record(packet)))
+            engine.publish_peers()
+            row, = events.call_args.kwargs['peers']
+            self.assertEqual(row['id'], wire.route_id(HOST, ID))
+            self.assertTrue(engine.huawei.peers[row['id']]['legacy'])
+
+            launch.reset_mock()
+            await engine.command(dict(command='send', peer=row['id'], peer_label=row['name'],
+                                      paths=[str(selected)], bookmarks=['fixture']))
+            self.assertEqual(launch.call_count, 1)
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv.count('--huawei-send'), 1)
+            self.assertEqual(argv.count('--send-file'), 1)
+            self.assertEqual(argv.count('--network-lan'), 1)
+            for flag, expected in (('--peer-ip', HOST), ('--port', str(port))):
+                self.assertEqual(argv.count(flag), 1)
+                self.assertEqual(argv[argv.index(flag) + 1], expected)
