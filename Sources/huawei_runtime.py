@@ -208,6 +208,14 @@ class _DiscoveryObservation(ValueError):
         self.service, self.route, self.query = service, route, query
 
 
+@dataclass
+class _ShareDiscovery:
+    first_seen: float
+    query_host: str | None = None
+    route: str | None = None
+    observed: bool = False
+
+
 class _OneHopReceiver(onehop.Receiver):
     """Keep picker refreshes temporary, with one collision and receipt budget."""
     def clear(self):
@@ -219,10 +227,17 @@ class _OneHopReceiver(onehop.Receiver):
         self._public_routes = {host: entry for host, entry in self._public_routes.items()
                                if 0 <= now - entry[1] < self.lifetime}
 
-    def observe_public(self, host, route, now):
+    def observe_public(self, host, route, now, first_seen):
+        # Expire other hosts and receipts against the current clock, even
+        # when this query first arrived while publication was paused.
         self.observe(host, route, now)
         if self._routes.get(host) == (route, now):
-            self._public_routes[host] = (route, now)
+            self._routes[host] = self._public_routes[host] = (route, first_seen)
+
+    def can_repeat_public(self, host, route, now):
+        self._expire(now)
+        return (self._routes.get(host, (None,))[0] == route
+                and self._public_routes.get(host, (None,))[0] == route)
 
     def close_picker(self):
         # Restore only the original public timestamps. Closing the picker
@@ -708,6 +723,7 @@ class HuaweiRuntime:
         self._nearby_publish_at = self._nearby_check_at = float('-inf')
         self._nearby_facts = {}
         self._onehop = _OneHopReceiver(PEER_LIFETIME)
+        self._share_discoveries = {}
         self._onehop_query = None
         self._onehop_hint = None
         self._last_busy = float('-inf')
@@ -788,26 +804,36 @@ class HuaweiRuntime:
                                                                  allow_nearby=shape is not None)
         except _DiscoveryObservation as observation:
             host = obj['host']
+            now = time.monotonic()
+            if shape is not None:
+                self.sync_nearby_visibility()
             if observation.query:
-                # A validated request supersedes another ID's query on this
-                # host, even if we cannot reply. Never replace it with HBN
-                # or change the lifetime of an independently advertised port.
-                pending = self._legacy_pending.get(host)
-                if pending and pending[1] != observation.route:
-                    del self._legacy_pending[host]
-                prior = self.incoming_queries.get(host)
-                if prior and prior['id'] != observation.route:
-                    del self.incoming_queries[host]
+                query, repeated = self._share_discovery(data, now)
+                if repeated and query.query_host != host:
+                    return
+                if not repeated:
+                    self._supersede_share_queries(host)
+                    query.query_host, query.route = host, observation.route
+                    # Only the first copy can retire another ID's query or
+                    # CON. Never touch an independently advertised port.
+                    pending = self._legacy_pending.get(host)
+                    if pending and pending[1] != observation.route:
+                        del self._legacy_pending[host]
+                    prior = self.incoming_queries.get(host)
+                    if prior and prior['id'] != observation.route:
+                        del self.incoming_queries[host]
             if shape is None:
                 return
-            now = time.monotonic()
             if observation.args[0]:
                 self._nearby_fact(observation.args[0], now)
-            self.sync_nearby_visibility()
             if not self._may_publish_nearby():
                 return
             if observation.query:
-                self._onehop.observe_public(host, observation.route, now)
+                if not query.observed:
+                    self._onehop.observe_public(host, observation.route, now, query.first_seen)
+                    query.observed = True
+                if repeated and not self._onehop.can_repeat_public(host, observation.route, now):
+                    return
                 if self._reply_due(host, 0, now):
                     reply = self.legacy_packet(host, discovering=False, onehop_reply=True)
                     # A business-0 CON may predate public visibility. Both
@@ -821,6 +847,10 @@ class HuaweiRuntime:
                     self.send_datagram(host, reply)
                 return
             if observation.route and self._current_onehop_scan(self._onehop_query, now):
+                _, repeated = self._share_discovery(data, now)
+                if repeated:
+                    return
+                self._supersede_share_queries(host, observation.route)
                 changed = not self.onehop_visible()
                 self._onehop.observe(host, observation.route, now)
                 self._onehop_hint = (self.engine.picker_token, now)
@@ -878,6 +908,7 @@ class HuaweiRuntime:
                 if (waiting and waiting.host == peer['host'] and waiting.check_started is not None
                         and not waiting.event.is_set() and self._may_publish_nearby()
                         and 0 <= peer['last'] - waiting.check_started < DISCOVERY_GRACE):
+                    self._supersede_share_queries(peer['host'], peer['id'])
                     waiting.response = dict(peer, port=None)
                     waiting.event.set()
                     if confirmable:
@@ -901,6 +932,7 @@ class HuaweiRuntime:
             for key, item in list(self.peers.items()):
                 if item.get('nearby_coap') and item['host'] == peer['host']:
                     self.peers.pop(key)
+        self._supersede_share_queries(peer['host'], peer['id'])
         legacy_query = peer.pop('legacy_query', False)
         pending = self._legacy_pending.get(peer['host'])
         if pending and (not legacy_query or pending[1] != peer['id'] or pending[3] != nearby):
@@ -963,6 +995,28 @@ class HuaweiRuntime:
             if legacy:
                 self.engine.scan_diagnostic('huawei_legacy_peer')
             self.engine.publish_peers()
+
+    def _supersede_share_queries(self, host, route=None):
+        # Remember supersession even after a one-shot TCP query is consumed.
+        # A matching picker response can coexist with an active public route.
+        for entry in self._share_discoveries.values():
+            if entry.query_host == host and (not entry.observed or entry.route != route):
+                entry.query_host = None
+
+    def _share_discovery(self, data, now):
+        # A delayed copy must not retire a newer sender or reopen a picker
+        # route. The validated bytes include the source (wlanIp), MID and
+        # payload. A new MID or a different device reusing it is independent.
+        self._share_discoveries = {key: entry for key, entry in self._share_discoveries.items()
+                                   if 0 <= now - entry.first_seen < PEER_LIFETIME}
+        key = hashlib.sha256(data).digest()
+        if key in self._share_discoveries:
+            return self._share_discoveries[key], True
+        # Bound the history independently of service receipts and TCP peers.
+        if len(self._share_discoveries) >= 128:
+            self._share_discoveries.pop(next(iter(self._share_discoveries)))
+        entry = self._share_discoveries[key] = _ShareDiscovery(now)
+        return entry, False
 
     def _reply_due(self, host, business, now):
         route = host, business
@@ -1154,6 +1208,7 @@ class HuaweiRuntime:
 
     def _close_listener(self):
         self._onehop.clear()
+        self._share_discoveries.clear()
         self._onehop_query = self._onehop_hint = None
         self._legacy_pending.clear()
         self._legacy_sequence = None
