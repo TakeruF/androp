@@ -79,9 +79,13 @@ def _snapshot(files, archive, stopped):
     names = set()
     with archive.open('xb') as out:
         for path in files:
-            name = safe_name(path.name)
-            key = unicodedata.normalize('NFC', name).casefold()
-            if (name != path.name or key in names or len(name.encode()) > 100
+            original = safe_name(path.name)
+            canonical = unicodedata.normalize('NFC', original)
+            key = canonical.casefold()
+            # A decomposed Mac basename may fit USTAR only in NFC. Keep the
+            # original spelling whenever it fits, and use one name for JSON and TAR.
+            name = original if len(original.encode()) <= tarfile.LENGTH_NAME else canonical
+            if (original != path.name or key in names or len(name.encode()) > tarfile.LENGTH_NAME
                     or any(unicodedata.category(c) in ('Cc', 'Cf') for c in name)):
                 raise ValueError('Unsupported PC Suite file name')
             names.add(key)
