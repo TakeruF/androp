@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from test_huawei_discovery_legacy import Engine, HOST, LOCAL, mobile, runtime
 from test_huawei_native_compat import record
 from test_huawei_onehop import EXT, ID, START, announce
+from test_huawei_onehop_entry import service_post
 
 
 def direct(**changes):
@@ -293,7 +294,8 @@ class HbnDiscovery(unittest.TestCase):
         for mid, (owner, field, value) in enumerate((
                 (self.engine, 'busy', True), (self.engine, 'trusted_only', True),
                 (self.engine, '_observer_sleep', True), (self.engine, 'scan_enabled', False),
-                (self.share, 'active', object()), (self.share, 'listener', None))):
+                (self.share, 'active', object()), (self.share, 'listener', None),
+                (self.share, 'awaiting_enabled', True))):
             with self.subTest(field=field):
                 start = self.clock.monotonic.return_value
                 query = with_mid(announce(), mid)
@@ -384,6 +386,59 @@ class HbnDiscovery(unittest.TestCase):
         self.assertEqual(self.deliver(request), [])
         self.assertEqual(len(self.deliver(request, '192.168.30.4')), 1)
         self.assertEqual(len(self.share.responses), 64)
+        self.assert_no_tcp()
+
+    def fill_public_routes(self):
+        for suffix in range(4, 68):
+            host = f'192.168.30.{suffix}'
+            self.assertEqual(len(self.deliver(announce(wlanIp=host, coapUri=f'coap://{host}/device_discover'), host)), 1)
+
+    def test_full_table_retry_matches_selection_until_original_deadline(self):
+        self.assertFalse(self.engine.discovering)
+        self.fill_public_routes()
+        query = announce()
+        start = START.post(ID, LOCAL.address)
+        self.clock.monotonic.return_value = 11
+        initial = self.deliver(query)
+        self.assertEqual(self.deliver(start), [])
+        self.assertEqual(self.deliver(start, '192.168.30.4'), [('192.168.30.4', b'\x60\x41' + start[2:4])])
+        self.clock.monotonic.return_value = 19.9
+        full = self.deliver(query)
+
+        self.clock.monotonic.return_value = 20
+        recovered = self.deliver(query)
+        self.assertEqual(len(recovered), 1)
+        (host, reply), = recovered
+        self.assertEqual((host, reply[:2]), (HOST, b'\x50\x02'))
+        body = json.loads(reply.split(b'device_discover\xff', 1)[1][:-1])
+        self.assertEqual((body['bType'], body['mode']), (0, 10))
+        self.assertIn('summary:', body['extendServiceData'])
+        self.assertNotIn('seqNo', body)
+        self.assertEqual((initial, full), ([], []))
+
+        self.clock.monotonic.return_value = 20.9
+        self.assertEqual(self.deliver(query), [])
+        main = service_post(b'{"rev":"MainCtrl","payload":"fixture"}', 71)
+        self.assertEqual(self.deliver(main, '192.168.30.4'), [])
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_other', phase='discovery')
+        self.assertEqual(self.deliver(main), [])
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_mainctrl', phase='discovery')
+        self.assertEqual(self.deliver(start), [(HOST, b'\x60\x41' + start[2:4])])
+        self.clock.monotonic.return_value = 11 + runtime.PEER_LIFETIME
+        self.assertEqual(self.deliver(with_mid(start, 72)), [])
+        self.assert_no_tcp()
+
+    def test_full_table_query_cannot_resume_after_public_visibility_is_revoked(self):
+        self.fill_public_routes()
+        query = announce()
+        self.clock.monotonic.return_value = 11
+        self.assertEqual(self.deliver(query), [])
+        self.engine.trusted_only = True
+        self.share.sync_nearby_visibility()
+        self.engine.trusted_only = False
+        self.clock.monotonic.return_value = 12
+        self.assertEqual(self.deliver(query), [])
+        self.assertEqual(self.deliver(START.post(ID, LOCAL.address)), [])
         self.assert_no_tcp()
 
     def test_source_check_for_another_id_supersedes_a_deferred_query(self):

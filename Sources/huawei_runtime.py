@@ -228,6 +228,7 @@ class _ShareDiscovery:
     query_host: str | None = None
     route: str | None = None
     observed: bool = False
+    waiting_for_slot: bool = False
 
 
 class _OneHopReceiver(onehop.Receiver):
@@ -245,8 +246,11 @@ class _OneHopReceiver(onehop.Receiver):
         # Expire other hosts and receipts against the current clock, even
         # when this query first arrived while publication was paused.
         self.observe(host, route, now)
+        if host not in self._routes:
+            return False  # The table is full. Leave a matching resend eligible.
         if self._routes.get(host) == (route, now):
             self._routes[host] = self._public_routes[host] = (route, first_seen)
+        return True
 
     def can_repeat_public(self, host, route, now):
         self._expire(now)
@@ -929,7 +933,9 @@ class HuaweiRuntime:
                 return
             if observation.query:
                 if not query.observed:
-                    self._onehop.observe_public(host, observation.route, now, query.first_seen)
+                    query.waiting_for_slot = not self._onehop.observe_public(host, observation.route, now, query.first_seen)
+                    if query.waiting_for_slot:
+                        return
                     query.observed = True
                 if repeated and not self._onehop.can_repeat_public(host, observation.route, now):
                     return
@@ -1343,6 +1349,11 @@ class HuaweiRuntime:
         if self._may_publish_nearby():
             return
         self._onehop.clear()
+        for query in self._share_discoveries.values():
+            if query.waiting_for_slot:
+                # A public attempt belongs to the visibility window that admitted it.
+                query.query_host = None
+                query.waiting_for_slot = False
         self._onehop_query = self._onehop_hint = None
         self._nearby_publish_at = float('-inf')
         self._hbn_discoveries = {key: (None, at) for key, (_, at) in self._hbn_discoveries.items()}
