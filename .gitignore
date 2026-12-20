@@ -1,5 +1,6 @@
 # Local builds and environments
 /build/
+.gradle/
 /dist/
 /.venv/
 /venv/
