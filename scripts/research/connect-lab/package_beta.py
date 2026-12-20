@@ -26,7 +26,7 @@ def verify(app):
             or info['NSServices'][0]['NSPortName'] != 'anDrop Beta'
             or any(k.startswith('SU') for k in info)
             or any(plist['CFBundleShortVersionString'] != '1.4.0'
-                   or plist['CFBundleVersion'] != '14038' for plist in (info, share))):
+                   or plist['CFBundleVersion'] != '14039' for plist in (info, share))):
         raise ValueError('Unexpected beta identity or update channel')
     from PyInstaller.archive.readers import CArchiveReader
     engine = CArchiveReader(str(contents/'Resources/Engine/anDropEngine'))
