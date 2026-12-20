@@ -313,7 +313,7 @@ def receive_session(cmd, data, destination, *, authenticated, approve, stopped=N
 
 
 class _HMTP:
-    """One preview and one native transfer on the default HMTP port."""
+    """One preview and one native transfer."""
 
     def _init_version(self, local_version):
         _check_version(local_version)
@@ -387,6 +387,51 @@ class Sender(_HMTP, honor_dtcp.Sender):
         return super().command(line)
 
 
+class _CoAPTCPSender(Sender):
+    """Opt in to the port request accepted by the HBN 901 receiver."""
+
+    @property
+    def hmtp_port(self):
+        self._require('starting_hmtp')
+        if self._announced_port is None:
+            self._fail()
+        return self._announced_port
+
+    def check_file_capability(self, cmd):
+        self._require('binding')
+        # SessionAbilityUtil.e() requires both capabilities on a CoAP route.
+        _write(cmd, b'checkCapability#1#3\n')
+        line = cmd.readline(129)
+        if line == b'cancel\n':
+            _write(cmd, self.command(line))
+            return False
+        prefix, *abilities = line[:-1].split(b'#')
+        if (not line.endswith(b'\n') or prefix != b'checkCapability'
+                or len(set(abilities)) != len(abilities)
+                or any(value not in (b'1', b'2', b'3', b'4') for value in abilities)
+                or not {b'1', b'3'}.issubset(abilities)):
+            self.abort()
+            raise DTCPError('Peer did not confirm CoAP TCP DFile support')
+        return True
+
+    def command(self, line):
+        if self.state == 'decision' and line == b'confirm\n':
+            self._state = 'waiting_file_port'
+            return b'dfileCreateSocketServerPortReq\n'
+        if self.state == 'waiting_file_port' and line != b'cancel\n':
+            prefix = b'Negotiate#'
+            if not isinstance(line, bytes) or not line.startswith(prefix) or not line.endswith(b'\n'):
+                self._fail()
+            value = line[len(prefix):-1]
+            if (not 4 <= len(value) <= 5 or not value.isdigit() or value.startswith(b'0')
+                    or not 1024 <= int(value) <= 65535):
+                self._fail()
+            self._announced_port = int(value)
+            self._state = 'waiting_hmtp'
+            return b''
+        return super().command(line)
+
+
 class Receiver(_HMTP, honor_dtcp.Receiver):
     """DTCP file receiver. Local verification and DfileFinishOk are both required."""
 
@@ -439,25 +484,39 @@ def _advance_901(session, cmd, expected):
     return session.state
 
 
-def send_901(cmd, data, files, *, authenticated, user_approved, transfer, thumbnail=None):
-    """Send one ordinary 901 offer over two bound DMsg streams.
+def send_901(cmd, data, files, *, authenticated, user_approved, transfer, thumbnail=None,
+             coap_dfile_tcp=False):
+    """Send one ordinary 901 offer over two peer-bound DTCP streams.
 
-    The caller owns the authenticated streams, snapshots, deadlines and
-    cancellation. transfer(port, preview) uses that same peer and must return
-    True only after the DFile sender reports completion. This is local success.
+    The provider owns both streams, snapshots, deadlines and cancellation.
+    It must verify both streams belong to the same authenticated session and
+    bind transfer(port, preview) to that session and peer. The callback returns
+    True only after DFile reports local completion.
+    Enable coap_dfile_tcp only for a provider with peer-bound TCP DFile. This
+    selects the HBN receiver's negotiated port extension and requires both a
+    port announcement and listener readiness.
     """
-    sender = Sender(files, authenticated=authenticated, user_approved=user_approved,
-                    local_version=901, thumbnail=thumbnail)
+    if type(coap_dfile_tcp) is not bool:
+        raise DTCPError('Explicit CoAP TCP DFile selection required')
+    sender_type = _CoAPTCPSender if coap_dfile_tcp else Sender
+    sender = sender_type(files, authenticated=authenticated, user_approved=user_approved,
+                         local_version=901, thumbnail=thumbnail)
     if cmd is data or data is None or not callable(transfer):
         raise DTCPError('Separate DMsg channels and DFile sender required')
     _advance_901(sender, cmd, ('session_id',))
     _advance_901(sender, cmd, ('binding',))
+    if coap_dfile_tcp and not sender.check_file_capability(cmd):
+        return False
     _write(data, sender.bind_data())
     _write(data, sender.send_preview(data))
-    _advance_901(sender, cmd, ('decision',))
-    if _advance_901(sender, cmd, ('waiting_hmtp', 'no_space', 'rejected')) != 'waiting_hmtp':
+    cancelled = ('cancelled',) if coap_dfile_tcp else ()
+    if _advance_901(sender, cmd, ('decision',) + cancelled) == 'cancelled':
         return False
-    _advance_901(sender, cmd, ('starting_hmtp',))
+    state = _advance_901(sender, cmd, ('waiting_hmtp', 'waiting_file_port', 'no_space', 'rejected') + cancelled)
+    if state == 'waiting_file_port':
+        state = _advance_901(sender, cmd, ('waiting_hmtp', 'cancelled'))
+    if state != 'waiting_hmtp' or _advance_901(sender, cmd, ('starting_hmtp',) + cancelled) == 'cancelled':
+        return False
     port = sender.hmtp_port
     sender.hmtp_started()
     if transfer(port, sender.preview) is not True:
@@ -467,7 +526,7 @@ def send_901(cmd, data, files, *, authenticated, user_approved, transfer, thumbn
 
 
 def receive_901(cmd, data, *, authenticated, approve, available_bytes, listen):
-    """Receive a 901 offer. The provider owns a private staging directory.
+    """Receive a fixed-port 901 offer. The provider owns private staging.
 
     listen(port, preview) must enter only after binding to the authenticated
     peer. Its verified_files() waits for DFile completion, checks the actual
