@@ -151,6 +151,7 @@ extension AppModel {
         reconcileBetaReceiver()
         precondition(receiving && advertising && starts == 1)
         testVivoMenu()
+        testVivoPortHelp()
         testHonorMenu()
         testLANSignals()
         try! testVivoOutboundPicker()
@@ -558,6 +559,139 @@ extension AppModel {
         print("HONOR discovery: explicit consent, no transfer")
     }
 
+    func testVivoPortHelp() {
+        receiving = true
+        destinationReady = true
+        engineReady = true
+        let previous = vivoPortHelp
+        let previousTrustedOnly = trustedOnly
+        trustedOnly = false
+        defer {
+            vivoPortHelp = previous
+            trustedOnly = previousTrustedOnly
+            pickerVisible = false
+            selectedFiles = []
+            clearPeers()
+            clearDiscoveryRequests()
+        }
+
+        var responses = [NSApplication.ModalResponse]()
+        var onPresent: (() -> Void)?
+        var copied = [String]()
+        var copyWorks = true
+        var opened = [URL]()
+        var finishOpen: (@MainActor (Bool) -> Void)?
+        var failures = [String]()
+        vivoPortHelp = VivoPortHelp(
+            present: { alert in
+                if alert.buttons.count == 1 {
+                    precondition(alert.informativeText.contains("VivoConnService"))
+                    failures.append(alert.messageText)
+                    return .alertFirstButtonReturn
+                }
+                precondition(alert.messageText == VivoPortWarning.message)
+                precondition(alert.buttons.map(\.title) == [
+                    L("Copy Name and Open Activity Monitor", "复制名称并打开活动监视器"), L("Cancel", "取消")
+                ])
+                precondition(alert.informativeText.contains("⌘F") && alert.informativeText.contains("⌘V"))
+                let action = onPresent
+                onPresent = nil
+                action?()
+                return responses.removeFirst()
+            },
+            copy: { name in copied.append(name); return copyWorks },
+            open: { url, completion in opened.append(url); finishOpen = completion }
+        )
+
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Logs", action: #selector(recentLogs), keyEquivalent: "")
+        func listener(_ code: String) {
+            consume(Data((#"{"event":"vivo_listener","code":"\#(code)"}"# + "\n").utf8))
+            updateDiscoveryRows(in: menu)
+        }
+        let initialCommandCount = commandCount
+        listener("permission")
+        precondition(vivoPortWarning(for: .listener) == nil && menu.items.last?.action == nil)
+        listener("port_busy")
+        guard let warning = vivoPortWarning(for: .listener),
+              let row = menu.items.last, let action = row.action else {
+            preconditionFailure("Missing port warning or menu action")
+        }
+        precondition(menu.items[1].title == VivoPortWarning.message)
+        precondition(row.title == VivoPortWarning.buttonTitle && row.target === self)
+        let receiveView = NSHostingView(rootView: DiscoveryRequestsView(model: self).frame(width: 340))
+        precondition(receiveView.fittingSize.height > 0)
+
+        responses = [.alertSecondButtonReturn]
+        precondition(NSApp.sendAction(action, to: row.target, from: row))
+        precondition(responses.isEmpty && copied.isEmpty && opened.isEmpty)
+
+        responses = [.alertFirstButtonReturn]
+        onPresent = { listener("ready") }
+        warning.openHelp()
+        precondition(responses.isEmpty && copied.isEmpty && opened.isEmpty)
+        precondition(vivoPortWarning(for: .listener) == nil && menu.items.count == 1)
+        warning.openHelp()
+        precondition(NSApp.sendAction(action, to: self, from: row))
+        precondition(copied.isEmpty && opened.isEmpty)
+
+        listener("port_busy")
+        responses = [.alertFirstButtonReturn]
+        onPresent = { listener("ready"); listener("port_busy") }
+        warning.openHelp()
+        precondition(responses.isEmpty && copied.isEmpty && opened.isEmpty)
+
+        responses = [.alertFirstButtonReturn]
+        onPresent = { warning.openHelp() }
+        warning.openHelp()
+        warning.openHelp()
+        precondition(responses.isEmpty && copied == ["VivoConnService"])
+        precondition(opened.map(\.path) == ["/System/Applications/Utilities/Activity Monitor.app"])
+        finishOpen?(true)
+        precondition(failures.isEmpty && vivoPortWarning(for: .listener) != nil)
+        listener("ready")
+        precondition(vivoPortWarning(for: .listener) == nil)
+
+        updateVivoStatus("port_busy")
+        listener("ready")
+        precondition(vivoPortWarning(for: .listener) != nil)
+        updateVivoStatus("waiting")
+        precondition(vivoPortWarning(for: .listener) == nil)
+        clearDiscoveryRequests()
+
+        pickerVisible = true
+        selectedFiles = [URL(fileURLWithPath: "/synthetic.txt")]
+        func picker(_ signals: [String]) {
+            let event: [String: Any] = ["event": "peers", "peers": [], "lan_signals": signals]
+            consume(try! JSONSerialization.data(withJSONObject: event) + Data([10]))
+            updateDiscoveryRows(in: menu)
+        }
+        picker(["vivo_port_busy"])
+        guard let senderWarning = vivoPortWarning(for: .picker) else { preconditionFailure("Missing send warning") }
+        precondition(menu.items.last?.title == VivoPortWarning.buttonTitle && lanDiscoveryHint == VivoPortWarning.message)
+        let sendView = NSHostingView(rootView: RecipientView(model: self))
+        let conflictSize = sendView.fittingSize
+        precondition(conflictSize.width == 460 && conflictSize.height > 170)
+
+        responses = [.alertFirstButtonReturn]
+        copyWorks = false
+        senderWarning.openHelp()
+        precondition(responses.isEmpty && copied.count == 2 && opened.count == 1 && failures.count == 1)
+        responses = [.alertFirstButtonReturn]
+        copyWorks = true
+        senderWarning.openHelp()
+        finishOpen?(false)
+        precondition(responses.isEmpty && copied.count == 3 && opened.count == 2 && failures.count == 2)
+        precondition(failures[0] != failures[1] && vivoPortWarning(for: .picker) != nil)
+
+        responses = [.alertFirstButtonReturn]
+        onPresent = { picker([]) }
+        senderWarning.openHelp()
+        precondition(responses.isEmpty && copied.count == 3 && opened.count == 2)
+        precondition(vivoPortWarning(for: .picker) == nil && menu.items.count == 1 && commandCount == initialCommandCount)
+        print("vivo port help: production warning actions, cancellation, recovery and errors")
+    }
+
     func testVivoMenu() {
         let old = trustedOnly
         defer { trustedOnly = old; notificationsAllowed = false; clearDiscoveryRequests() }
@@ -710,6 +844,10 @@ extension AppModel {
 }
 
 _ = NSApplication.shared
+if CommandLine.arguments.dropFirst(2).first == "--vivo-port-help" {
+    AppModel().testVivoPortHelp()
+    exit(0)
+}
 AppModel().testHuaweiSizeReview()
 AppModel().testBetaReceiver()
 Session().testIndependentScans()

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -344,6 +345,13 @@ extension Session {
                 stage / 'Radio.swift', host, '-o', program,
             ], capture_output=True, text=True, timeout=180)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            output = 'vivo port help: production warning actions, cancellation, recovery and errors'
+            if os.environ.get('ANDROP_VIVO_PORT_HELP_ONLY') == '1':
+                executed = subprocess.run([program, stage, '--vivo-port-help'],
+                                          capture_output=True, text=True, timeout=20)
+                self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
+                self.assertIn(output, executed.stdout)
+                return
             # Feed real engine trial events into the same Swift state used by
             # the beta sheet. Keep the ephemeral session and prompt in memory.
             original_path = sys.path.copy()
@@ -385,6 +393,7 @@ extension Session {
             executed = subprocess.run([program, stage], input=json.dumps(traces),
                                       capture_output=True, text=True, timeout=20)
             self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
+            self.assertIn(output, executed.stdout)
             self.assertIn('HONOR discovery: explicit consent, no transfer', executed.stdout)
             self.assertIn('Beta receiver lifecycle passed', executed.stdout)
             self.assertIn('Picker handoff preserved pending requests and revealed HONOR', executed.stdout)
