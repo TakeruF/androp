@@ -7,6 +7,7 @@ the same endpoint and certificate. Receipt always needs separate consent.
 import asyncio
 import contextlib
 import errno
+import json
 import re
 import shutil
 import tempfile
@@ -25,9 +26,11 @@ from vivo_pc_formats import offer_fields, thumbnail_fields
 PC_APPROVAL_TIMEOUT = 30
 # aiohttp rejects at the byte limit. The shared parser separately caps characters.
 _CONTROL_BYTES = 128 * 1024
+_CONTROL_CHARS = 131072
 # Local bounds for X300's two-list text offer (158,278 bytes in the 500-file fixture).
 PC_OFFER_BYTES = 192 * 1024
 _MAX_LARGE_OFFER_FILES = 500
+_MAX_OFFER_OVERHEAD = 4096  # Characters outside the two compact lists in extended offers.
 _CLOSED_AFTER_EOF = object()
 
 
@@ -59,6 +62,54 @@ def _optional_files(request):
     return params['fileList']
 
 
+def _rows_for_sizing(body, offer):
+    # For sizing only, mask each escape introducer and its next character.
+    # Thus \/ and \uXXXX occupy their original widths in compact JSON.
+    # Use member positions because even a key can contain an escape.
+    masked = json.loads(re.sub(r'\\.', '~~', body), object_pairs_hook=list)
+
+    def member(obj, pairs, key):
+        return pairs[list(obj).index(key)][1]
+
+    files = member(offer, masked, 'file')
+    params = member(offer, masked, 'vivoOptionalParams')
+    details = member(offer['vivoOptionalParams'], params, 'fileList')
+    return [dict(row) for row in files], [dict(row) for row in details]
+
+
+def _long_pc_offer(raw):
+    # X300 i7.h.f repeats each file in TaskInfoV1.VivoFileItem along with
+    # its path and timestamps. Even ASCII lists can exceed parse_wire's
+    # character cap. Only the already byte-bounded text offer gets here.
+    from union_probe import _unique_object
+    body = raw.partition('?')[2]
+    offer = json.loads(body, object_pairs_hook=_unique_object)
+    if not isinstance(offer, dict):
+        raise ValueError('Invalid PC offer')
+    files, details = offer.get('file'), _optional_files(offer)
+    if (not isinstance(files, list) or not details or len(files) != len(details)
+            or len(files) > _MAX_LARGE_OFFER_FILES):
+        raise ValueError('Invalid large PC offer')
+    primary = {'name', 'mimeType', 'size'}
+    extended = primary | {'path', 'date_taken', 'last_modified'}
+    for item, detail in zip(files, details, strict=True):
+        if (not isinstance(item, dict) or not isinstance(detail, dict)
+                or item.keys() != primary or detail.keys() != extended
+                or not isinstance(item['mimeType'], str) or detail['mimeType'] != item['mimeType']
+                or not isinstance(detail['path'], str) or len(detail['path']) > 4096
+                or any(type(detail[k]) is not int or not -(2**63) <= detail[k] < 2**63
+                       for k in ('date_taken', 'last_modified'))):
+            raise ValueError('Invalid extended PC file metadata')
+    # Only compact file rows justify the extension, never padding or an
+    # oversized envelope. The ordinary manifest checks still precede the ACK.
+    lists = _rows_for_sizing(body, offer) if '\\' in body else (files, details)
+    row_chars = sum(len(json.dumps(rows, ensure_ascii=False, separators=(',', ':'), allow_nan=False))
+                    for rows in lists)
+    if len(raw) - row_chars > _MAX_OFFER_OVERHEAD:
+        raise ValueError('Oversized PC offer metadata')
+    return offer
+
+
 def pc_control_message(frame, diagnostic, *, expect_offer=False):
     # A single aiohttp reader serves all steps. Restore the original wire
     # limit before parsing anything except the expected X300 text offer.
@@ -72,6 +123,8 @@ def pc_control_message(frame, diagnostic, *, expect_offer=False):
             not expect_offer or frame.type != WSMsgType.TEXT or size >= PC_OFFER_BYTES
             or not frame.data.startswith('action:1:sendRequest?')):
         raise ValueError('PC control message too large')
+    if large and len(frame.data) > _CONTROL_CHARS:
+        return 'action', 1, 'sendRequest', _long_pc_offer(frame.data)
     message = control_message(frame, diagnostic, unique=True)
     if large:
         details = _optional_files(message[3])
