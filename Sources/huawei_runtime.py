@@ -39,6 +39,7 @@ LEGACY_RETRY_GRACE = 2
 # Native UDP passes through the Mac host's IPC pipe. A TCP opening can
 # overtake its discovery query by a few scheduler ticks.
 DISCOVERY_GRACE = .35
+LEGACY_REFRESH_DELAY = .10
 DISCOVERY_PORT = 5684
 URI_PORT = DISCOVERY_PORT.to_bytes(2, 'big')
 # Some newer nStackX builds isolate Nearby as business 3. HBN 4.2
@@ -60,6 +61,9 @@ class _DiscoveryWait:
     event: asyncio.Event
     check_started: float | None = None
     response: dict | None = None
+    legacy_started: float | None = None
+    legacy_response: dict | None = None
+    legacy_blocked: bool = False
 
 
 def receive_error_phase(error):
@@ -802,6 +806,7 @@ class HuaweiRuntime:
         self._nearby_query_at = None
         self._nearby_scan = None
         self._nearby_publish_at = self._nearby_check_at = float('-inf')
+        self._legacy_refresh_at = float('-inf')
         self._nearby_facts = {}
         self._onehop = _OneHopReceiver(PEER_LIFETIME)
         self._share_discoveries = {}
@@ -993,6 +998,20 @@ class HuaweiRuntime:
             # superseded. It cannot refresh a peer or cancel a newer query.
             if confirmable:
                 self.send_datagram(peer['host'], b'\x60\x00' + message_id)
+            return
+        waiting = self._awaiting_discovery
+        if (waiting and waiting.host == peer['host'] and waiting.legacy_started is not None
+                and peer.get('legacy_seq') and not peer.get('legacy_query')):
+            # Only an addressed NON can answer this stream's refresh.
+            # Keep the idle replies out of the picker and reply scheduler.
+            if legacy_direct and peer['port'] is not None and self._valid_legacy_refresh(waiting, peer):
+                # Keep the existing discovery path responsive. Resolve
+                # this fallback at the deadline, after competing replies.
+                previous_response = waiting.legacy_response
+                if previous_response is None:
+                    waiting.legacy_response = peer
+                elif any(peer[key] != previous_response[key] for key in ('id', 'kind', 'port')):
+                    waiting.legacy_blocked = True
             return
         legacy = peer.get('legacy', False)
         nearby = peer.get('nearby_coap', False)
@@ -1294,6 +1313,8 @@ class HuaweiRuntime:
         self._onehop.clear()
         self._onehop_query = self._onehop_hint = None
         self._nearby_publish_at = float('-inf')
+        if self._awaiting_discovery is not None:
+            self._awaiting_discovery.legacy_blocked = True
         for host, (_, _, _, nearby, public) in list(self._legacy_pending.items()):
             if nearby or public:
                 del self._legacy_pending[host]
@@ -1313,6 +1334,20 @@ class HuaweiRuntime:
         self._nearby_check_at = waiting.check_started = now
         self.send_datagram(waiting.host, self.legacy_packet(waiting.host, discovering=True, nearby=True))
         self._nearby_fact('huawei_nearby_coap_check', now)
+
+    def _may_refresh_legacy(self, now):
+        return (self._may_publish_nearby() and self.legacy_announcement is not None
+                and 0 <= now - self.legacy_announcement < PEER_LIFETIME
+                and 0 <= now - self._nearby_publish_at < PEER_LIFETIME)
+
+    def _valid_legacy_refresh(self, waiting, peer):
+        now = time.monotonic()
+        return (not waiting.legacy_blocked and self._may_refresh_legacy(now)
+                and waiting.legacy_started <= peer['last'] < waiting.check_started + DISCOVERY_GRACE
+                and peer['last'] <= now
+                and not any(entry.query_host == waiting.host and entry.route != peer['id']
+                            and 0 <= now - entry.first_seen < PEER_LIFETIME
+                            for entry in self._share_discoveries.values()))
 
     def _retry_legacy(self, now):
         self.sync_nearby_visibility()
@@ -1678,15 +1713,39 @@ class HuaweiRuntime:
             # Do not read the opening, send an ACK, or trust a source based
             # on the TCP address alone. Wait once for a validated datagram.
             waiting = self._awaiting_discovery = _DiscoveryWait(host, asyncio.Event())
+            listener, local = self.listener, self.local
+            deadline = asyncio.timeout(DISCOVERY_GRACE)
             try:
-                self._check_nearby_source(waiting)
-                await asyncio.wait_for(waiting.event.wait(), DISCOVERY_GRACE)
+                async with deadline:
+                    self._check_nearby_source(waiting)
+                    now = time.monotonic()
+                    if (waiting.check_started is not None and self._may_refresh_legacy(now)
+                            and now - self._legacy_refresh_at >= 3):
+                        # Let the existing unicast check and passive discovery
+                        # finish first, within the same incoming deadline.
+                        try:
+                            await asyncio.wait_for(waiting.event.wait(), LEGACY_REFRESH_DELAY)
+                        except TimeoutError:
+                            now = time.monotonic()
+                            if (not waiting.event.is_set() and self._awaiting_discovery is waiting
+                                    and self.listener is listener and self.local == local
+                                    and now - waiting.check_started < DISCOVERY_GRACE
+                                    and not waiting.legacy_blocked and self._may_refresh_legacy(now)):
+                                self._legacy_refresh_at = waiting.legacy_started = now
+                                self.send_datagram('broadcast', self.legacy_packet(
+                                    str(local.network.broadcast_address), discovering=True))
+                                self.emit('diagnostic', detail='huawei_legacy_query_seq', phase='discovery')
+                    await waiting.event.wait()
                 if self._awaiting_discovery is waiting and self.enabled and self.engine.huawei_enabled:
                     candidates = self._incoming_candidates(host)
                     if not candidates and waiting.response and self._may_publish_nearby():
                         candidates = [waiting.response]
             except TimeoutError:
-                pass
+                if (deadline.expired() and not waiting.event.is_set() and self._awaiting_discovery is waiting
+                        and waiting.legacy_response and self.listener is listener and self.local == local
+                        and self._valid_legacy_refresh(waiting, waiting.legacy_response)):
+                    candidates = [waiting.legacy_response]
+                    self.emit('diagnostic', detail='huawei_peer_discovered', phase='receive')
             except asyncio.CancelledError:
                 children.close()
                 raise
