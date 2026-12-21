@@ -1824,17 +1824,18 @@ class HuaweiRuntime:
                 async with deadline:
                     self._check_nearby_source(waiting)
                     now = time.monotonic()
-                    if (waiting.check_started is not None and self._may_refresh_legacy(now)
-                            and now - self._legacy_refresh_at >= 3):
+                    if waiting.check_started is not None and self._may_refresh_legacy(now):
                         # Let the existing unicast check and passive discovery
                         # finish first, within the same incoming deadline.
                         try:
                             await asyncio.wait_for(waiting.event.wait(), LEGACY_REFRESH_DELAY)
                         except TimeoutError:
+                            # The broadcast cooldown may expire during the unicast wait.
                             now = time.monotonic()
                             if (not waiting.event.is_set() and self._awaiting_discovery is waiting
                                     and self.listener is listener and self.local == local
                                     and now - waiting.check_started < DISCOVERY_GRACE
+                                    and now - self._legacy_refresh_at >= 3
                                     and not waiting.legacy_blocked and self._may_refresh_legacy(now)):
                                 self._legacy_refresh_at = waiting.legacy_started = now
                                 self.send_datagram('broadcast', self.legacy_packet(
