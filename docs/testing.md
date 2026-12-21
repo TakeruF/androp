@@ -2,6 +2,20 @@
 
 简体中文 · [English](testing.en.md)
 
+## 2026-12-21 · 小米互传访客模式（14044）
+
+[PR #4](https://github.com/TakeruF/androp/pull/4) 的作者在 Redmi K90 Pro Max（HyperOS 4.0.8.0、小米互传 5.5.2）上验证了原版 PR 的单文件双向传输。**14044 整合版还需真机复测。** [测试与反馈步骤](../scripts/research/connect-lab/beta.zh-CN.md)
+
+- **Mac 发给手机**　从发送列表选择设备后，单文件传输采用 PR 的访客流程，使用设备公布的 128 或 256。与原版 PR 的接收代码对测时，分别核对了文件内容和完成应答。手机上可能显示发送方为 `anDrop Mac`。批量发送仍沿用之前的流程。
+- **手机发给 Mac**　同一个模拟手机分别对接原版 PR 和整合版。两者均通过了两种端口协商下的接收与保存测试，拒绝请求时均未传输文件内容。整合版还测试了文档重复请求、取消和接收后的应答中断。
+- **确认顺序**　普通代理通道先公布监听端口，在用户同意并回复手机后才接受 TCP 连接。测试覆盖了手机提前连接、等待同意后才连接、拒绝和取消。单文件的两个文件名仅在 Unicode 规范化形式不同时，仍使用用户确认的名称保存。
+- **范围**　整合版保留每次传输合计 16 GiB 的上限。批量发送和超大文件未在手机上验证。
+- **复查**　默认测试使用合成数据。若要对照原版代码，请先检查 `f964409` 的源码，再把 `ANDROP_PR4_SOURCES` 设为该副本的 `Sources` 绝对路径。该测试会加载并执行指定目录内的 Python 模块。
+
+```sh
+PYTHONPATH=tests:Sources .venv/bin/python -B -m unittest -v test_lyra_pr4_interop test_lyra_pr4_interop_live test_lyra_proxy_receive
+```
+
 ## 2026-12-21 · 多厂商测试版 1.4.0（14043）
 
 本次记录对应开发分支的本地构建 `1c53046`，仅在本地签名，未经 Apple 公证。下表区分了以往的真机结果和本次离线验证。[测试步骤与日志附件说明](../scripts/research/connect-lab/beta.zh-CN.md)

@@ -2,6 +2,20 @@
 
 [简体中文](testing.md) · English
 
+## 2026-12-21 · Xiaomi Share guest mode (14044)
+
+The author of [PR #4](https://github.com/TakeruF/androp/pull/4) verified single-file transfers in both directions on a Redmi K90 Pro Max running HyperOS 4.0.8.0 and Xiaomi Share 5.5.2 with the original PR. **Build 14044 still needs a phone test.** [Test and feedback instructions in Chinese](../scripts/research/connect-lab/beta.zh-CN.md)
+
+- **Mac to phone** — For a single file, the picker uses the PR’s guest flow and the selected device’s advertised medium (128 or 256). Tests with the original PR’s receiver checked the file contents and final receipt for both values. The phone may show the sender as `anDrop Mac`. Batch sends retain the previous flow.
+- **Phone to Mac** — The same simulated phone tested both the original PR and the integrated receiver. Both saved the file with each of two port negotiation variants and stopped before sending file contents on decline. Separate tests covered repeated document offers, cancellation and loss of the final response after saving.
+- **Approval order** — The main proxy advertises a listening port, then accepts TCP connections after the Mac sends the approval reply. Tests cover early connections, phones that wait for approval, declines and cancellation. If the two names for a single file differ only in Unicode normalization, the Mac saves it under the name the user approved.
+- **Limits** — This build retains a 16 GiB total limit per transfer. Batch sends and very large files still need phone tests.
+- **Reproduction** — The default tests use synthetic fixtures. To compare with the original code, review a copy of `f964409` and set `ANDROP_PR4_SOURCES` to the absolute path of its `Sources` directory. The comparison tests load and execute Python modules from that directory.
+
+```sh
+PYTHONPATH=tests:Sources .venv/bin/python -B -m unittest -v test_lyra_pr4_interop test_lyra_pr4_interop_live test_lyra_proxy_receive
+```
+
 ## 2026-12-21 · Multi-vendor beta 1.4.0 (14043)
 
 This development build comes from `1c53046`. It is locally signed and has no Apple notarization. The table separates earlier phone tests from the offline checks for this build. [Test and log attachment instructions in Chinese](../scripts/research/connect-lab/beta.zh-CN.md)
