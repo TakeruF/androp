@@ -254,7 +254,7 @@ async def receive_pc_offer(ws, download, destination, approve, progress, saved, 
 
     downloaded = asyncio.Event()
 
-    async def chunks(response):
+    async def chunks(response, timer):
         async for chunk in response.content.iter_chunked(1024 * 1024):
             require_pc_open(ws)
             yield chunk
@@ -262,6 +262,9 @@ async def receive_pc_offer(ws, download, destination, approve, progress, saved, 
         # continue without the control channel. Never infer EOF from byte counts.
         require_pc_open(ws)
         downloaded.set()
+        # The idle deadline protects the network transfer, not the local ZIP
+        # verification and publication that follow a clean HTTP EOF.
+        timer.reschedule(None)
 
     pending = False
 
@@ -293,7 +296,8 @@ async def receive_pc_offer(ws, download, destination, approve, progress, saved, 
         async with asyncio.timeout(SEND_IDLE_TIMEOUT) as timer:
             def advanced(done, size):
                 # The archive reader calls us for every nonempty network chunk.
-                timer.reschedule(asyncio.get_running_loop().time() + SEND_IDLE_TIMEOUT)
+                if not downloaded.is_set():
+                    timer.reschedule(asyncio.get_running_loop().time() + SEND_IDLE_TIMEOUT)
                 progress(done, size)
 
             with tempfile.TemporaryDirectory(prefix='.anDrop-PC-', dir=destination) as workspace:
@@ -312,7 +316,7 @@ async def receive_pc_offer(ws, download, destination, approve, progress, saved, 
                     if response.status != 200 or response.history:
                         raise ValueError('Invalid PC response')
                     await receive_vivo_pc_archive(
-                        chunks(response), Path(workspace) / 'archive.zip',
+                        chunks(response, timer), Path(workspace) / 'archive.zip',
                         destination, len(files), total, advanced, saved, expected_files=files)
         return None
 
