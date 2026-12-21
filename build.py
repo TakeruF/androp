@@ -28,7 +28,7 @@ BUNDLE_ID='com.takeruf.anDrop.beta' if PR4_MULTI_BETA else os.environ.get('ANDRO
 # shell exports a newer Command Line Tools SDKROOT.
 os.environ['SDKROOT']=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
 VERSION='1.4.0' if PR4_MULTI_BETA else os.environ.get('ANDROP_VERSION',CONFIG['version'])
-BUILD='14046' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
+BUILD='14047' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',VERSION) or not BUILD.isdigit():raise SystemExit('Invalid version/build number')
 MIN_OS=CONFIG['minimum_macos']
 TARGET=platform.machine()+'-apple-macos'+MIN_OS
