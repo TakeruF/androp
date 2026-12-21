@@ -10,6 +10,7 @@ struct Peer: Identifiable, Equatable {
         enum Medium: String { case medium128 = "128", medium256 = "256" }
         let group: String
         let medium: Medium
+        let rank: Int?
     }
     enum PickerIdentity: Hashable {
         case endpoint(String)
@@ -38,10 +39,13 @@ struct Peer: Identifiable, Equatable {
         var candidates: [PickerIdentity: Peer] = [:]
         for peer in peers where !selectedIDs.contains(peer.id) && !selectedRows.contains(peer.pickerIdentity) {
             if let previous = candidates[peer.pickerIdentity] {
-                let preferred = peer.lyra?.medium == .medium256
-                if preferred == (previous.lyra?.medium == .medium256) {
+                let rank = peer.lyra?.rank
+                let previousRank = previous.lyra?.rank
+                if rank == previousRank {
                     guard peer.id < previous.id else { continue }
-                } else if !preferred { continue }
+                } else {
+                    guard let rank, previousRank.map({ rank < $0 }) ?? true else { continue }
+                }
             }
             candidates[peer.pickerIdentity] = peer
         }
@@ -123,7 +127,8 @@ extension Peer {
         if id.hasPrefix("lyra:"), brand == "Xiaomi", kind == .phone || kind == .tablet,
            let group = advertisement["lyra_group"], !group.isEmpty,
            let value = advertisement["lyra_medium"], let medium = Lyra.Medium(rawValue: value) {
-            lyra = Lyra(group: group, medium: medium)
+            let rank: Int? = Int(advertisement["lyra_rank"] ?? "").flatMap { $0 >= 0 ? $0 : nil }
+            lyra = Lyra(group: group, medium: medium, rank: rank)
         }
     }
 }

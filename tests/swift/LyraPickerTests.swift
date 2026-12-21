@@ -6,20 +6,42 @@ import Testing
 @testable import anDropIdentity
 
 private func advertisement(_ id: String, group: String? = "group", medium: String = "128",
-                           kind: String = "phone", name: String = "Device") throws -> Peer {
+                           rank: String? = nil, kind: String = "phone", name: String = "Device") throws -> Peer {
     var fields = ["id": id, "name": name, "brand": "Xiaomi", "kind": kind, "lyra_medium": medium]
     fields["lyra_group"] = group
+    fields["lyra_rank"] = rank
     return try #require(Peer(advertisement: fields))
 }
 
-@Test func lyraPickerPrefers256ThenEndpointID() throws {
-    let wifi = try advertisement("lyra:a", medium: "128")
-    let first = try advertisement("lyra:b", medium: "256")
-    let second = try advertisement("lyra:c", medium: "256")
-    #expect(Peer.pickerCandidates([second, first, wifi]) == [first])
-    #expect(Peer.pickerCandidates([wifi, first, second]) == [first])
-    #expect(Peer.pickerCandidates([second, wifi]) == [second])
-    #expect(Peer.pickerCandidates([wifi]) == [wifi])
+@Test func lyraPickerPrefersLowerRankThenEndpointID() throws {
+    let lowerPriority = try advertisement("lyra:a", medium: "128", rank: "10")
+    let first = try advertisement("lyra:b", medium: "128", rank: "2")
+    let second = try advertisement("lyra:c", medium: "256", rank: "2")
+    #expect(Peer.pickerCandidates([second, first, lowerPriority]) == [first])
+    #expect(Peer.pickerCandidates([lowerPriority, first, second]) == [first])
+    #expect(Peer.pickerCandidates([second, lowerPriority]) == [second])
+    #expect(Peer.pickerCandidates([lowerPriority]) == [lowerPriority])
+}
+
+@Test func lyraPickerUsesReadvertisedRanks() throws {
+    let medium128 = try advertisement("lyra:a", medium: "128", rank: "1")
+    let medium256 = try advertisement("lyra:b", medium: "256", rank: "0")
+    #expect(Peer.pickerCandidates([medium128, medium256]) == [medium256])
+
+    let refreshed128 = try advertisement(medium128.id, medium: "128", rank: "0")
+    let refreshed256 = try advertisement(medium256.id, medium: "256", rank: "1")
+    #expect(Peer.pickerCandidates([refreshed128, refreshed256]) == [refreshed128])
+}
+
+@Test(arguments: [nil, "", "-1", "invalid", "1.5", String(Int.max) + "0"] as [String?])
+func lyraPickerPlacesUnrankedRoutesLast(_ value: String?) throws {
+    let unranked = try advertisement("lyra:a", medium: "256", rank: value)
+    let ranked = try advertisement("lyra:b", medium: "128", rank: String(Int.max))
+    let legacy = try advertisement("lyra:c")
+    #expect(unranked.lyra?.rank == nil)
+    #expect(Peer.pickerCandidates([unranked, ranked]) == [ranked])
+    #expect(Peer.pickerCandidates([ranked, unranked]) == [ranked])
+    #expect(Peer.pickerCandidates([legacy, unranked]) == [unranked])
 }
 
 @Test func pickerRequiresMatchingLyraMetadata() throws {
@@ -39,8 +61,8 @@ private func advertisement(_ id: String, group: String? = "group", medium: Strin
 }
 
 @Test func pickerKeepsAnAttemptedRouteWithItsOriginalID() throws {
-    let selected = try advertisement("lyra:selected")
-    let alternate = try advertisement("lyra:alternate", medium: "256")
+    let selected = try advertisement("lyra:selected", rank: "1")
+    let alternate = try advertisement("lyra:alternate", medium: "256", rank: "0")
     let other = try advertisement("lyra:other", group: "other-group")
     #expect(Peer.pickerCandidates([selected, alternate, other], excluding: [selected]) == [other])
     #expect(Peer.pickerCandidates([alternate, other], excluding: [selected]) == [other])
