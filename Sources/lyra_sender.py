@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""File sender for explicitly selected Lyra phones."""
+"""File sender for explicitly selected Lyra devices."""
 import asyncio
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -105,7 +105,7 @@ def build_digest():
 
 async def send_selected(engine, session, target, paths, translate):
     t = translate
-    session.update(brand='Xiaomi', kind='phone', peer=target.name)
+    session.update(brand='Xiaomi', kind=getattr(target, 'kind', 'phone'), peer=target.name)
     if not engine.start_outgoing(session, target.peer_id):
         engine.update(session, 'failed', detail=t('Device busy.', '设备正忙。'))
         return

@@ -573,8 +573,15 @@ class Engine:
                 self.peers.pop(identifier,None);self.devices.pop(identifier,None)
     def publish_peers(self):
         self.prune_peers()
+        lyra = []
+        for identifier, (candidate, _) in self.lyra_peers.items():
+            peer = dict(id=identifier, name=candidate.name,
+                        kind=getattr(candidate, 'kind', 'phone'), brand='Xiaomi')
+            if group := getattr(candidate, 'lyra_group', ''):
+                peer.update(lyra_group=group, lyra_medium=str(candidate.medium))
+            lyra.append(peer)
         emit('peers',peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
-             + [dict(id=k,name=c.name,kind='phone',brand='Xiaomi') for k,(c,_) in self.lyra_peers.items()]
+             + lyra
              + (self.huawei.visible_peers() if self.huawei_enabled and self.discovering else []))
     def discovered(self,device,ad):
         if not self.scan_enabled or not self.discovering:return

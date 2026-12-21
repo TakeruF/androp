@@ -8,12 +8,15 @@ import dns.exception
 import base64
 from dataclasses import dataclass
 import ipaddress
+import os
 import socket
 import subprocess
 import unicodedata
 import hashlib
 
 LAN_RANGES = tuple(map(ipaddress.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+DEVICE_KINDS = {1: 'phone', 2: 'tablet'}
+_GROUP_SALT = os.urandom(16)
 
 
 @dataclass(frozen=True, repr=False)
@@ -25,10 +28,12 @@ class Candidate:
     ttl: int
     peer_id: str
     name: str
+    kind: str = 'phone'
+    lyra_group: str = ''
 
 
 def parse_txt(instance, strings, ttl, sender, link, local_addresses):
-    """Parse one positive TXT answer from a directly connected phone."""
+    """Parse one positive TXT answer from a directly connected Lyra device."""
     if not 0 < ttl <= 0x7fffffff or sender[1] != 5353:
         return None
     try:
@@ -55,7 +60,8 @@ def parse_txt(instance, strings, ttl, sender, link, local_addresses):
         body = base64.b64decode(encoded + b'=' * (-len(encoded) % 4), validate=True)
     except ValueError:
         return None
-    if (len(body) < 7 or body[2] != 1 or instance.lower() != body[3:7].hex().encode()
+    instance = instance.lower()
+    if (len(body) < 7 or body[2] not in DEVICE_KINDS or instance != body[3:7].hex().encode()
             or base64.b64encode(body).rstrip(b'=') != encoded.rstrip(b'=')):
         return None
     flags = int.from_bytes(body[:2], 'big')
@@ -88,10 +94,18 @@ def parse_txt(instance, strings, ttl, sender, link, local_addresses):
             name = ''.join(c for c in label.decode('utf-8', 'replace')
                            if unicodedata.category(c)[0] not in 'CZ' or c == ' ').strip()[:64]
         # Never redirect an already displayed row to another IP, port or name.
-        material = b'|'.join((instance.lower(), ip.packed, port.to_bytes(2, 'big'),
-                               link.interface.encode(), medium, name.encode()))
+        interface = link.interface.encode()
+        material = b'|'.join((instance, ip.packed, port.to_bytes(2, 'big'),
+                              interface, medium, name.encode()))
+        kind = DEVICE_KINDS[body[2]]
+        if kind == 'tablet':
+            material = b'tablet|' + material
         peer_id = 'lyra:' + hashlib.sha256(material).hexdigest()
-        return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name)
+        # The display key is process-local. Distinct advertised labels can render identically.
+        group_material = b''.join((_GROUP_SALT, instance, ip.packed, body[2:3],
+                                   interface, b'\0', label or b''))
+        group = hashlib.sha256(group_material).hexdigest()
+        return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group)
     return None
 
 
