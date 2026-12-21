@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError
 import ipaddress
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import dns.exception
 import dns.flags
@@ -14,6 +14,7 @@ from dns.rdtypes.ANY.TXT import TXT
 import dns.rrset
 
 from lyra_discovery import Candidate, Withdrawal, _advertisements, candidates, observe, parse_txt
+from network_routes import LANAddress
 
 
 LINK = SimpleNamespace(address='192.168.1.2', network=ipaddress.ip_network('192.168.1.0/24'),
@@ -49,6 +50,12 @@ def packet(*answers, additional=(), authority=(), flags=dns.flags.QR):
 
 def events(raw, sender=SENDER, link=LINK):
     return list(_advertisements(raw, sender, link, LOCAL))
+
+
+def record_orders(first, second):
+    for leading, trailing in ((first, second), (second, first)):
+        yield packet(leading, trailing)
+        yield packet(leading, additional=[trailing])
 
 
 class LyraWithdrawalTests(unittest.TestCase):
@@ -150,12 +157,42 @@ class LyraWithdrawalTests(unittest.TestCase):
                 with patch('lyra_discovery._wire_txt_ttls', side_effect=[ttls]):
                     self.assertEqual(events(raw), [])
 
-    def test_conflicting_records_in_one_packet_cannot_withdraw(self):
-        for negative in (txt(ttl=0), txt(share=SHARE_OFF)):
-            for raw in (packet(negative, txt()), packet(txt(), additional=[negative])):
-                with self.subTest(ttl=negative.ttl, raw=raw):
-                    live, = events(raw)
-                    self.assertIsInstance(live, Candidate)
+    def test_explicit_off_overrides_an_old_on_for_the_same_route(self):
+        on = txt(name=b'Phone')
+        live, = events(packet(on))
+        for ttl in (0, 120):
+            for order, raw in enumerate(record_orders(txt(share=SHARE_OFF, ttl=ttl), on)):
+                with self.subTest(ttl=ttl, order=order):
+                    off, = events(raw)
+                    self.assertIsInstance(off, Withdrawal)
+                    self.assertTrue(off.matches(live))
+                    self.assertEqual(list(candidates(raw, SENDER, LINK, LOCAL)), [])
+
+    def test_goodbye_with_sharing_on_keeps_the_same_route_readvertisement(self):
+        on = txt(name=b'Phone', ttl=30)
+        live, = events(packet(on))
+        for order, raw in enumerate(record_orders(txt(ttl=0), on)):
+            with self.subTest(order=order):
+                self.assertEqual(events(raw), [live])
+                self.assertEqual(list(candidates(raw, SENDER, LINK, LOCAL)), [live])
+
+    def test_explicit_off_for_a_different_port_keeps_the_live_route(self):
+        on = txt(name=b'Phone')
+        off = txt(share=SHARE_OFF, port=6000)
+        live, = events(packet(on))
+        withdrawal, = events(packet(off))
+        self.assertFalse(withdrawal.matches(live))
+        for order, raw in enumerate(record_orders(off, on)):
+            with self.subTest(order=order):
+                self.assertCountEqual(events(raw), [live, withdrawal])
+
+    def test_malformed_off_does_not_override_a_live_route(self):
+        on = txt(name=b'Phone')
+        live, = events(packet(on))
+        for off in (txt(share=SHARE_OFF, padding=b'===='), txt(fields=SHARE_OFF + PORT[:-1])):
+            for order, raw in enumerate(record_orders(off, on)):
+                with self.subTest(order=order, off=off):
+                    self.assertEqual(events(raw), [live])
 
 
 class LyraObserveWithdrawalTests(unittest.IsolatedAsyncioTestCase):
@@ -184,3 +221,42 @@ class LyraObserveWithdrawalTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(goodbye.matches(restarted))
         self.assertEqual((first.peer_id, first.lyra_group), (restarted.peer_id, restarted.lyra_group))
         self.assertEqual(restarted, final)
+
+    async def test_shared_interface_uses_one_binding_for_each_overlapping_sender(self):
+        alias = LANAddress('en0', '192.168.1.10', LINK.network)
+        narrower = LANAddress('en0', '192.168.1.130', ipaddress.IPv4Network('192.168.1.128/25'))
+        disjoint = LANAddress('en0', '192.168.2.2', ipaddress.IPv4Network('192.168.2.0/24'))
+        other_interface = LANAddress('en1', '192.168.1.1', LINK.network)
+        common = [('192.168.1.3', LINK), ('192.168.1.128', LINK), ('192.168.1.200', narrower)]
+        for fourth, extra in ((disjoint, [('192.168.2.3', disjoint)]),
+                              (other_interface, [(host, other_interface) for host, _ in common])):
+            with self.subTest(fourth=fourth):
+                links = [alias, narrower, LINK, fourth]
+                routes = common + extra
+                on, off = packet(txt()), packet(txt(share=SHARE_OFF))
+                received = [(raw, (host, 5353)) for host in sorted({host for host, _ in routes})
+                            for raw in (on, off)]
+                sockets = [MagicMock() for _ in links]
+                incoming = {sock.__enter__.return_value: iter(received) for sock in sockets}
+
+                def receive(sock, _size):
+                    item = next(incoming[sock], None)
+                    if item is None:
+                        raise OSError
+                    return item
+
+                delivered = []
+                loop = asyncio.get_running_loop()
+                with (patch('network_routes.interfaces', return_value=links),
+                      patch('network_routes.bind_interface'),
+                      patch('lyra_discovery.socket.socket', side_effect=sockets),
+                      patch.object(loop, 'sock_sendto', new_callable=AsyncMock),
+                      patch.object(loop, 'sock_recvfrom', side_effect=receive),
+                      patch('lyra_discovery.asyncio.sleep', side_effect=asyncio.CancelledError)):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await observe(delivered.append)
+
+                self.assertCountEqual(
+                    [(type(event), event.host, event.interface, event.local_address) for event in delivered],
+                    [(event, host, link.interface, link.address) for host, link in routes
+                     for event in (Candidate, Withdrawal)])

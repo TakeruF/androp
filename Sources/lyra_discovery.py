@@ -63,20 +63,27 @@ def _route_key(advertisement):
             advertisement.kind, advertisement.medium, advertisement.port)
 
 
+def _is_subnet_host(ip, network):
+    return ip in network and ip not in (network.network_address, network.broadcast_address)
+
+
 def parse_txt(instance, strings, ttl, sender, link, local_addresses):
     """Parse one positive TXT answer from a directly connected Lyra device."""
-    return _parse_txt(instance, strings, ttl, sender, link, local_addresses)
+    parsed = _parse_txt(instance, strings, ttl, sender, link, local_addresses)
+    if parsed is not None and isinstance(parsed[0], Candidate):
+        return parsed[0]
+    return None
 
 
-def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdrawals=False):
-    if not 0 <= ttl <= 0x7fffffff or (ttl == 0 and not withdrawals) or sender[1] != 5353:
+def _parse_txt(instance, strings, ttl, sender, link, local_addresses):
+    """Return the validated event and whether its sharing flag is explicitly off."""
+    if not 0 <= ttl <= 0x7fffffff or sender[1] != 5353:
         return None
     try:
         ip = ipaddress.IPv4Address(sender[0])
     except ValueError:
         return None
-    if (not any(ip in network for network in LAN_RANGES) or ip not in link.network
-            or ip in (link.network.network_address, link.network.broadcast_address)
+    if (not any(ip in network for network in LAN_RANGES) or not _is_subnet_host(ip, link.network)
             or str(ip) == link.address or str(ip) in local_addresses):
         return None
     fields = {}
@@ -128,9 +135,10 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdra
         return None
     kind = DEVICE_KINDS[body[2]]
     if ttl == 0 or not share:
-        if withdrawals and encoded in (canonical, canonical.rstrip(b'=')):
-            return Withdrawal(instance, str(ip), link.interface, kind, int(medium), port,
-                              local_address=link.address, network=link.network)
+        if encoded in (canonical, canonical.rstrip(b'=')):
+            event = Withdrawal(instance, str(ip), link.interface, kind, int(medium), port,
+                               local_address=link.address, network=link.network)
+            return event, not share
         return None
 
     name = ''
@@ -149,8 +157,9 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdra
                                interface, b'\0', link.address.encode(), b'\0',
                                str(link.network).encode(), b'\0', label or b''))
     group = hashlib.sha256(group_material).hexdigest()
-    return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group,
-                     _instance=instance, local_address=link.address, network=link.network)
+    event = Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group,
+                      _instance=instance, local_address=link.address, network=link.network)
+    return event, False
 
 
 def _is_lyra_txt(name, rdtype, rdclass):
@@ -158,11 +167,11 @@ def _is_lyra_txt(name, rdtype, rdclass):
             and tuple(label.lower() for label in name.labels[1:]) == _SERVICE_SUFFIX)
 
 
-def _txt_rrsets(raw, sender, *, one_rr_per_rrset=False):
+def _txt_rrsets(raw, sender):
     if len(raw) > 9000 or sender[1] != 5353 or b'_lyra-mdns' not in raw.lower():
         return
     try:
-        msg = dns.message.from_wire(raw, one_rr_per_rrset=one_rr_per_rrset)
+        msg = dns.message.from_wire(raw, one_rr_per_rrset=True)
     except (dns.exception.DNSException, ValueError):
         return
     if not msg.flags & dns.flags.QR or msg.flags & dns.flags.TC or msg.rcode() or msg.opcode():
@@ -173,12 +182,9 @@ def _txt_rrsets(raw, sender, *, one_rr_per_rrset=False):
 
 
 def candidates(raw, sender, link, local_addresses):
-    for rr in _txt_rrsets(raw, sender):
-        for record in rr:
-            candidate = parse_txt(rr.name.labels[0], record.strings, rr.ttl, sender,
-                                  link, local_addresses)
-            if candidate:
-                yield candidate
+    for event in _advertisements(raw, sender, link, local_addresses):
+        if isinstance(event, Candidate):
+            yield event
 
 
 def _wire_txt_ttls(raw):
@@ -199,7 +205,7 @@ def _wire_txt_ttls(raw):
 
 def _advertisements(raw, sender, link, local_addresses):
     # Keep each record's TTL even when multiple ports or media share a DNS name.
-    rrsets = list(_txt_rrsets(raw, sender, one_rr_per_rrset=True))
+    rrsets = list(_txt_rrsets(raw, sender))
     if not rrsets:
         return
     try:
@@ -209,18 +215,23 @@ def _advertisements(raw, sender, link, local_addresses):
     events = []
     for rr, ttl in rrsets_with_ttls:
         for record in rr:
-            event = _parse_txt(rr.name.labels[0], record.strings, ttl, sender, link,
-                               local_addresses, withdrawals=True)
-            if event is not None:
-                events.append(event)
-    # Keep the route live if the same response both advertises and withdraws it.
-    live_routes = {_route_key(event) for event in events if isinstance(event, Candidate)}
-    for event in events:
-        if isinstance(event, Candidate) or _route_key(event) not in live_routes:
+            parsed = _parse_txt(rr.name.labels[0], record.strings, ttl, sender, link, local_addresses)
+            if parsed is not None:
+                events.append(parsed)
+    # Explicit sharing-off wins. A TTL-zero goodbye alone can accompany a live update.
+    disabled_routes = {_route_key(event) for event, sharing_off in events if sharing_off}
+    advertised_routes = {_route_key(event) for event, _ in events if isinstance(event, Candidate)}
+    routes_overriding_goodbye = advertised_routes | disabled_routes
+    for event, sharing_off in events:
+        route = _route_key(event)
+        if isinstance(event, Candidate):
+            if route not in disabled_routes:
+                yield event
+        elif sharing_off or route not in routes_overriding_goodbye:
             yield event
 
 
-async def discover(link, local_addresses, seconds):
+async def discover(link, local_addresses, seconds, *, preferred_networks=()):
     loop = asyncio.get_running_loop()
     from network_routes import bind_interface
 
@@ -248,17 +259,30 @@ async def discover(link, local_addresses, seconds):
                     loop.sock_recvfrom(sock, 9001), min(next_query, end) - now)
             except TimeoutError:
                 continue
+            if preferred_networks:
+                peer = ipaddress.IPv4Address(sender[0])
+                if any(_is_subnet_host(peer, network) for network in preferred_networks):
+                    continue
             for event in _advertisements(raw, sender, link, local_addresses):
                 yield event
+
+
+def _binding_priority(link):
+    return (-link.network.prefixlen, ipaddress.IPv4Address(link.address))
 
 
 async def observe(callback):
     """Deliver candidates and withdrawals while refreshing interface bindings."""
     from network_routes import interfaces
 
-    async def listen(link, local):
+    async def listen(link, local, active):
+        # Wildcard multicast sockets on the same interface can receive the same packet.
+        preferred_networks = tuple(other.network for other in active
+                                   if other.interface == link.interface
+                                   and other.network.overlaps(link.network)
+                                   and _binding_priority(other) < _binding_priority(link))
         try:
-            async for event in discover(link, local, 12):
+            async for event in discover(link, local, 12, preferred_networks=preferred_networks):
                 callback(event)
         except OSError:
             pass
@@ -271,6 +295,7 @@ async def observe(callback):
         local = {x.address for x in links}
         active = [x for x in links if x.interface.startswith('en')
                   and any(ipaddress.IPv4Address(x.address) in net for net in LAN_RANGES)]
+        active = active[:4]
         start = asyncio.get_running_loop().time()
-        await asyncio.gather(*(listen(link, local) for link in active[:4]))
+        await asyncio.gather(*(listen(link, local, active) for link in active))
         await asyncio.sleep(max(0, 4 - (asyncio.get_running_loop().time() - start)))
