@@ -205,8 +205,11 @@ final class RecipientPanel: NSPanel {
 
 @MainActor
 final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @preconcurrency CBPeripheralManagerDelegate, UNUserNotificationCenterDelegate, NSSharingServiceDelegate, NSMenuDelegate, NSWindowDelegate {
-    private lazy var huaweiLAN = HuaweiLANDiscovery(receive: { [weak self] host, port, local, data in
-        self?.command(["command": "huawei_datagram", "host": host, "port": port, "local": local, "data": data.base64EncodedString()])
+    private lazy var huaweiLAN = HuaweiLANDiscovery(receive: { [weak self] host, port, local, destination, data in
+        var value: [String: Any] = ["command": "huawei_datagram", "host": host, "port": port, "local": local,
+                                    "data": data.base64EncodedString()]
+        if let destination { value["destination"] = destination }
+        self?.command(value)
     }, report: { [weak self] phase, number in
         // Structured transport diagnostics only. No user-visible error is set,
         // so an unrelated transfer in progress is never interrupted.

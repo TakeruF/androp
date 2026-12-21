@@ -37,12 +37,16 @@ def split_payload(packet, destination):
     return header, payload
 
 
-def mac_reply():
+def mac_reply(*, implicit_host=False):
     query = legacy_advertisement(PEER, 33651, "synthetic-query", "Local query", MAC,
                                  discovering=True, nearby_summary=SUMMARY)
     header, payload = split_payload(query, MAC)
     fields = json.loads(payload[:-1]) | {"type": 14, "serviceData": ""}
+    if implicit_host:
+        # Uri-Port 5684 (option 7), then Uri-Path (option 11); no Uri-Host.
+        header = query[:4] + b"\x72\x16\x34\x4d\x02device_discover\xff"
     query = header + json.dumps(fields, separators=(",", ":")).encode() + b"\0"
+    assert "seqNo" not in fields and fields["mode"] == 1
 
     engine = Mock(name="engine", huawei_enabled=True, scan_enabled=True, trusted_only=False,
                   _observer_sleep=False, busy=False, discovering=False, brand_hints={})
@@ -54,7 +58,12 @@ def mac_reply():
     share.emit = Mock()
     share._nearby_summary = SUMMARY
     with patch.object(sys, "_androp_vendor_beta", True, create=True):
-        share.datagram({"host": PEER, "local": MAC, "port": 5684, "data": base64.b64encode(query).decode()})
+        datagram = {"host": PEER, "local": MAC, "port": 5684, "data": base64.b64encode(query).decode()}
+        if implicit_host:
+            datagram["destination"] = MAC  # Simulated native UDP destination.
+        share.datagram(datagram)
+        assert not share.visible_peers() and not share._incoming_candidates(PEER)
+        assert PEER not in share.incoming_queries
         direct = share.legacy_packet(PEER, discovering=False, onehop_reply=True)
 
     (sent,) = [call.kwargs for call in share.emit.call_args_list if call.args == ("huawei_datagram",)]

@@ -289,7 +289,7 @@ def _check_hbn_service_data(service):
 
 
 def decode_advertisement(data, host, local, *, include_queries=False, diagnostic_shape=None,
-                         allow_nearby=False):
+                         allow_nearby=False, destination=None):
     """Parse one complete CoAP datagram; never scan arbitrary bytes for JSON."""
     if not _lan_source(host, local):
         raise ValueError('discovery source is not on selected LAN')
@@ -437,10 +437,14 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
                     or len(name.encode()) >= 64 or 'devicename' not in value or value.get('bData', '') != ''):
                 raise ValueError('not a Huawei Share discovery record:legacy')
             _check_hbn_service_data(service)
-            # An omitted Uri-Host means the UDP destination, which the native
-            # transport does not report. Only answer a known query target.
+            # When Uri-Host is absent, only the native UDP destination can
+            # establish the query target. Never infer it from peer metadata.
+            target = by_number.get(3)
+            if target is None and allow_nearby and isinstance(destination, str):
+                target = next((allowed for allowed in query_hosts
+                               if destination == allowed.decode('ascii')), None)
             if query and (not include_queries or value['mode'] != 1
-                          or by_number.get(3) not in query_hosts):
+                          or target not in query_hosts):
                 raise ValueError('discovery address or business mismatch')
             addressed = query or by_number.get(3) == local.address.encode()
             raise _DiscoveryObservation('huawei_summary_no_port' if not query and not ports else None,
@@ -904,7 +908,8 @@ class HuaweiRuntime:
                 return
             peer, confirmable, message_id = decode_advertisement(data, obj.get('host'), self.local,
                                                                  include_queries=True, diagnostic_shape=shape,
-                                                                 allow_nearby=shape is not None)
+                                                                 allow_nearby=shape is not None,
+                                                                 destination=obj.get('destination'))
         except _DiscoveryObservation as observation:
             host = obj['host']
             now = time.monotonic()

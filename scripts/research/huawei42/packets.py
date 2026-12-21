@@ -42,9 +42,14 @@ if len(sys.argv) == 2:
     packets['public_reference'] = {}
     for label, name in cases.items():
         reply.NAME = name
-        payload, fields = reply.mac_reply()
+        payload, fields = reply.mac_reply(implicit_host=(label == 'unicode-limit'))
         row = reply.probe(reference, payload)
         found = row['found']
+        if label == 'unicode-limit':
+            explicit_payload, explicit_fields = reply.mac_reply()
+            explicit = reply.probe(reference, explicit_payload)
+            assert payload == explicit_payload and fields == explicit_fields
+            assert found == explicit['found'] == explicit['listed']
         expected_name = name.encode('utf-8')[:63].decode('utf-8', errors='ignore')
         assert row['stored'] == 1 and row['report'] == row['serialize'] == 0
         assert found is not None and found == row['listed']
