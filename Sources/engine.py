@@ -30,6 +30,7 @@ BLE_START_TIMEOUT = 15.0
 BLE_RETRY_SECONDS = 5.0
 BLE_MAX_RETRY_SECONDS = 120.0
 SEND_IDLE_TIMEOUT = 120
+SEND_CLEANUP_TIMEOUT = 2.0
 SEND_CHUNK_SIZE = 64 * 1024
 
 
@@ -535,6 +536,7 @@ class Engine:
         self._receive_observer=None
         self._wake_scan=asyncio.Event()
         self.outgoing={}
+        self._send_disconnects={}
         self.lan_check=None
         self.trial=None
         self.destination_access=None
@@ -1335,6 +1337,7 @@ class Engine:
             trace('prepare','busy')
             self.update(s,'failed',detail=t('This device or the receiver is busy. Please try again shortly.','此设备或接收服务正忙，请稍后重试。'));return
         trial='trial_progress' in s
+        bounded_ble_cleanup=not (union or trial) and oshare_vendor(s.get('brand')) is not None
         chars={short:bu(short) for short in ('9894','9896','9897','9898')}
         offer_started=False
         send_step='prepare'
@@ -1342,6 +1345,10 @@ class Engine:
         try:
             self.update(s,'preparing',name=Path(paths[0]).name if paths else '',count=len(paths))
             if not 1<=len(paths)<=10000:raise TransferError(t('Choose files to send.','请选择要发送的文件。'))
+            # CoreBluetooth can complete an older disconnect after the send has returned.
+            pending_disconnect=self._send_disconnects.get(s['radio'])
+            if pending_disconnect is not None:
+                await asyncio.shield(pending_disconnect)
             if union:
                 # Do not read, convert or zip files for a Direct-only peer.
                 # Keep this same BLE connection for any subsequent key exchange.
@@ -1754,16 +1761,56 @@ class Engine:
             emit('diagnostic',detail='send_failed',transfer_id=s['id'],phase=s.get('state'),**transfer_failure_fields(e))
             self.update(s,'failed',detail=transfer_error_detail(e,receiving=False))
         finally:
-            try:
-                if client and client.is_connected:
-                    if offer_started and s.get('state')!='complete' and '9894' in chars:
-                        try:await client.write_gatt_char(chars['9894'],b'cancel',response=True)
-                        except Exception:pass
+            async def disconnect():
+                if not bounded_ble_cleanup:
                     await client.disconnect()
-                if ws is not None and not ws.closed:await ws.close()
-                if runner:await runner.cleanup()
+                    return
+
+                async def wait_for_disconnect():
+                    try:
+                        async with asyncio.timeout(BLE_START_TIMEOUT):
+                            await client.disconnect()
+                    except Exception:
+                        pass
+
+                radio=s['radio']
+                pending=self.launch(wait_for_disconnect())
+                self._send_disconnects[radio]=pending
+                def forget_disconnect(finished):
+                    if self._send_disconnects.get(radio) is finished:
+                        del self._send_disconnects[radio]
+                pending.add_done_callback(forget_disconnect)
+                try:
+                    async with asyncio.timeout(SEND_CLEANUP_TIMEOUT):
+                        await asyncio.shield(pending)
+                except TimeoutError:
+                    pass
+
+            try:
+                try:
+                    if client and client.is_connected:
+                        try:
+                            if offer_started and s.get('state')!='complete' and '9894' in chars:
+                                try:
+                                    timeout=SEND_CLEANUP_TIMEOUT if bounded_ble_cleanup else None
+                                    async with asyncio.timeout(timeout):
+                                        await client.write_gatt_char(chars['9894'],b'cancel',response=True)
+                                except Exception:
+                                    pass
+                        finally:
+                            await disconnect()
+                finally:
+                    try:
+                        if ws is not None and not ws.closed:await ws.close()
+                    finally:
+                        try:
+                            if runner:await runner.cleanup()
+                        finally:
+                            if photo_workspace is not None:photo_workspace.cleanup()
+            except Exception:
+                # Cleanup errors must not replace the OShare outcome with an IPC error.
+                if not bounded_ble_cleanup:raise
             finally:
-                if photo_workspace is not None:photo_workspace.cleanup()
                 await self.reset(s)
     def local_ipv4(self):
         addresses=lan_addresses()
