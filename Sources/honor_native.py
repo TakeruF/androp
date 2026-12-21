@@ -252,6 +252,9 @@ class HonorResponder:
 
     def observe(self, packet, origin, link, links, sock):
         """Called on the same event loop as accept(), for actual recvfrom data."""
+        # A lease can expire while recvfrom is waiting. Reclaim it before
+        # checking the candidate limit or a previous reply cooldown.
+        self._expire()
         if not self._allowed() or _link(links) != link or not _source(origin[0], link, links):
             return
         address, port = origin
@@ -331,7 +334,6 @@ class HonorResponder:
             # No suspension between revalidation and send. Repeated GETs
             # from this endpoint cannot immediately re-arm the same prompt.
             del self._pending[address]
-            self._answered[address] = time.monotonic() + _INVITATION_TTL
             self._publish()
             reply = discovery_response(entry.token, wlan=_station_band(channel))
             entry.sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 1)
@@ -342,6 +344,9 @@ class HonorResponder:
                     if exc.errno == errno.EADDRINUSE:
                         return self._result('port_busy')
                     raise
+            # A failed listener setup never sent a reply. Only suppress the
+            # burst once sending is attempted; even an error can be ambiguous.
+            self._answered[address] = time.monotonic() + _INVITATION_TTL
             if entry.sock.sendto(reply, entry.origin) != len(reply):
                 return self._result('unavailable')
             return self._result('sent')
