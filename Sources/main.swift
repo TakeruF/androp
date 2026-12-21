@@ -10,6 +10,22 @@ import CoreWLAN
 
 var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
 
+#if PR4_MULTI_BETA
+private let applicationDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
+private let shareURLScheme = "androp-beta"
+#else
+private let applicationDisplayName = "anDrop"
+private let shareURLScheme = "androp"
+#endif
+
+private var applicationDisplayVersion: String {
+    #if PR4_MULTI_BETA
+    return Bundle.main.object(forInfoDictionaryKey: "anDropDisplayVersion") as? String ?? applicationVersion
+    #else
+    return applicationVersion
+    #endif
+}
+
 struct Transfer: Identifiable, Codable {
     var id: String
     var direction = "receive"
@@ -247,12 +263,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.isFileURL { addFiles([url]) }
-            else if url.scheme == "androp", url.host == "control" {
+            else if url.scheme == shareURLScheme, url.host == "control" {
                 // Legacy control URLs now open the ordinary settings window.
                 showSettings()
                 return
             }
-            else if url.scheme == "androp", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
+            else if url.scheme == shareURLScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
                 guard let items = parts.queryItems, !items.isEmpty, items.allSatisfy({ $0.name == "bookmark" && $0.value != nil }) else {
                     error = L("URL and text sharing are not supported. Choose files to send.", "不支持 URL 或文本共享，请选择文件发送。"); showWindow(); return
                 }
@@ -280,18 +296,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func setupMenus() {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
-        appMenu.addItem(withTitle: L("About anDrop", "关于 anDrop"), action: #selector(about), keyEquivalent: "")
+        appMenu.addItem(withTitle: L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)"), action: #selector(about), keyEquivalent: "")
         appMenu.addItem(withTitle: L("Transfers", "传输"), action: #selector(showWindow), keyEquivalent: "")
         if updates.isAvailable { appMenu.addItem(withTitle: L("Check for Updates…", "检查更新…"), action: #selector(checkForUpdates), keyEquivalent: "") }
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L("Quit anDrop", "退出 anDrop"), action: #selector(quit), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), action: #selector(quit), keyEquivalent: "q")
         for entry in appMenu.items where entry.action != nil { entry.target = self }
         let editItem = NSMenuItem(); menu.addItem(editItem); let editMenu = NSMenu(title: L("Edit", "编辑")); editItem.submenu = editMenu
         editMenu.addItem(withTitle: L("Copy", "拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "anDrop")
+        item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: applicationDisplayName)
+        #if PR4_MULTI_BETA
+        item?.button?.toolTip = applicationDisplayName
+        #endif
         item?.button?.image?.isTemplate = true
         let statusMenu = NSMenu(); statusMenu.autoenablesItems = false; statusMenu.delegate = self; item?.menu = statusMenu
         rebuildMenu()
@@ -299,8 +318,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func checkForUpdates() { updates.checkForUpdates() }
     @objc func about() {
         let alert = NSAlert()
-        alert.messageText = "anDrop \(applicationVersion)"
-        alert.informativeText = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        #if PR4_MULTI_BETA
+        alert.messageText = applicationDisplayName
+        alert.informativeText = applicationDisplayVersion + "\n\n" + description
+        #else
+        alert.messageText = "\(applicationDisplayName) \(applicationVersion)"
+        alert.informativeText = description
+        #endif
         alert.addButton(withTitle: L("Close", "关闭"))
         alert.addButton(withTitle: L("Licenses…", "许可证…"))
         if alert.runModal() == .alertSecondButtonReturn, let resources = Bundle.main.resourceURL {
@@ -479,7 +504,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             add(L("Check for Updates…", "检查更新…"), #selector(checkForUpdates))
             menu.items.last?.isEnabled = !busy && (updates.canCheck || updates.readyVersion != nil)
         }
-        add(L("Quit anDrop", "退出 anDrop"), #selector(quit))
+        add(L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), #selector(quit))
     }
     @objc func repairPetal() {
         guard !petalRepairing, !busy, let petal = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.EMUIInterconnect.app" }), let url = petal.bundleURL else { return }
@@ -512,7 +537,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func showWindow() {
         if transferWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 480), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            w.title = L("anDrop Transfers", "anDrop 传输"); w.isReleasedWhenClosed = false
+            w.title = L("\(applicationDisplayName) Transfers", "\(applicationDisplayName) 传输"); w.isReleasedWhenClosed = false
             w.contentMinSize = NSSize(width: 380, height: 260)
             w.contentView = NSHostingView(rootView: TransferListView(model: self)); w.center(); transferWindow = w
         }
@@ -529,7 +554,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func showSettings() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = L("anDrop Settings", "anDrop 设置"); w.isReleasedWhenClosed = false
+            w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView(model: self)); w.center(); window = w
         }
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -1108,13 +1133,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func changeLanguage(_ value: String) {
         language = value; UserDefaults.standard.set(value, forKey: "language"); configureBundleLanguage(); configureEngine(); setupNotifications(); rebuildMenu()
         if let appMenu = NSApp.mainMenu?.items.first?.submenu {
-            appMenu.items[0].title = L("About anDrop", "关于 anDrop")
+            appMenu.items[0].title = L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)")
             appMenu.items[1].title = L("Transfers", "传输")
             appMenu.items.first(where: { $0.action == #selector(checkForUpdates) })?.title = L("Check for Updates…", "检查更新…")
-            appMenu.items.last?.title = L("Quit anDrop", "退出 anDrop")
+            appMenu.items.last?.title = L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)")
         }
         if let edit = NSApp.mainMenu?.items.last { edit.title = L("Edit", "编辑"); edit.submenu?.title = edit.title; edit.submenu?.items.first?.title = L("Copy", "拷贝"); edit.submenu?.items.last?.title = L("Paste", "粘贴") }
-        window?.title = L("anDrop Settings", "anDrop 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
+        window?.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
     }
     func changeLogin(_ value: Bool) {
         do { if value { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; startAtLogin = value }
@@ -1243,7 +1268,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             return
         }
         service.recipients = ["support@takeruf.com"]
-        service.subject = "anDrop " + applicationVersion + L(" — Bug report", " — 问题反馈")
+        service.subject = applicationDisplayName + " " + applicationVersion + L(" — Bug report", " — 问题反馈")
         service.delegate = self; reportMailService = service
         diagnosticMessage = L("Review the draft and attachment in Mail, then send it when ready.", "请在邮件中检查草稿和附件，确认后再发送。")
         service.perform(withItems: [body, file])
@@ -1487,7 +1512,7 @@ struct RecipientView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("anDrop").font(.system(size: 19, weight: .semibold))
+                    Text(applicationDisplayName).font(.system(size: 19, weight: .semibold))
                     Text(model.recipientFiles.count == 1 ? model.recipientFiles[0].lastPathComponent : L("\(model.recipientFiles.count) files", "\(model.recipientFiles.count) 个文件"))
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -1801,7 +1826,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-            HStack { Text("anDrop").font(.title2.bold()); Spacer() }
+            HStack { Text(applicationDisplayName).font(.title2.bold()); Spacer() }
             if let incoming = model.transfers.first(where: { $0.state == "request" }) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("\(fileCountLabel(incoming.count)) from \(incoming.peer)", "来自 \(incoming.peer) 的 \(incoming.count) 个文件")).font(.headline)
@@ -1924,7 +1949,7 @@ struct SettingsView: View {
             if model.petalRunning { Button(model.petalRepairing ? L("Restarting Petal…", "正在重启鸿蒙星河互联…") : L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), action: model.repairPetal).disabled(model.busy || model.petalRepairing) }
             UpdateSettingsView(updates: model.updates, chinese: appLanguage() == "zh", busy: model.busy)
             Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
-            HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationVersion).font(.caption).foregroundStyle(.secondary) }
+            HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationDisplayVersion).font(.caption).foregroundStyle(.secondary) }
             Text(L("Mutual Transfer Alliance · Huawei Share · Same Wi-Fi required.", "互传联盟 · 华为分享 · 需连接同一 Wi-Fi。")).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)

@@ -4,9 +4,17 @@
 import AppKit
 import UniformTypeIdentifiers
 
+#if PR4_MULTI_BETA
+private let shareURLScheme = "androp-beta"
+private let shareApplicationName = Bundle(for: ShareViewController.self).object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
+#else
+private let shareURLScheme = "androp"
+private let shareApplicationName = "anDrop"
+#endif
+
 @objc(ShareViewController)
 @MainActor final class ShareViewController: NSViewController {
-    private let titleLabel = NSTextField(labelWithString: L("Opening in anDrop…", "正在传递给 anDrop…"))
+    private let titleLabel = NSTextField(labelWithString: L("Opening in \(shareApplicationName)…", "正在传递给 \(shareApplicationName)…"))
     private var started = false
     override func loadView() {
         preferredContentSize = NSSize(width: 480, height: 210)
@@ -68,7 +76,7 @@ import UniformTypeIdentifiers
                         }
                     }
                     guard let bundle else {
-                        titleLabel.stringValue = L("Could not read the full Live Photo. Export the unmodified image and video from Photos, then choose both in anDrop.", "无法读取完整实况照片。请从照片导出未修改的照片和视频，然后在 anDrop 中一起选择。")
+                        titleLabel.stringValue = L("Could not read the full Live Photo. Export the unmodified image and video from Photos, then choose both in \(shareApplicationName).", "无法读取完整实况照片。请从照片导出未修改的照片和视频，然后在 \(shareApplicationName) 中一起选择。")
                         return
                     }
                     urls.append(bundle)
@@ -78,14 +86,14 @@ import UniformTypeIdentifiers
                 do {
                     url = try await SharedFileStaging.loadFile(from: provider)
                 } catch {
-                    titleLabel.stringValue = L("Could not read the shared file. Share it again or export it and use Send Files in anDrop. URL and text sharing are not supported.", "无法读取共享文件。请重新共享，或导出后使用 anDrop 的发送文件功能。不支持 URL 或文本共享。")
+                    titleLabel.stringValue = L("Could not read the shared file. Share it again or export it and use Send Files in \(shareApplicationName). URL and text sharing are not supported.", "无法读取共享文件。请重新共享，或导出后使用 \(shareApplicationName) 的发送文件功能。不支持 URL 或文本共享。")
                     return
                 }
                 urls.append(url)
             }
         }
         guard !urls.isEmpty else { titleLabel.stringValue = L("Choose files to share. URL and text sharing are not supported.", "请选择文件共享，不支持 URL 或文本共享。"); return }
-        var components = URLComponents(); components.scheme = "androp"; components.host = "share"
+        var components = URLComponents(); components.scheme = shareURLScheme; components.host = "share"
         do { components.queryItems = try urls.map { URLQueryItem(name: "bookmark", value: try FileBookmarks.encode($0)) } }
         catch { titleLabel.stringValue = L("Could not grant access to the shared files. Share them again.", "无法授予共享文件的访问权限，请重新共享。"); return }
         let extensionBundle = Bundle(for: ShareViewController.self)
@@ -94,7 +102,7 @@ import UniformTypeIdentifiers
         // build (or another URL-scheme handler) must not receive the bookmarks.
         guard let url = components.url, extensionBundle.bundleURL.pathExtension == "appex",
               application.pathExtension == "app",
-              let context = extensionContext else { titleLabel.stringValue = L("Open anDrop once, then try sharing again.", "请先启动 anDrop，然后重试共享。"); return }
+              let context = extensionContext else { titleLabel.stringValue = L("Open \(shareApplicationName) once, then try sharing again.", "请先启动 \(shareApplicationName)，然后重试共享。"); return }
         // Dismissing the host's share sheet restores its focus. Finish that
         // handoff before opening our recipient window, otherwise Finder can
         // immediately cover the window we just activated.
