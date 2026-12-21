@@ -100,12 +100,14 @@ async def create_archive(files, archive_path):
         raise
 
 
-def _publish(temporary, name, size, digest, destination, saved):
+def _publish(temporary, name, size, digest, destination, saved, check_cancelled=None):
     with open(temporary, 'rb') as source:
         if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
             raise ValueError('Saved file readback mismatch')
     mark_download(temporary)
     for attempt in range(10000):
+        if check_cancelled is not None:
+            check_cancelled()
         final = destination / (name if not attempt else f'{Path(name).stem} ({attempt}){Path(name).suffix}')
         try:
             os.link(temporary, final)
@@ -313,7 +315,7 @@ def _save_vivo_pc(spool, destination, count, total, saved, check_cancelled, expe
         # A damaged last entry must not leave an apparently successful first file.
         for record in staged:
             check_cancelled()
-            _publish(*record, destination, saved)
+            _publish(*record, destination, saved, check_cancelled)
     return saved
 
 
