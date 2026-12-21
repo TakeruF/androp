@@ -509,7 +509,7 @@ def send_901(cmd, data, files, *, authenticated, user_approved, transfer, thumbn
         return False
     _write(data, sender.bind_data())
     _write(data, sender.send_preview(data))
-    cancelled = ('cancelled',) if coap_dfile_tcp else ()
+    cancelled = ('cancelled',)
     if _advance_901(sender, cmd, ('decision',) + cancelled) == 'cancelled':
         return False
     state = _advance_901(sender, cmd, ('waiting_hmtp', 'waiting_file_port', 'no_space', 'rejected') + cancelled)
