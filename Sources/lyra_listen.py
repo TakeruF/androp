@@ -13,7 +13,7 @@ import tempfile
 import uuid
 
 from android_files import _publish
-from lyra_control import ProtocolError, Control, HEADER, CONVERSATION, PUSH
+from lyra_control import ProtocolError, Control, HEADER, CONVERSATION, PUSH, fields, unpack
 from lyra_discovery import LAN_RANGES
 from lyra_incoming_batch import IncomingBatch
 from lyra_receiver import Inbox, Receiver
@@ -73,6 +73,23 @@ def eligible(link, peer, packet):
             and packet[HEADER.size:HEADER.size+2] == b'\x09\x04')
 
 
+def sync_device_type(packet):
+    """Read the optional display hint from the first sync frame already received."""
+    if len(packet) < HEADER.size + 4:
+        return None
+    *_, size = HEADER.unpack_from(packet)
+    payload = packet[HEADER.size:HEADER.size + size]
+    length = int.from_bytes(payload[2:4], 'big')
+    try:
+        family, physical = unpack(payload[:length])
+        if family == 9 and physical.get(2) == 1:
+            info = fields(physical.get(3))
+            return fields(info.get(2)).get(5)
+    except ProtocolError:
+        pass
+    return None
+
+
 async def disk_call(func, *args):
     # Do not close/unlink a staging file until its worker has stopped.
     job = asyncio.create_task(asyncio.to_thread(func, *args))
@@ -106,9 +123,16 @@ async def listen(engine, emit, t):
     async def approve(name, size, *, count=1):
         nonlocal active, tmp
         require(enabled() and not engine.busy, 'busy')
+        device_type = sync_device_type(packet)
+        if device_type == 1:
+            kind, peer_label = 'phone', t('Xiaomi phone (unverified)', '小米手机（未经验证）')
+        elif device_type == 2:
+            kind, peer_label = 'tablet', t('Xiaomi tablet (unverified)', '小米平板（未经验证）')
+        else:
+            kind, peer_label = 'unknown', t('Xiaomi device (unverified)', '小米设备（未经验证）')
         active = dict(id=uuid.uuid4().hex, direction='receive', protocol='lyra', central='',
-                      peer=t('Xiaomi phone (unverified)', '小米手机（未经验证）'), brand='Xiaomi',
-                      kind='phone', count=count, task=asyncio.current_task())
+                      peer=peer_label, brand='Xiaomi', kind=kind, count=count,
+                      task=asyncio.current_task())
         engine.session = active
         engine.read_state()
         metadata = dict(fileName=name, totalSize=size)
