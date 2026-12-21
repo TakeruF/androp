@@ -16,8 +16,8 @@ import java.util.Set;
 final class SelectEntry {
     private static final Opcodes API = Opcodes.forApi(29);
 
-    private static void copy(DexPool pool, Path file, String sha256, String prefix,
-                             String... names) throws Exception {
+    static void copy(DexPool pool, Path file, String sha256, String prefix,
+                     String... names) throws Exception {
         byte[] data = Files.readAllBytes(file);
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         if (!sha256.equals(digest)) throw new IllegalArgumentException(file.getFileName().toString());

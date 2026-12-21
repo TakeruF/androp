@@ -35,8 +35,8 @@ class Select {
         // not pull in unrelated utility initialization or any transport code.
         var selections = new HashMap<>(Map.of(
             "util/Util", Set.of("U"),
-            "controller/d", Set.of("<clinit>", "a", "b", "g"),
-            "controller/e", Set.of("<init>", "a", "D"),
+            "controller/d", Set.of("<clinit>", "a", "b", "d", "g", "h"),
+            "controller/e", Set.of("<init>", "a", "D", "l"),
             "ble/advstack/d", Set.of("<init>", "I", "j"),
             "l/c/b", Set.of("<init>"), "l/g/g", Set.of("<init>")
         ));
@@ -54,6 +54,19 @@ class Select {
                 cls.getInterfaces(), cls.getSourceFile(), cls.getAnnotations(), cls.getFields(), methods));
         }
         if (!names.isEmpty() || !selections.isEmpty()) throw new IllegalStateException("Missing types");
+        if (args.length == 3) {
+            var verified = Path.of(args[2]);
+            SelectEntry.copy(pool, verified.resolve("nearbysdk.vdex"),
+                "216b61a1d9d7c4d530ed7349b8e7cb695c5495e56397c9362bdfd155833e0ae2",
+                "com/huawei/nearbysdk/", "NearbyConfig", "NearbyConfig$BusinessTypeEnum",
+                "NearbyConfig$DiscoveryType", "NearbyDevice", "NearbyDevice$Builder",
+                "NearbyDevice$1", "NearbySDKUtils", "HwLog", "PublishListener", "PublishListenerTransport",
+                "PublishListenerTransport$1", "IPublishListener", "IPublishListener$Default",
+                "IPublishListener$Stub", "IPublishListener$Stub$Proxy");
+            SelectEntry.copy(pool, verified.resolve("HuaweiShare.vdex"),
+                "4eb0022e4185fd1e1c124bb549da1ad89eded239928bf3f71d35bb63a517d163",
+                "com/huawei/android/hwshare/common/", "NearByDeviceEx", "NearByDeviceEx$a", "NearByDeviceEx$b");
+        }
         var out = new FileDataStore(new File(args[1]));
         try {
             pool.writeTo(out);
