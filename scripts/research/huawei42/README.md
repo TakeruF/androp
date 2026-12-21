@@ -1,5 +1,16 @@
 # 市販版 HarmonyOS 4.2 の華為共有と anDrop Beta
 
+## ベータ 14042 の確認範囲
+
+2026-12-21 JST、マルチベンダーベータ `de7f5b2`。**4.2 の隔離試験は、共有先の選択後に接続要求の引数を組み立てるところまで進んだ。連番なしの HBN 104.2.0.185 との初回セッションを開始する機能は未実装。** Mac からはこの探索だけで送信先を選べず、スマホからの初回制御通知も認証済みの接続には進まない。
+
+- **Mac 本体**　[通知の宛先の確認](onehop.md#ベータ-14042-の通知の宛先)を追加した。ブロードキャストへの誤った応答が、同じ番号を持つ後続の Mac 宛ての通知を妨げる問題を合成入力で再現し、修正した。
+- **Android API 36 と 37 の隔離試験**　[4.2 の呼び出し元の正常系の一部](entry/SelectEntry.java)を検査用クラスに取り出し、更新後の候補と別 ID の候補で[引数を検査](guest/ConnectArguments.java)した。両方で、端末 ID、両端のモジュール名と `ConnectOption` が一致した。4.2 由来のクラスで後者を Android の Parcel に書き戻し、読み出した後も `Strategy.COAP` と各項目を保持した。純正の画面操作、コールバックの生成、`HwConnection.connectDevice` の呼び出しや要求の送出は試験に含まない。[純正接続サービスの起動条件](connection-guest.md)を参照。
+- **追試**　下記の 14041 の手順で `HUAWEI_PUBLIC_REFERENCE` を指定する場合は、同じ標本の `hwframework.jar` も VDEX 3 本と一緒に置く。`public-selected-latest -> connect-arguments-parcel`、`local-second-id -> connect-arguments-parcel` と最後の `PASS` を確認する。宛先の回帰試験は同じ環境で `test_huawei_onehop_destination` を追加する。
+- **検証結果**　Python 2,360 件中 2,350 件成功、任意環境の 10 件をスキップ。Huawei 関連 559 件は再実行でも全件成功。Swift 162 件成功。ZIP 展開後の本体と共有拡張の番号、署名、サンドボックス、待受と診断を確認した。内蔵エンジンの 11 か所が検証したソースと一致し、旧版 ZIP と比較すると、このうち `decode_advertisement` だけに差が出た。初回認証の自己診断は `not_tested`。
+
+Apple Silicon 用、ローカル署名・未公証。ZIP の SHA-256 は `8540366dce91e9c00fcf8b73c0df91f3491fc42f14b30c49805f8553368d4dc1`。
+
 ## ベータ 14041 の確認範囲
 
 2026-12-21 JST、マルチベンダーベータ `35cf086`。**隔離試験で、共有画面用のデータから Mac の候補を引き直せた。HBN 104.2.0.185 の純正画面での表示、選択操作、初回本人確認、実機の送受信は未確認。** 連番なしの通知だけを受けて OneHop の初回接続を開始する機能は未実装。
