@@ -139,20 +139,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func canRetry(_ transfer: Transfer) -> Bool { ["failed", "declined"].contains(transfer.state) }
     func outgoingTransfer(for peer: Peer) -> Transfer? { outgoing.first { $0.peer.id == peer.id }.flatMap { item in transfers.first { $0.id == item.id } } }
     var recipientFiles: [URL] { outgoing.first?.files ?? selectedFiles }
-    // Keep discoverable recipients clickable and retain every started transfer.
     var visiblePeers: [Peer] {
-        let candidates = candidatePeers
-        let visibleIDs = Set(candidates.map(\.id))
-        return candidates + outgoing.map(\.peer).filter { !visibleIDs.contains($0.id) }
+        let available = availablePeers
+        let selected = outgoing.map(\.peer).map { peer in
+            if peer.lyra != nil { return peer }
+            return available.first { $0.id == peer.id } ?? peer
+        }
+        return sortedPickerPeers(Peer.pickerCandidates(available, excluding: selected) + selected)
     }
     @Published var selectedFiles: [URL] = []
     private var selectedPreserveOriginals = false
-    func canSend(to peer: Peer) -> Bool {
+    private var canStartOutgoing: Bool {
         receiving && engineReady && !recipientFiles.isEmpty
             && !transfers.contains { $0.direction == "receive" && $0.active }
-            && !outgoing.contains { $0.peer.id == peer.id }
-            && candidatePeers.contains { $0.id == peer.id }
     }
+    func canSend(to peer: Peer) -> Bool { canStartOutgoing && candidatePeers.contains { $0.id == peer.id } }
     @Published var tab = 0
     @Published var bluetooth = L("Preparing Bluetooth", "正在准备蓝牙")
     @Published var error = ""
@@ -584,15 +585,33 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         recipientPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateCompletedRecipientDismissal()
     }
-    func peerTitle(_ peer: Peer) -> String { peer.title(aliases: peerAliases, chinese: appLanguage() == "zh") }
-    func peerSubtitle(_ peer: Peer) -> String { peer.subtitle(aliases: peerAliases, chinese: appLanguage() == "zh") }
-    func peerIsAmbiguous(_ peer: Peer) -> Bool { peer.isAmbiguous(among: candidatePeers, aliases: peerAliases, chinese: appLanguage() == "zh") }
+    func pickerAlias(for peer: Peer) -> String? {
+        guard !peerAliases.isEmpty else { return nil }
+        return peer.pickerRoutes(in: peers).lazy.compactMap { self.peerAliases[$0.aliasKey] }.first { !$0.isEmpty }
+    }
+    func peerTitle(_ peer: Peer) -> String {
+        pickerAlias(for: peer) ?? peer.title(aliases: [:], chinese: appLanguage() == "zh")
+    }
+    func peerSubtitle(_ peer: Peer) -> String {
+        peer.details(excluding: peerTitle(peer), chinese: appLanguage() == "zh")
+    }
+    func peerIsAmbiguous(_ peer: Peer) -> Bool {
+        let chinese = appLanguage() == "zh"
+        let title = peerTitle(peer), label = peer.deviceLabel(chinese: chinese)
+        return visiblePeers.contains {
+            $0.pickerIdentity != peer.pickerIdentity && peerTitle($0) == title && $0.deviceLabel(chinese: chinese) == label
+        }
+    }
     // Hidden devices are filtered out of sending only; receiving is unaffected.
-    var candidatePeers: [Peer] { hiddenDevices.visible(sortedPeers) }
-    var sortedPeers: [Peer] {
+    private var availablePeers: [Peer] { hiddenDevices.visible(peers) }
+    var candidatePeers: [Peer] { Peer.pickerCandidates(availablePeers, excluding: outgoing.map(\.peer)) }
+    private func sortedPickerPeers(_ peers: [Peer]) -> [Peer] {
         peers.sorted { lhs, rhs in
             let left = peerSubtitle(lhs) + peerTitle(lhs), right = peerSubtitle(rhs) + peerTitle(rhs)
-            return left == right ? lhs.id < rhs.id : left.localizedStandardCompare(right) == .orderedAscending
+            let order = left.localizedStandardCompare(right)
+            if order != .orderedSame { return order == .orderedAscending }
+            let leftKey = lhs.lyra?.group ?? lhs.id, rightKey = rhs.lyra?.group ?? rhs.id
+            return leftKey == rightKey ? lhs.id < rhs.id : leftKey < rightKey
         }
     }
     var maximumRecipientGridHeight: CGFloat {
@@ -616,15 +635,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func savePeerName(_ text: String, for peer: Peer) -> Bool {
         guard let name = Peer.normalizedAlias(text) else { return false }
-        if name.isEmpty { peerAliases.removeValue(forKey: peer.aliasKey) }
-        else { peerAliases[peer.aliasKey] = name }
+        for route in peer.pickerRoutes(in: peers) {
+            peerAliases[route.aliasKey] = name.isEmpty ? nil : name
+        }
         UserDefaults.standard.set(peerAliases, forKey: "peerAliases")
         renamingPeer = nil
         return true
     }
     func hidePeer(_ peer: Peer) {
         guard !busy else { return }
-        hiddenDevices.hide(peer)
+        hiddenDevices.hide(peer, matching: peers)
         saveHiddenDevices()
         if renamingPeer?.id == peer.id { renamingPeer = nil }
     }
@@ -782,9 +802,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "peers":
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
                 lastPeerUpdate = .now
-                peers = (value["peers"] as? [[String: String]] ?? []).compactMap { obj in
-                    guard let id = obj["id"], let name = obj["name"] else { return nil }; return Peer(id: id, name: name, brand: obj["brand"] ?? "", kind: Peer.Kind(rawValue: obj["kind"] ?? "") ?? .unknown)
-                }
+                peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
             case "huawei_discovery":
@@ -1041,7 +1059,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     private func beginSend(to peer: Peer, files: [URL], preserveOriginals: Bool = false, replacing previousID: String? = nil) {
         var label = [peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh")].filter { !$0.isEmpty }.joined(separator: " · ")
-        if peerIsAmbiguous(peer) { label += " · " + peer.distinguishingCode(among: peers) }
+        if peerIsAmbiguous(peer) { label += " · " + peer.distinguishingCode(among: visiblePeers) }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let item = OutgoingPresentation(id: id, peer: peer, files: files, preserveOriginals: preserveOriginals)
         if let previousID, let index = outgoing.firstIndex(where: { $0.id == previousID }) { outgoing[index] = item }
@@ -1064,6 +1082,20 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             pendingRetryIDs.remove(id)
         }
     }
+    func reselectionPeer(for id: String) -> Peer? {
+        guard !pendingRetryIDs.contains(id),
+              let item = outgoing.first(where: { $0.id == id }), item.peer.lyra != nil,
+              let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
+              !peers.contains(where: { $0.id == item.peer.id }) else { return nil }
+        return Peer.pickerCandidates(availablePeers.filter { $0.pickerIdentity == item.peer.pickerIdentity }).first
+    }
+    func reselectOutgoing(_ id: String, to requestedPeer: Peer) {
+        expirePeerUpdates()
+        guard canStartOutgoing, let peer = reselectionPeer(for: id), peer.id == requestedPeer.id,
+              let item = outgoing.first(where: { $0.id == id }) else { return }
+        beginSend(to: peer, files: item.files, preserveOriginals: item.preserveOriginals, replacing: id)
+        updateCompletedRecipientDismissal()
+    }
     func retryOutgoing(_ id: String) {
         guard let item = outgoing.first(where: { $0.id == id }),
               let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
@@ -1085,7 +1117,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         expirePeerUpdates()
         for item in outgoing where pendingRetryIDs.contains(item.id) {
             guard let transfer = transfers.first(where: { $0.id == item.id }), canRetry(transfer),
-                  let peer = candidatePeers.first(where: { $0.id == item.peer.id }) else { continue }
+                  let peer = availablePeers.first(where: { $0.id == item.peer.id }) else { continue }
             cancelOutgoingRetry(item.id)
             beginSend(to: peer, files: item.files, preserveOriginals: item.preserveOriginals, replacing: item.id)
         }
@@ -1595,7 +1627,7 @@ private struct RenamePeerView: View {
 
     init(model: AppModel, peer: Peer) {
         self.model = model; self.peer = peer
-        _draft = State(initialValue: model.peerAliases[peer.aliasKey] ?? "")
+        _draft = State(initialValue: model.pickerAlias(for: peer) ?? "")
     }
     private func save() {
         invalid = !model.savePeerName(draft, for: peer)
@@ -1629,7 +1661,7 @@ private struct RecipientTile: View {
     private var transfer: Transfer? { model.outgoingTransfer(for: peer) }
     private var retrying: Bool { transfer.map { model.pendingRetryIDs.contains($0.id) } ?? false }
     private var accessibleName: String {
-        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.peers) : ""]
+        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.visiblePeers) : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
     private var avatar: some View {
@@ -1646,7 +1678,7 @@ private struct RecipientTile: View {
         Button(L("Rename Device…", "重命名设备…")) { model.renamePeer(peer) }.disabled(model.busy)
         Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
     }
-    private func transferPresentation(_ transfer: Transfer) -> some View {
+    private func transferPresentation(_ transfer: Transfer, selectingAgain: Bool = false) -> some View {
         VStack(spacing: 6) {
             avatar.accessibilityHidden(true)
             name.accessibilityLabel(accessibleName)
@@ -1655,7 +1687,8 @@ private struct RecipientTile: View {
                 .foregroundStyle(!retrying && model.canRetry(transfer) ? Color.red : Color.blue)
                 .lineLimit(2).multilineTextAlignment(.center)
             if model.canRetry(transfer), !retrying {
-                Text(L("Click to retry", "点击重试")).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(selectingAgain ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
     }
@@ -1663,10 +1696,17 @@ private struct RecipientTile: View {
         VStack(spacing: 6) {
             if let transfer {
                 if model.canRetry(transfer) {
-                    Button { model.retryOutgoing(transfer.id) } label: { transferPresentation(transfer) }
-                        .buttonStyle(.plain)
-                        .disabled(!model.receiving || !model.engineReady || retrying)
-                        .accessibilityLabel(L("Retry sending to \(accessibleName)", "重试发送到 \(accessibleName)"))
+                    let replacement = model.reselectionPeer(for: transfer.id)
+                    Button {
+                        if let replacement { model.reselectOutgoing(transfer.id, to: replacement) }
+                        else { model.retryOutgoing(transfer.id) }
+                    } label: { transferPresentation(transfer, selectingAgain: replacement != nil) }
+                    .id(replacement?.id ?? transfer.id)
+                    .buttonStyle(.plain)
+                    .disabled(!model.receiving || !model.engineReady || retrying)
+                    .accessibilityLabel(replacement == nil
+                        ? L("Retry sending to \(accessibleName)", "重试发送到 \(accessibleName)")
+                        : L("Select \(accessibleName) again", "重新选择 \(accessibleName)"))
                 } else {
                     transferPresentation(transfer)
                 }
@@ -1689,7 +1729,7 @@ private struct RecipientTile: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.peerIsAmbiguous(peer) {
-                Text(peer.distinguishingCode(among: model.peers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                Text(peer.distinguishingCode(among: model.visiblePeers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 4)

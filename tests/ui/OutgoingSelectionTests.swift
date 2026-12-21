@@ -263,6 +263,58 @@ extension AppModel {
             precondition(Set(selectedFiles) == Set([second, third]))
             input = nil
         }
+
+        let slow = Peer(id: "lyra:128", name: "Xiaomi", brand: "Xiaomi", kind: .tablet,
+                        lyra: .init(group: "tablet", medium: .medium128))
+        let fast = Peer(id: "lyra:256", name: slow.name, brand: slow.brand, kind: slow.kind,
+                        lyra: .init(group: "tablet", medium: .medium256))
+        let unrelated = Peer(id: "lyra:other", name: slow.name, brand: slow.brand, kind: slow.kind,
+                             lyra: .init(group: "other-tablet", medium: .medium256))
+        outgoing = []; transfers = []; selectedFiles = []
+        addFiles([first]); peers = [slow, fast]; lastPeerUpdate = .now
+        let lyraPipe = Pipe(); input = lyraPipe.fileHandleForWriting
+        precondition(visiblePeers == [fast] && !peerIsAmbiguous(fast))
+        precondition(savePeerName("Work tablet", for: fast))
+        peers = [slow]
+        precondition(peerTitle(slow) == "Work tablet")
+        peers = [slow, fast]
+        precondition(savePeerName("", for: fast))
+        send(to: slow) // A stale click after the representative changed cannot send to fast.
+        precondition(outgoing.isEmpty)
+        send(to: fast)
+        let firstLyraID = outgoing[0].id
+
+        peers = [slow, unrelated]
+        precondition(Set(visiblePeers.map(\.id)) == [fast.id, unrelated.id])
+        precondition(peerIsAmbiguous(fast) && !canSend(to: slow))
+        reselectOutgoing(firstLyraID, to: slow)
+        precondition(outgoing[0].id == firstLyraID)
+        lastPeerUpdate = .now.advanced(by: .seconds(-7))
+        expirePeerUpdates()
+        precondition(visiblePeers == [fast])
+        updateTransfer(["id": firstLyraID, "state": "failed"])
+        retryOutgoing(firstLyraID)
+        peers = [slow, unrelated]; lastPeerUpdate = .now
+        attemptOutgoingRetry()
+        precondition(outgoing[0].id == firstLyraID && pendingRetryIDs == [firstLyraID])
+        peers = [slow, fast]; lastPeerUpdate = .now
+        attemptOutgoingRetry()
+        let retryLyraID = outgoing[0].id
+        precondition(retryLyraID != firstLyraID && outgoing[0].peer.id == fast.id)
+
+        updateTransfer(["id": retryLyraID, "state": "failed"])
+        peers = [slow, unrelated]; lastPeerUpdate = .now
+        precondition(reselectionPeer(for: retryLyraID) == slow)
+        reselectOutgoing(retryLyraID, to: unrelated)
+        precondition(outgoing[0].id == retryLyraID)
+        reselectOutgoing(retryLyraID, to: slow)
+        precondition(outgoing.count == 1 && outgoing[0].peer.id == slow.id)
+        updateTransfer(["id": outgoing[0].id, "state": "complete"])
+        peers = [fast]; lastPeerUpdate = .now
+        precondition(visiblePeers == [slow] && !canSend(to: fast) && outgoingComplete)
+        let lyraSends = try readCommands(lyraPipe).filter { $0["command"] as? String == "send" }
+        precondition(lyraSends.compactMap { $0["peer"] as? String } == [fast.id, fast.id, slow.id])
+        precondition(lyraSends.allSatisfy { $0["paths"] as? [String] == [first.path] })
     }
 }
 
