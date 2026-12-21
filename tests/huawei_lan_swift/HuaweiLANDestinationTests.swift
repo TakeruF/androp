@@ -1,22 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#if HUAWEI_LAN_DESTINATION_TEST
 import Darwin
+import Testing
+@testable import LAN
 
-@main
 @MainActor
 struct HuaweiLANDestinationTests {
     private typealias Discovery = HuaweiLANDiscovery
-
-    static func main() {
-        let tests = Self()
-        tests.parsesUnalignedDestinationAfterPaddedControlRecord()
-        tests.omitsUnavailableOrMalformedDestination()
-        print("UDP destination parser tests passed")
-        if CommandLine.arguments.dropFirst() == ["--loopback"] {
-            tests.receivesDestinationOnLoopback()
-            print("UDP destination loopback test passed")
-        }
-    }
 
     private func control(_ payload: [UInt8], level: Int32 = IPPROTO_IP, type: Int32 = IP_RECVDSTADDR,
                          declaredLength: socklen_t? = nil) -> [UInt8] {
@@ -31,7 +20,7 @@ struct HuaweiLANDestinationTests {
         }
     }
 
-    private func parsesUnalignedDestinationAfterPaddedControlRecord() {
+    @Test func parsesUnalignedDestinationAfterPaddedControlRecord() {
         let unknown = control([1, 2, 3, 4, 5], level: SOL_SOCKET, type: 0)
         let record = control([192, 0, 2, 10])
         // Darwin pads a 17-byte record to 20 bytes. Also exercise an unaligned buffer base.
@@ -40,60 +29,61 @@ struct HuaweiLANDestinationTests {
             let unaligned = UnsafeRawBufferPointer(rebasing: bytes.dropFirst())
             return Discovery.destinationAddress(in: unaligned, length: unaligned.count, flags: 0)?.s_addr
         }
-        precondition(result == UInt32(0xc000020a).bigEndian)
-        precondition(destination(unknown) == nil)
-        precondition(destination(record) == UInt32(0xc000020a).bigEndian)
+        #expect(result == UInt32(0xc000020a).bigEndian)
+        #expect(destination(unknown) == nil)
+        #expect(destination(record) == UInt32(0xc000020a).bigEndian)
     }
 
-    private func omitsUnavailableOrMalformedDestination() {
+    @Test func omitsUnavailableOrMalformedDestination() {
         let payload: [UInt8] = [192, 0, 2, 10]
         let record = control(payload)
-        precondition(destination([]) == nil)
-        precondition(destination(record, flags: MSG_CTRUNC) == nil)
-        precondition(destination(record, length: record.count + 1) == nil)
+        #expect(destination([]) == nil)
+        #expect(destination(record, flags: MSG_CTRUNC) == nil)
+        #expect(destination(record, length: record.count + 1) == nil)
         for length in 0..<record.count {
-            precondition(destination(record, length: length) == nil)
+            #expect(destination(record, length: length) == nil)
         }
-        precondition(destination(control(payload, declaredLength: 0)) == nil)
-        precondition(destination(control(payload, declaredLength: .max)) == nil)
-        precondition(destination(control(payload + [0])) == nil)
-        precondition(destination(control(payload, level: SOL_SOCKET)) == nil)
-        precondition(destination(control(payload, type: 0)) == nil)
-        precondition(destination(record + [0]) == nil)
-        precondition(destination(record + record) == nil)
+        #expect(destination(control(payload, declaredLength: 0)) == nil)
+        #expect(destination(control(payload, declaredLength: .max)) == nil)
+        #expect(destination(control(payload + [0])) == nil)
+        #expect(destination(control(payload, level: SOL_SOCKET)) == nil)
+        #expect(destination(control(payload, type: 0)) == nil)
+        #expect(destination(record + [0]) == nil)
+        #expect(destination(record + record) == nil)
     }
 
-    private func receivesDestinationOnLoopback() {
-        func boundSocket() -> Int32 {
+    @Test func receivesDestinationOnLoopback() throws {
+        func boundSocket() throws -> Int32 {
             let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-            precondition(fd >= 0, "Could not open the UDP test socket")
+            try #require(fd >= 0, "Could not open the UDP test socket")
             var address = loopbackAddress()
             let result = withUnsafePointer(to: &address) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            precondition(result == 0, "Could not bind the loopback test socket")
+            if result != 0 { Darwin.close(fd) }
+            try #require(result == 0, "Could not bind the loopback test socket")
             return fd
         }
 
-        let receiver = boundSocket()
+        let receiver = try boundSocket()
         defer { Darwin.close(receiver) }
-        let sender = boundSocket()
+        let sender = try boundSocket()
         defer { Darwin.close(sender) }
         var timeout = timeval(tv_sec: 2, tv_usec: 0)
         let timed = setsockopt(receiver, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        precondition(timed == 0, "Could not set the receive timeout")
+        try #require(timed == 0, "Could not set the receive timeout")
 
         var target = sockaddr_in()
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let named = withUnsafeMutablePointer(to: &target) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(receiver, $0, &length) }
         }
-        precondition(named == 0)
-        precondition(target.sin_addr.s_addr == loopbackAddress().sin_addr.s_addr && target.sin_port != 0)
+        try #require(named == 0)
+        try #require(target.sin_addr.s_addr == loopbackAddress().sin_addr.s_addr && target.sin_port != 0)
 
-        func send(_ payload: [UInt8]) {
+        func send(_ payload: [UInt8]) throws {
             let sent = payload.withUnsafeBytes { bytes in
                 withUnsafePointer(to: &target) { pointer in
                     pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -101,7 +91,7 @@ struct HuaweiLANDestinationTests {
                     }
                 }
             }
-            precondition(sent == payload.count, "Could not send the loopback test datagram")
+            try #require(sent == payload.count, "Could not send the loopback test datagram")
         }
 
         var buffer = [UInt8](repeating: 0, count: 8193)
@@ -109,21 +99,23 @@ struct HuaweiLANDestinationTests {
         for capture in [false, true] {
             if capture {
                 let enabled = Discovery.enableDestination(on: receiver)
-                precondition(enabled, "Could not enable IP_RECVDSTADDR")
+                try #require(enabled, "Could not enable IP_RECVDSTADDR")
             }
-            send(payload)
+            try send(payload)
             guard case let .packet(count, remote, destination) = Discovery.readDatagram(from: receiver, into: &buffer) else {
-                preconditionFailure("Expected an intact UDP datagram")
+                Issue.record("Expected an intact UDP datagram")
+                return
             }
-            precondition(Array(buffer.prefix(count)) == payload)
-            precondition(remote.sin_addr.s_addr == target.sin_addr.s_addr)
-            precondition(destination?.s_addr == (capture ? target.sin_addr.s_addr : nil))
+            #expect(Array(buffer.prefix(count)) == payload)
+            #expect(remote.sin_addr.s_addr == target.sin_addr.s_addr)
+            #expect(destination?.s_addr == (capture ? target.sin_addr.s_addr : nil))
         }
         // 8193 fits the receive buffer but exceeds the protocol limit. 8194 is cut by recvmsg.
         for size in [8193, 8194] {
-            send([UInt8](repeating: 0, count: size))
+            try send([UInt8](repeating: 0, count: size))
             guard case .discarded = Discovery.readDatagram(from: receiver, into: &buffer) else {
-                preconditionFailure("Expected the oversized UDP datagram to be discarded")
+                Issue.record("Expected the oversized UDP datagram to be discarded")
+                return
             }
         }
     }
@@ -136,4 +128,3 @@ struct HuaweiLANDestinationTests {
         return address
     }
 }
-#endif
