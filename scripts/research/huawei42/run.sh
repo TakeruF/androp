@@ -26,8 +26,6 @@ trap 'exit 130' INT TERM
 source "$here/../virtual-p2p/lab.sh"
 cd "$WORK"
 mkdir classes assets
-printf '%s  %s\n' '2531b2315d58f6874e0c8c8c38ca1a8bf6da6e7d326a40f42c3c9a363708e185' \
-    "$verified/HwNearby.vdex" | shasum -a 256 -c -
 jar="$ANDROID_HOME/cmdline-tools/latest/lib/apkanalyzer-classpath.jar"
 tools="$ANDROID_HOME/build-tools/36.0.0"
 platform="$ANDROID_HOME/platforms/android-36/android.jar"
@@ -94,3 +92,7 @@ for i in $(seq 1 15); do
 done
 cat result
 grep -Fxq PASS result
+if [[ -n "${HUAWEI_PUBLIC_REFERENCE:-}" ]]; then
+    grep -Fxq 'public-selected-latest -> connect-arguments-parcel' result
+    grep -Fxq 'local-second-id -> connect-arguments-parcel' result
+fi

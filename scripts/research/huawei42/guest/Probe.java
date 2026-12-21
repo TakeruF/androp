@@ -213,6 +213,14 @@ public final class Probe extends Activity {
                 results.append("public-").append(label).append(" -> callback-row-coap-destination\n");
             }
             results.append("public-row-lookup=latest; missing-extension=retained\n");
+            String publicId = cases.getJSONObject("unicode-limit").getString("deviceId");
+            ConnectArguments.check(selectedCoapModel(firstRow), publicId);
+            results.append("public-selected-latest -> connect-arguments-parcel\n");
+
+            String otherId = p.getString("deviceId");
+            if (publicId.equals(otherId)) throw new AssertionError("distinct fixture IDs");
+            ConnectArguments.check(read(lookup(key), "l"), otherId);
+            results.append("local-second-id -> connect-arguments-parcel\n");
         }
 
         // Use the post-control baseline. Missing input and rotation are separate trials.

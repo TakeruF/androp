@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copy only the discovery parser and its data types from the verified compact DEX.
+// Copy the offline discovery and request-argument test inputs from the verified samples.
 // No Huawei code is loaded on the host. No services or app entry points are selected.
 import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.dexbacked.CDexBackedDexFile;
@@ -8,7 +8,6 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef;
 import com.android.tools.smali.dexlib2.writer.io.FileDataStore;
 import com.android.tools.smali.dexlib2.writer.pool.DexPool;
 import java.io.File;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.ArrayList;
@@ -20,7 +19,8 @@ import java.util.Set;
 
 class Select {
     public static void main(String[] args) throws Exception {
-        var data = Files.readAllBytes(Path.of(args[0]));
+        var data = SelectEntry.checkedBytes(Path.of(args[0]),
+                "2531b2315d58f6874e0c8c8c38ca1a8bf6da6e7d326a40f42c3c9a363708e185");
         var api = Opcodes.forApi(29);
         var input = new CDexBackedDexFile(api, Arrays.copyOfRange(data, 64, data.length));
         var pool = new DexPool(api);
@@ -56,6 +56,8 @@ class Select {
         if (!names.isEmpty() || !selections.isEmpty()) throw new IllegalStateException("Missing types");
         if (args.length == 3) {
             var verified = Path.of(args[2]);
+            SelectEntry.copyConnectTypes(pool, verified.resolve("hwframework.jar"));
+            SelectEntry.copyConnectArgumentInstructions(pool, input);
             SelectEntry.copy(pool, verified.resolve("nearbysdk.vdex"),
                 "216b61a1d9d7c4d530ed7349b8e7cb695c5495e56397c9362bdfd155833e0ae2",
                 "com/huawei/nearbysdk/", "NearbyConfig", "NearbyConfig$BusinessTypeEnum",
