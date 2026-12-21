@@ -343,7 +343,10 @@ def decode_advertisement(data, host, local, *, include_queries=False, diagnostic
     envelope = (len(by_number) == len(options) and by_number.keys() <= {3, 7, 11, 12}
                 and by_number.get(7, URI_PORT) == URI_PORT and offset < len(data) - 1)
     if (allow_nearby and envelope and by_number.get(11) == b'service_msg'
-            and by_number.get(3, local.address.encode()) == local.address.encode()):
+            and by_number.get(3, local.address.encode()) == local.address.encode()
+            # Older bridges omit the destination. When supplied, it must be
+            # the selected local unicast address, not a broadcast or peer.
+            and (destination is None or destination == local.address)):
         # Only dispatch a unicast CON with the exact HBN service options.
         # Never feed its payload to the device-discovery or TCP parsers.
         service = None
