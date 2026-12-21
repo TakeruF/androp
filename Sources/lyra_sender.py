@@ -3,8 +3,8 @@
 import asyncio
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
-import ipaddress
 import os
 from pathlib import Path
 import socket
@@ -17,6 +17,7 @@ from file_types import file_mime_type
 from lyra_control import Control, ProtocolError
 from lyra_session import Session
 from lyra_express import Express, MAX_BATCH_FILES
+from lyra_routes import find_link
 from network_routes import interfaces, lan_socket
 
 
@@ -103,18 +104,54 @@ def build_digest():
         return hashlib.file_digest(stream, 'sha256').digest()
 
 
+def route_failure(error):
+    # A refusal, reset or closed connection could be an active rejection.
+    return isinstance(error, TimeoutError) or error.errno in (
+        errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN)
+
+
 async def send_selected(engine, session, target, paths, translate):
     t = translate
     session.update(brand='Xiaomi', kind=getattr(target, 'kind', 'phone'), peer=target.name)
+    group = getattr(target, 'lyra_group', '')
+    if group:
+        session['lyra_group'] = group
     if not engine.start_outgoing(session, target.peer_id):
         engine.update(session, 'failed', detail=t('Device busy.', '设备正忙。'))
         return
     phase = 'prepare'
+    scan = engine.lyra_task
+    selected = route = engine.lyra_peers.get(target.peer_id)
+    before_invitation = True
+
+    def check_active(links=None):
+        if session.get('cancel_requested') or asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        if not engine.scan_enabled or not engine.discovering or scan is not engine.lyra_task:
+            raise ProtocolError('expired')
+        if group:
+            if scan is None or scan.done() or engine.outgoing.get(session['id']) is not session:
+                raise ProtocolError('expired')
+            # Don't apply an old interface snapshot to a replacement observation.
+            for original in (selected, route):
+                current = engine.lyra_peers.get(original.candidate.peer_id)
+                if not current or current.lifetime is not original.lifetime:
+                    raise ProtocolError('expired')
+        engine.prune_peers(links=links)
+        if (target.peer_id not in engine.lyra_peers
+                or (group and route.candidate.peer_id not in engine.lyra_peers)):
+            raise ProtocolError('expired')
 
     def stage(step):
-        nonlocal phase
+        nonlocal phase, before_invitation
         phase = step
+        # Both Express send paths signal invitation before the first write.
+        # Latch shut even for an unrecognised later phase or a partial write.
+        if step not in ('sync', 'negotiate', 'key_agreement', 'key_derived',
+                        'encrypted_service', 'service_accepted', 'express'):
+            before_invitation = False
         if step == 'invitation':
+            check_active()
             engine.update(session, 'waiting')
         elif step == 'confirming':
             engine.update(session, 'confirming')
@@ -132,6 +169,7 @@ async def send_selected(engine, session, target, paths, translate):
                     raise ProtocolError('file_limit')
                 engine.update(session, 'preparing', name=name, count=1)
                 data = sources.enter_context(open_source(path))
+                mime = file_mime_type(path).encode('ascii')
                 total = len(data)
             else:
                 batch, total = await asyncio.to_thread(batch_sources, paths)
@@ -139,29 +177,45 @@ async def send_selected(engine, session, target, paths, translate):
                 engine.update(session, 'preparing', name=name, count=count)
             digest = await asyncio.to_thread(build_digest)
             app_id = os.environ.get('ANDROP_BUNDLE_ID') or 'local.androp.lyra'
-            links = await asyncio.to_thread(interfaces)
-            link = next((x for x in links if x.interface == target.interface
-                         and ipaddress.IPv4Address(target.host) in x.network), None)
-            engine.prune_peers()
-            if not link or target.peer_id not in engine.lyra_peers or any(x.address == target.host for x in links):
-                raise ProtocolError('expired')
-            engine.update(session, 'connecting', total=total, count=count, name=name)
-            with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
-                sock.connect((target.host, target.port))
-                channel = Session(Control(sock))
-                await channel.negotiate(target.medium, stage)
-                await channel.open_service(app_id, digest, stage)
-                express = Express(channel)
 
-                def progress(n):
-                    engine.progress(session, n, total)
+            def progress(n):
+                engine.progress(session, n, total)
 
-                if count == 1:
-                    await express.send(name.encode(), data, app_id, stage,
-                                       file_mime_type(path).encode('ascii'), progress)
-                else:
-                    await express.send_batch(batch, app_id, stage, progress)
+            candidate = target
+            for attempt in range(2):
+                links = await asyncio.to_thread(interfaces)
+                check_active(links)
+                link = find_link(candidate, links, selected.lifetime.link if group else None)
+                if not link:
+                    raise ProtocolError('expired')
+                phase = 'connecting'
+                if not attempt:
+                    engine.update(session, 'connecting', total=total, count=count, name=name)
+                with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
+                    check_active()
+                    try:
+                        sock.connect((candidate.host, candidate.port))
+                        channel = Session(Control(sock))
+                        await channel.negotiate(candidate.medium, stage)
+                        await channel.open_service(app_id, digest, stage)
+                        express = Express(channel)
+                        if count == 1:
+                            await express.send(name.encode(), data, app_id, stage, mime, progress)
+                        else:
+                            await express.send_batch(batch, app_id, stage, progress)
+                        break
+                    except OSError as error:
+                        if attempt or not group or not before_invitation or not route_failure(error):
+                            raise
+                # Express has unwound its lanes and the UDP socket is closed.
+                check_active()
+                route = engine.lyra_alternative(selected)
+                if route is None:
+                    raise ProtocolError('unreachable')
+                candidate = route.candidate
             engine.update(session, 'complete', count=count, total=total, completed=total, files=[])
+            if group:
+                engine.lyra_completed(route)
     except asyncio.CancelledError:
         engine.update(session, 'cancelled')
         raise

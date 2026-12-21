@@ -26,7 +26,7 @@ NAME = 'Xiaomi Share'
 
 
 def advertisement(*, medium=128, kind=1, instance='1234abcd', host='192.168.1.3',
-                  interface='en0', port=5000, name=NAME, ttl=30):
+                  interface='en0', port=5000, name=NAME, ttl=30, local_address=LINK.address):
     label = name.encode()
     appdata = (bytes([0, 0, kind]) + bytes.fromhex(instance) + b'\x01\x01\x80'
                + bytes([2, len(label)]) + label + b'\x0a\x03\x01' + port.to_bytes(2, 'big'))
@@ -35,11 +35,11 @@ def advertisement(*, medium=128, kind=1, instance='1234abcd', host='192.168.1.3'
     response.answer.append(dns.rrset.from_text(
         f'{instance}._lyra-mdns._udp.local.', ttl, 'IN', 'TXT',
         f'"AppData={base64.b64encode(appdata).decode()}" "MediumType={medium}"'))
-    link = SimpleNamespace(address=LINK.address, network=LINK.network, interface=interface)
-    return list(candidates(response.to_wire(), (host, 5353), link, {LINK.address}))
+    link = SimpleNamespace(address=local_address, network=LINK.network, interface=interface)
+    return list(candidates(response.to_wire(), (host, 5353), link, {local_address}))
 
 
-class LyraDeviceGroupsTests(unittest.IsolatedAsyncioTestCase):
+class LyraFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.engine = Engine()
         self.clock = Mock(return_value=100)
@@ -73,6 +73,8 @@ class LyraDeviceGroupsTests(unittest.IsolatedAsyncioTestCase):
     def transfer_events(self):
         return [call.kwargs for call in self.events.call_args_list if call.args == ('transfer',)]
 
+
+class LyraDeviceGroupsTests(LyraFixture):
     def test_routes_share_only_the_display_group_and_keep_the_legacy_phone_id(self):
         phone = self.discover()
         same_port = self.discover(medium=256)
@@ -89,14 +91,17 @@ class LyraDeviceGroupsTests(unittest.IsolatedAsyncioTestCase):
                                           other_port.peer_id, tablet.peer_id})
         self.assertEqual(len(published), 4)
         group = published[phone.peer_id]['lyra_group']
+        tied = sorted((phone.peer_id, same_port.peer_id, other_port.peer_id))
         for endpoint, kind, medium, same_group in (
                 (phone, 'phone', '128', True), (same_port, 'phone', '256', True),
                 (other_port, 'phone', '128', True), (tablet, 'tablet', '128', False)):
             with self.subTest(kind=kind, medium=medium, port=endpoint.port):
                 event = published[endpoint.peer_id]
+                rank = tied.index(endpoint.peer_id) if same_group else 0
                 self.assertEqual(event, {'id': endpoint.peer_id, 'name': NAME,
                                          'kind': kind, 'brand': 'Xiaomi',
-                                         'lyra_group': event['lyra_group'], 'lyra_medium': medium})
+                                         'lyra_group': event['lyra_group'], 'lyra_medium': medium,
+                                         'lyra_rank': str(rank)})
                 self.assertTrue(all(isinstance(v, str) for v in event.values()))
                 self.assertEqual(event['lyra_group'] == group, same_group)
                 self.assertRegex(event['lyra_group'], r'^[0-9a-f]{64}$')
@@ -122,6 +127,7 @@ class LyraDeviceGroupsTests(unittest.IsolatedAsyncioTestCase):
         ble, = [p for p in published.values() if 'lyra_group' not in p]
         self.assertEqual(ble['name'], NAME)
         self.assertNotIn('lyra_medium', ble)
+        self.assertNotIn('lyra_rank', ble)
 
     async def test_send_uses_the_clicked_tablet_endpoint_and_keeps_its_medium(self):
         selected = self.discover(kind=2)
