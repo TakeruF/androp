@@ -103,13 +103,16 @@ class ProxyReceive(unittest.IsolatedAsyncioTestCase):
     def connect_tcp(self):
         self.lanes.put_nowait((self.connection, (PEER, 12346)))
 
-    async def offer(self, peer, name=NAME, *, batch=False):
+    async def send_offer(self, peer, name, *, batch=False):
         digest = hashlib.sha256(DATA).hexdigest().encode()
         item = tx.pb((1, name.encode()), (2, len(DATA)), (3, TAG), (4, digest))
         items = [(1, 1), (3, JOB), (5, item)]
         if batch:
             items.append((5, tx.pb((1, b'extra.txt'), (3, b'extra'))))
         await peer.send(tx.business(1, 1, *items))
+
+    async def offer(self, peer, name=NAME, *, batch=False):
+        await self.send_offer(peer, name, batch=batch)
         await self.prompt.wait()
         self.accept.assert_not_called()
         self.assertFalse(any(self.folder.iterdir()))
@@ -166,6 +169,18 @@ class ProxyReceive(unittest.IsolatedAsyncioTestCase):
         self.accept.assert_not_called()
         self.open_connection.assert_not_called()
         self.server.close.assert_called()
+        self.assertFalse(any(self.folder.iterdir()))
+
+    async def test_trusted_only_does_not_prompt_or_accept_tcp(self):
+        async with self.connected() as (peer, task):
+            self.connect_tcp()
+            self.model.trusted_only = True
+            await self.send_offer(peer, NAME)
+            self.assertEqual(await peer.message(2), {1: 1, 3: 1})
+            await task
+        self.assertFalse(self.prompt.is_set())
+        self.assertEqual(self.states[-1], 'declined')
+        self.accept.assert_not_called()
         self.assertFalse(any(self.folder.iterdir()))
 
     async def test_cancel_closes_pending_accept(self):
