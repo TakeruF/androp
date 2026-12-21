@@ -13,7 +13,7 @@ from xml.parsers.expat import ExpatError
 BUNDLE_ID = 'com.takeruf.anDrop.beta'
 DISPLAY_NAME = 'anDrop Beta'
 VERSION = '1.4.0'
-BUILD = '14045'
+BUILD = '14046'
 URL_SCHEME = 'androp-beta'
 DISPLAY_VERSION = f'{VERSION} PR4 Multi Beta ({BUILD})'
 
