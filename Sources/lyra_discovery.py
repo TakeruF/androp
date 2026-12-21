@@ -5,8 +5,9 @@ import dns.flags
 import dns.message
 import dns.rdatatype
 import dns.exception
+import dns.wire
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import os
 import socket
@@ -16,6 +17,7 @@ import hashlib
 
 LAN_RANGES = tuple(map(ipaddress.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 DEVICE_KINDS = {1: 'phone', 2: 'tablet'}
+_SERVICE_SUFFIX = (b'_lyra-mdns', b'_udp', b'local', b'')
 _GROUP_SALT = os.urandom(16)
 
 
@@ -30,11 +32,36 @@ class Candidate:
     name: str
     kind: str = 'phone'
     lyra_group: str = ''
+    _instance: bytes = field(default=b'', compare=False)
+
+
+@dataclass(frozen=True, repr=False)
+class Withdrawal:
+    """A complete TXT advertisement withdrawing one LAN route."""
+
+    _instance: bytes
+    host: str
+    interface: str
+    kind: str
+    medium: int
+    port: int
+
+    def matches(self, candidate: Candidate) -> bool:
+        return _route_key(self) == _route_key(candidate)
+
+
+def _route_key(advertisement):
+    return (advertisement._instance, advertisement.host, advertisement.interface,
+            advertisement.kind, advertisement.medium, advertisement.port)
 
 
 def parse_txt(instance, strings, ttl, sender, link, local_addresses):
     """Parse one positive TXT answer from a directly connected Lyra device."""
-    if not 0 < ttl <= 0x7fffffff or sender[1] != 5353:
+    return _parse_txt(instance, strings, ttl, sender, link, local_addresses)
+
+
+def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdrawals=False):
+    if not 0 <= ttl <= 0x7fffffff or (ttl == 0 and not withdrawals) or sender[1] != 5353:
         return None
     try:
         ip = ipaddress.IPv4Address(sender[0])
@@ -61,8 +88,9 @@ def parse_txt(instance, strings, ttl, sender, link, local_addresses):
     except ValueError:
         return None
     instance = instance.lower()
+    canonical = base64.b64encode(body)
     if (len(body) < 7 or body[2] not in DEVICE_KINDS or instance != body[3:7].hex().encode()
-            or base64.b64encode(body).rstrip(b'=') != encoded.rstrip(b'=')):
+            or canonical.rstrip(b'=') != encoded.rstrip(b'=')):
         return None
     flags = int.from_bytes(body[:2], 'big')
     pos = 7 + sum(size for bit, size in ((1, 2), (2, 2), (4, 3)) if flags & bit)
@@ -88,48 +116,94 @@ def parse_txt(instance, strings, ttl, sender, link, local_addresses):
             if port is not None or size < 3 or not data[0] & 1:
                 return None
             port = int.from_bytes(data[1:3], 'big')
-    if share and port and port >= 1024:
-        name = ''
-        if label and not flags & 8:
-            name = ''.join(c for c in label.decode('utf-8', 'replace')
-                           if unicodedata.category(c)[0] not in 'CZ' or c == ' ').strip()[:64]
-        # Never redirect an already displayed row to another IP, port or name.
-        interface = link.interface.encode()
-        material = b'|'.join((instance, ip.packed, port.to_bytes(2, 'big'),
-                              interface, medium, name.encode()))
-        kind = DEVICE_KINDS[body[2]]
-        if kind == 'tablet':
-            material = b'tablet|' + material
-        peer_id = 'lyra:' + hashlib.sha256(material).hexdigest()
-        # The display key is process-local. Distinct advertised labels can render identically.
-        group_material = b''.join((_GROUP_SALT, instance, ip.packed, body[2:3],
-                                   interface, b'\0', label or b''))
-        group = hashlib.sha256(group_material).hexdigest()
-        return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group)
-    return None
+    if share is None or port is None or port < 1024:
+        return None
+    kind = DEVICE_KINDS[body[2]]
+    if ttl == 0 or not share:
+        if withdrawals and encoded in (canonical, canonical.rstrip(b'=')):
+            return Withdrawal(instance, str(ip), link.interface, kind, int(medium), port)
+        return None
+
+    name = ''
+    if label and not flags & 8:
+        name = ''.join(c for c in label.decode('utf-8', 'replace')
+                       if unicodedata.category(c)[0] not in 'CZ' or c == ' ').strip()[:64]
+    # Never redirect an already displayed row to another IP, port or name.
+    interface = link.interface.encode()
+    material = b'|'.join((instance, ip.packed, port.to_bytes(2, 'big'),
+                          interface, medium, name.encode()))
+    if kind == 'tablet':
+        material = b'tablet|' + material
+    peer_id = 'lyra:' + hashlib.sha256(material).hexdigest()
+    # The display key is process-local. Distinct advertised labels can render identically.
+    group_material = b''.join((_GROUP_SALT, instance, ip.packed, body[2:3],
+                               interface, b'\0', label or b''))
+    group = hashlib.sha256(group_material).hexdigest()
+    return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group,
+                     _instance=instance)
 
 
+def _is_lyra_txt(name, rdtype, rdclass):
+    return (rdtype == dns.rdatatype.TXT and rdclass in (1, 0x8001)
+            and tuple(label.lower() for label in name.labels[1:]) == _SERVICE_SUFFIX)
 
-def candidates(raw, sender, link, local_addresses):
-    suffix = (b'_lyra-mdns', b'_udp', b'local', b'')
+
+def _txt_rrsets(raw, sender, *, one_rr_per_rrset=False):
     if len(raw) > 9000 or sender[1] != 5353 or b'_lyra-mdns' not in raw.lower():
         return
     try:
-        msg = dns.message.from_wire(raw)
+        msg = dns.message.from_wire(raw, one_rr_per_rrset=one_rr_per_rrset)
     except (dns.exception.DNSException, ValueError):
         return
     if not msg.flags & dns.flags.QR or msg.flags & dns.flags.TC or msg.rcode() or msg.opcode():
         return
     for rr in msg.answer + msg.additional:
-        labels = rr.name.labels
-        if (rr.rdtype != dns.rdatatype.TXT or rr.rdclass not in (1, 0x8001)
-                or tuple(x.lower() for x in labels[1:]) != suffix):
-            continue
+        if _is_lyra_txt(rr.name, rr.rdtype, rr.rdclass):
+            yield rr
+
+
+def candidates(raw, sender, link, local_addresses):
+    for rr in _txt_rrsets(raw, sender):
         for record in rr:
-            candidate = parse_txt(labels[0], record.strings, rr.ttl, sender,
+            candidate = parse_txt(rr.name.labels[0], record.strings, rr.ttl, sender,
                                   link, local_addresses)
             if candidate:
                 yield candidate
+
+
+def _wire_txt_ttls(raw):
+    # dnspython maps out-of-range TTLs to zero. Read the original TTLs for goodbyes.
+    parser = dns.wire.Parser(raw)
+    _, _, questions, answers, authority, additional = parser.get_struct('!6H')
+    for _ in range(questions):
+        parser.get_name(decompress=True)
+        parser.get_bytes(4)
+    for count, relevant in ((answers, True), (authority, False), (additional, True)):
+        for _ in range(count):
+            name = parser.get_name(decompress=True)
+            rdtype, rdclass, ttl, length = parser.get_struct('!HHIH')
+            parser.get_bytes(length)
+            if relevant and _is_lyra_txt(name, rdtype, rdclass):
+                yield ttl
+
+
+def _advertisements(raw, sender, link, local_addresses):
+    # Keep each record's TTL even when multiple ports or media share a DNS name.
+    rrsets = list(_txt_rrsets(raw, sender, one_rr_per_rrset=True))
+    if not rrsets:
+        return
+    events = []
+    for rr, ttl in zip(rrsets, _wire_txt_ttls(raw), strict=True):
+        for record in rr:
+            event = _parse_txt(rr.name.labels[0], record.strings, ttl, sender, link,
+                               local_addresses, withdrawals=True)
+            if event is not None:
+                events.append(event)
+    # Keep the route live if the same response both advertises and withdraws it.
+    live_routes = {_route_key(event) for event in events if isinstance(event, Candidate)}
+    for event in events:
+        if isinstance(event, Candidate) or _route_key(event) not in live_routes:
+            yield event
 
 
 async def discover(link, local_addresses, seconds):
@@ -160,18 +234,18 @@ async def discover(link, local_addresses, seconds):
                     loop.sock_recvfrom(sock, 9001), min(next_query, end) - now)
             except TimeoutError:
                 continue
-            for candidate in candidates(raw, sender, link, local_addresses):
-                yield candidate
+            for event in _advertisements(raw, sender, link, local_addresses):
+                yield event
 
 
 async def observe(callback):
-    """Refresh interface bindings periodically. A failed link cannot stop BLE."""
+    """Deliver candidates and withdrawals while refreshing interface bindings."""
     from network_routes import interfaces
 
     async def listen(link, local):
         try:
-            async for candidate in discover(link, local, 12):
-                callback(candidate)
+            async for event in discover(link, local, 12):
+                callback(event)
         except OSError:
             pass
 
