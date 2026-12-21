@@ -26,12 +26,12 @@ def verify(app):
             or info['NSServices'][0]['NSPortName'] != 'anDrop Beta'
             or any(k.startswith('SU') for k in info)
             or any(plist['CFBundleShortVersionString'] != '1.4.0'
-                   or plist['CFBundleVersion'] != '14043' for plist in (info, share))):
+                   or plist['CFBundleVersion'] != '14044' for plist in (info, share))):
         raise ValueError('Unexpected beta identity or update channel')
     from PyInstaller.archive.readers import CArchiveReader
     engine = CArchiveReader(str(contents/'Resources/Engine/anDropEngine'))
     modules = set(engine.open_embedded_archive('PYZ.pyz').toc)
-    if ('direct_receive' in modules or not {'lyra_receive', 'lyra_transfer', 'lyra_advertise',
+    if ('direct_receive' in modules or not {'lyra_receive', 'lyra_guest_receive', 'lyra_transfer', 'lyra_advertise',
             'lyra_discovery', 'lyra_kcp', 'lyra_channel', 'native_discovery', 'honor_native',
             'honor_discovery', 'honor_contact', 'honor_ble', 'vivo_discovery', 'vivo_receive', 'vivo_native', 'vivo_pc',
             'vivo_connbase', 'vivo_request', 'network_routes', 'android_files', 'huawei_runtime',
