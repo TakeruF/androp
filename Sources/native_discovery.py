@@ -52,6 +52,7 @@ class Destination:
     record_tag: bytes | None
     leases: tuple[_Lease, ...]
     account_tag: bytes | None = None
+    medium: int = 128
 
     def matches_account_peer(self, peer) -> bool:
         """Check discovery consistency only, after channel authentication.
@@ -257,12 +258,12 @@ class NativeDiscovery:
         old = self._targets.get(key)
         if old is None and len(self._targets) >= 16:
             return
-        same_port = old is not None and old.port == candidate.port
-        same = same_port and old.record_tag == candidate.record_tag
+        same_endpoint = old is not None and old.port == candidate.port and old.medium == candidate.medium
+        same = same_endpoint and old.record_tag == candidate.record_tag
         if candidate.ttl == 0:
             # A Xiaomi bye can change the message envelope. Compare it
             # only against evidence from the same DNS owner.
-            if same_port and candidate.record_tag is not None:
+            if same_endpoint and candidate.record_tag is not None:
                 matches = {lease.owner for lease in old.leases
                            if same or not lease.bye_tags.isdisjoint(candidate.bye_tags)}
                 self._withdraw(key, candidate.owners & matches, now, flush=False)
@@ -283,7 +284,8 @@ class NativeDiscovery:
             leases[owner] = _Lease(owner, now, now + min(60, candidate.ttl), tags)
         self._targets[key] = Destination(handle, name, host, candidate.port, interface, scope,
                                          candidate.record_tag, tuple(leases.values()),
-                                         candidate.account_tag if self._account else None)
+                                         account_tag=candidate.account_tag if self._account else None,
+                                         medium=candidate.medium)
         if old and any(lease.withdrawing for lease in old.leases):
             self._schedule_withdrawals()
         if not same:
@@ -409,7 +411,8 @@ class NativeDiscovery:
                 # The same task owns all windows, including the wait after an
                 # early failure. Closing or suspending the picker cancels both.
                 loop = asyncio.get_running_loop()
-                windows = _XIAOMI_WINDOWS if self._lyra_only else 1
+                vendor_beta = getattr(sys, '_androp_vendor_beta', False) is True
+                windows = _XIAOMI_WINDOWS if self._lyra_only or vendor_beta else 1
                 now = loop.time()
                 end = now + _LYRA_WINDOW_SECONDS * windows
                 for attempt in range(windows):

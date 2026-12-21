@@ -57,7 +57,8 @@ class LyraWLANTests(unittest.TestCase):
             for medium in (WLAN, WLAN.lower(), WLAN + b"\0", MEDIUM_256, MEDIUM_256.lower()):
                 answer = response(EXT, SERVICE, BITMAP, CONNECT, medium=(medium,), owner=owner, ttl=3)
                 candidate = lyra_wlan_candidate(packet(answers=[answer]))
-                self.assertEqual(candidate, LyraWLAN(0x1234, None, 3, 3))
+                value = int(medium.partition(b'=')[2].rstrip(b'\0'))
+                self.assertEqual(candidate, LyraWLAN(0x1234, None, 3, 3, medium=value))
         for answer in (
             response(BITMAP, CONNECT, medium=()),
             response(BITMAP, CONNECT, medium=(WLAN, WLAN.lower())),
@@ -174,7 +175,7 @@ class LyraWLANTests(unittest.TestCase):
         alias = name(b'PRIVATE', b'_mi-connect', b'_udp', b'local')
         copy = response(BITMAP, CONNECT, medium=(MEDIUM_256,), owner=alias, ttl=2)
         wire = packet(answers=[first], additional=[copy])
-        self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(0x1234, None, 2, 3))
+        self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(0x1234, None, 2, 3, medium=256))
         for other in (
             response(BITMAP, CONNECT), response(BITMAP, CONNECT, medium=(b'MediumType=0256',)),
             response(BITMAP, CONNECT, medium=(MEDIUM_256,), owner=MI),
@@ -313,7 +314,9 @@ class LyraWLANTests(unittest.TestCase):
                 with self.subTest(medium=medium, field=field):
                     answer = response(BITMAP, bytes([10, len(field)]) + field, medium=(medium,))
                     wire = packet(answers=[answer])
-                    self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(port, None, 120, 3) if port else None)
+                    value = int(medium.partition(b'=')[2])
+                    expected = LyraWLAN(port, None, 120, 3, medium=value) if port else None
+                    self.assertEqual(lyra_wlan_candidate(wire), expected)
                     facts = []
                     result = classify_lyra_mdns(wire, detailed=True, picker=True, on_detail=facts.append)
                     self.assertEqual(result == 'share_wlan', port is not None)
@@ -324,7 +327,8 @@ class LyraWLANTests(unittest.TestCase):
         for value in (b'0128', b'000128\0', b'0256', b'000256\0'):
             item = response(BITMAP, CONNECT, medium=(b'mediumtype=' + value,))
             data = packet(answers=[item])
-            self.assertEqual(lyra_wlan_candidate(data), LyraWLAN(0x1234, None, 120, 3))
+            self.assertEqual(lyra_wlan_candidate(data), LyraWLAN(0x1234, None, 120, 3,
+                                                               medium=int(value.rstrip(b'\0'))))
             self.assertEqual(classify_lyra_mdns(data, detailed=True, picker=True), 'share_wlan')
         for value in (b'4', b'32', b'1280', b'+128', b'-128', b' 128', b'128 ',
                       b'0x80', b'128\0x', b'0128\0\0', b'0128other', b'384', b'512', b'2560',
@@ -382,7 +386,7 @@ class LyraWLANTests(unittest.TestCase):
             split = txt(b"AppData=" + raw[:cut], MEDIUM_256, b"appdata=" + raw[cut:])
             wire = packet(answers=[split])
             if cut == 192:
-                self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(0x1234, "PRIVATE", 120, 3))
+                self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(0x1234, "PRIVATE", 120, 3, medium=256))
                 self.assertCountEqual(inspect(wire), ['lan_lyra_txt_lyra', 'lan_lyra_medium_other', PORT_256])
             else:
                 self.assertIsNone(lyra_wlan_candidate(wire))
@@ -436,7 +440,8 @@ class LyraDiagnosticLogTests(unittest.IsolatedAsyncioTestCase):
                                  (valid, ('fe80::b%en0', 5353, 0, lan.LINK.index + 1)),
                                  (valid, (lan.PEER6[0], 5354, 0, lan.LINK.index)),
                                  (valid, lan.PEER6)] * 2)
-        hints = [(LyraWLAN(0x1234, 'private phone', 120, 3), 'fe80::b', 'en0', lan.LINK.index)] * 2
+        hints = [(LyraWLAN(0x1234, 'private phone', 120, 3, medium=256),
+                  'fe80::b', 'en0', lan.LINK.index)] * 2
         self.assertCountEqual(await scan(mixed, hints=hints),
                               expected(*events, PORT_256, 'lan_lyra_ipv6_share_wlan'))
         passive = expected('lan_lyra_share_service', 'lan_lyra_ipv6_share_service', 'lan_lyra_connect_info',

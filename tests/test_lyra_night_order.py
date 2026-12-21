@@ -82,7 +82,7 @@ class LocalShare(unittest.IsolatedAsyncioTestCase):
     async def test_phone_sync_to_both_destinations_stops_at_real_decision(self):
         txt = lyra_advertise._txt(12345, "01020304", "Lab")
         ad = base64.b64decode(txt[1:1 + txt[0]].removeprefix(b"AppData="), validate=True)
-        self.assertEqual(ad[2:7], bytes.fromhex("0e01020304"))
+        self.assertEqual(ad[2:7], bytes.fromhex("1501020304"))
         for destination, detail in ((APPLE, "lan_lyra_dest_apple"), (ANDROID, "lan_lyra_dest_android")):
             with self.subTest(destination=destination):
                 class Client(PhoneSender):
@@ -99,7 +99,10 @@ class LocalShare(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(phone.negotiated[4], destination)
                     sync = fields(fields(fields(right.sent[0][4:])[2])[2])[4]
                     device = fields(fields(sync)[2])
-                    self.assertEqual((device[5], int(device[2], 16)), (ad[2], int.from_bytes(ad[3:7])))
+                    # This synthetic session uses the independent legacy channel.
+                    # Its original type remains 14; the guest responder advertises 21.
+                    self.assertEqual(device[5], 14)
+                    self.assertEqual(int(device[2], 16), int.from_bytes(ad[3:7]))
                     session = dict(protocol="lyra", id="local", direction="receive", central="fixture")
                     self.engine.session = session
                     verify = AsyncMock(side_effect=AssertionError("unexpected approval"))

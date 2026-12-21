@@ -7,12 +7,14 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
 import engine
 import lyra_advertise as ad
 import lyra_receive as rx
+from lyra_guest_receive import GuestReceiver
+from lyra_channel import fields, pb
 import lyra_transfer as tx
 from lyra_discovery import lyra_wlan_candidate
 
@@ -41,7 +43,40 @@ class SharingName(unittest.TestCase):
             with self.subTest(raw=raw):
                 name = tx.sharing_name(raw)
                 self.assertEqual(name, expected)
-                self.assertEqual(lyra_wlan_candidate(reply(ad._txt(PORT, DEVICE, name))).name, expected)
+                advertised = lyra_wlan_candidate(reply(ad._txt(PORT, DEVICE, name))).name
+                self.assertEqual(advertised, ad.guest_label(expected))
+                self.assertLessEqual(len(advertised.encode()), 15)
+
+
+class GuestSyncName(unittest.IsolatedAsyncioTestCase):
+    async def test_advertisement_and_sync_share_type_id_and_label(self):
+        for raw, expected in (('anDrop Mac', 'anDrop Mac'), ('a' * 14 + '家', 'a' * 14),
+                              ('家' * 6, '家' * 5), ('a' * 14 + ' ' + 'more', 'a' * 14),
+                              ('Cafe\u0301' + 'x' * 20, 'Café' + 'x' * 10)):
+            with self.subTest(raw=raw):
+                name = tx.sharing_name(raw)
+                txt = ad._txt(PORT, DEVICE, name)
+                advertised = lyra_wlan_candidate(reply(txt))
+                receiver = GuestReceiver(None, True, None)
+                request = pb((1, 1), (2, pb((5, 1))), (3, 128), (5, 128))
+                receiver._read = AsyncMock(return_value=(1, {2: 1, 3: request}))
+                receiver._physical = AsyncMock()
+                await receiver._sync(True, pb((2, DEVICE.encode()), (5, 14), (6, name.encode())))
+                response = fields(receiver._physical.await_args.args[1])
+                identity = fields(response[2])
+                self.assertEqual(identity[5], 21)
+                self.assertEqual(identity[2].decode(), DEVICE)
+                self.assertEqual(identity[6].decode(), advertised.name)
+                self.assertEqual(identity[6].decode(), expected)
+                self.assertLessEqual(len(identity[6]), 15)
+
+    async def test_invalid_suffix_is_not_hidden_by_truncation(self):
+        for raw in ('a' * 16 + '\n', 'a' * 16 + '\u202e'):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    ad._txt(PORT, DEVICE, raw)
+                with self.assertRaises(ValueError):
+                    ad.guest_label(raw)
 
 
 class OrdinarySend(unittest.IsolatedAsyncioTestCase):
@@ -82,7 +117,21 @@ class OrdinarySend(unittest.IsolatedAsyncioTestCase):
             await listener._task
             listen.assert_awaited_once_with('家 Mac')
 
-    async def test_normalized_name_in_both_sync_frames_and_received_offer(self):
+    async def test_receive_uses_advertised_name_after_engine_name_changes(self):
+        self.model.name = 'changed after advertising'
+        session = self.model.session = dict(id='fixture', protocol='lyra', direction='receive')
+        kcp = Mock()
+        advertised = '家' * 5
+        with (patch.object(rx, 'interfaces', return_value=[LINK]),
+              patch.object(rx.AccountRegistration, 'capture', return_value=None),
+              patch.object(rx.LyraChannel, 'accept', new_callable=AsyncMock,
+                           side_effect=asyncio.CancelledError) as accept):
+            await rx.receive(self.model, self.events, LINK, '192.168.0.4', DEVICE,
+                             kcp, session, name=advertised)
+        self.assertEqual(accept.await_args.kwargs['name'], advertised)
+        kcp.close.assert_called_once()
+
+    async def test_pr4_send_name_in_sync_and_invitation(self):
         self.model.name = '家\u3000Mac'
         validate = tx.lyra_channel.bundle_id
         for app_id in ('com.takeruf.anDrop', 'com.takeruf.anDrop.beta'):
@@ -126,10 +175,10 @@ class OrdinarySend(unittest.IsolatedAsyncioTestCase):
         dial.assert_awaited_once()
         self.assertEqual(self.states(), ['preparing', 'connecting', 'waiting', 'cancelled'])
         consent.assert_awaited_once()
-        self.assertEqual(sync_name(left, 3), '家 Mac')
+        self.assertEqual(sync_name(left, 3), 'anDrop Mac')
         self.assertEqual(sync_name(right, 4), 'Café Mac')
         offer = manifest.call_args.args[0]
-        self.assertEqual(offer[2].decode(), '家 Mac')
+        self.assertEqual(offer[2].decode(), 'anDrop Mac')
         self.assertEqual(offer[10].decode(), app_id)
         self.assertEqual(self.model.name, '家\u3000Mac')
         stream.return_value.write.assert_not_called()

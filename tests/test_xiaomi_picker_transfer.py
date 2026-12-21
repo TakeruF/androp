@@ -265,10 +265,10 @@ class XiaomiPickerTransfer(unittest.IsolatedAsyncioTestCase):
                                    (self.dest / self.source.name).is_file()))
             return body
 
-        # Observe only fixed channel options. Both advertisements must use
-        # the same WLAN group throughout the real handshake.
+        # The selected advertisement controls sync; the service and proxy
+        # still use the WLAN group.
         channel = tx.LyraChannel
-        physical, logical, sdk = channel._physical, channel._logical, channel._sdk
+        physical, logical, write_sdk = channel._physical, channel._logical, channel._write_sdk
         options = []
 
         async def sync(peer, kind, content, net=None):
@@ -283,25 +283,27 @@ class XiaomiPickerTransfer(unittest.IsolatedAsyncioTestCase):
                 options.append(('service', fields[4], fields[6]))
             return fields
 
-        async def proxy(peer, expected):
-            raw = await sdk(peer, expected)
-            if expected == 5:
-                options.append(('proxy', tx.fields(raw)[3]))
-            return raw
+        async def proxy(peer, kind, payload):
+            # PR #4's sender writes opcode 5 on the main channel. The guest
+            # receiver decodes it in its own _proxy to also handle opcode 2.
+            sent = await write_sdk(peer, kind, payload)
+            if kind == 5:
+                options.append(('proxy', tx.fields(payload)[3]))
+            return sent
 
         with patch.object(tx.Control, 'message', observe), \
                 patch.object(channel, '_physical', sync), \
                 patch.object(channel, '_logical', service), \
-                patch.object(channel, '_sdk', proxy):
+                patch.object(channel, '_write_sdk', proxy):
             await self.decide(selected, True)
-        self.assertEqual(options, [('sync', 256, 128), ('service', 48, 128), ('proxy', 128)])
+        advertised_medium = int(self.medium.split(b'=')[1])
+        self.assertEqual(options, [('sync', advertised_medium, 128),
+                                   ('service', 48, 128), ('proxy', 128)])
         outgoing = [c.args for c in self.route.await_args_list if c.args[2] == MAC.interface]
         self.assertEqual(outgoing, [(PHONE.address, UDP_PORT, MAC.interface, 0),
                                     (PHONE.address, TCP_PORT, MAC.interface, 0)])
         self.assertGreater(self.tcp.sent, len(self.payload))
-        self.assertEqual([tag for tag, _ in messages], [1, 2, 7, 8])
-        self.assertIsNotNone(messages[0][1])
-        self.assertEqual({request for _, request in messages}, {messages[0][1]})
+        self.assertEqual(messages, [(1, 1), (2, 1), (7, 2), (8, 2)])
         self.assertEqual(at_receipt, [('confirming', True)])
         stages = {d.get('lan_step') for _, d in self.events if d.get('direction') == 'send'}
         self.assertTrue({'lyra_negotiate', 'lyra_key_agree', 'lyra_channel', 'lyra_express',

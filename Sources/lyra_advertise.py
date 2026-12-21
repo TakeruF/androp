@@ -28,11 +28,20 @@ from vendor_lan import lyra_ipv4_host
 
 
 _SERVICE = b'_lyra-mdns._udp'
-_MACBOOK = 14
 _OTHER_PC = 21
 _ACCOUNT_APP = 'com.takeruf.anDrop.beta'
 _SHARE = 0x00270525
 _SETUP_TIMEOUT = 6
+
+
+def guest_label(name):
+    """PR #4 guest display label, bounded without splitting UTF-8 characters."""
+    if not isinstance(name, str):
+        raise ValueError('invalid Lyra display name')
+    name = unicodedata.normalize('NFC', name).strip(' ')
+    if not name or not name.isprintable():
+        raise ValueError('invalid Lyra display name')
+    return name.encode('utf-8')[:15].decode('utf-8', errors='ignore').rstrip(' ')
 
 
 def _txt(port, device_id, name, channel=None, *, account=False):
@@ -43,21 +52,19 @@ def _txt(port, device_id, name, channel=None, *, account=False):
             or device_id == '00000000' or not isinstance(name, str)
             or type(account) is not bool or (account and device_id != device_id.upper())):
         raise ValueError('invalid Lyra advertisement')
-    name = unicodedata.normalize('NFC', name).strip(' ')
-    if not name or not name.isprintable():
-        raise ValueError('invalid Lyra display name')
     if account:
-        # Match the account channel's fixed application name. A host label
-        # or user-configured alias must not become a public identifier here.
-        name = 'anDrop'
-    # Keep one AppData field, preserving code point boundaries.
-    label = name.encode('utf-8')[:64].decode('utf-8', errors='ignore').encode('utf-8')
+        name = unicodedata.normalize('NFC', name).strip(' ')
+        if not name or not name.isprintable():
+            raise ValueError('invalid Lyra display name')
+        # Keep the account channel's fixed application name.
+        label = b'anDrop'
+    else:
+        # PR #4 guest advertisement (f964409, lyra_listen.py).
+        label = guest_label(name).encode('utf-8')
     bitmap = 4 << ((_SHARE >> 8) & 0xff)
-    body = (struct.pack('!HBI', 0, _OTHER_PC if account else _MACBOOK, int(device_id, 16))
+    body = (struct.pack('!HBI', 0, _OTHER_PC, int(device_id, 16))
             + bytes([1, 1, bitmap, 2, len(label)]) + label
             + struct.pack('!BBBH', 10, 3, 1, port))
-    if not account:
-        body += bytes([_SHARE & 0xff, 1, 1])
     fields = [b'AppData=' + base64.b64encode(body), b'MediumType=128']
     if account:
         # The bitmap signals sharing capability only. Omit optional system
@@ -66,11 +73,12 @@ def _txt(port, device_id, name, channel=None, *, account=False):
         app = _ACCOUNT_APP.encode('ascii')
         fields.extend((b'anDropApp=' + app, b'anDropOS=Darwin',
                        b'anDropSvc=' + app + b':miLyraShareTransfer'))
-    # The Mac SDK adds CH only for an interface in its channel map. TS is
-    # GetCurrentTimeMs() at registration, not a constant from the test fixture.
-    if type(channel) is int and 1 <= channel <= 233:
-        fields.append(b'CH=%d' % channel)
-    fields.append(b'TS=%d' % (time.time_ns() // 1_000_000))
+        # The account advertisement keeps its existing channel and timestamp.
+        if type(channel) is int and 1 <= channel <= 233:
+            fields.append(b'CH=%d' % channel)
+        fields.append(b'TS=%d' % (time.time_ns() // 1_000_000))
+    else:
+        fields.append(b'CH=0')
     return b''.join(bytes([len(field)]) + field for field in fields)
 
 
@@ -139,13 +147,16 @@ async def advertise(interface: str, local_ip: str, port: int, device_id: str, na
     except ValueError:
         raise ValueError('invalid Lyra address') from None
     index = await asyncio.to_thread(_link_index, interface, address)
-    try:
-        channel = await asyncio.wait_for(asyncio.to_thread(_channel, interface), 1)
-    except TimeoutError:
-        channel = None
+    channel = None
+    if account:
+        try:
+            channel = await asyncio.wait_for(asyncio.to_thread(_channel, interface), 1)
+        except TimeoutError:
+            pass
     txt = _txt(port, device_id, name, channel, account=account)
-    # Keep the registered short ID confined to the required AppData header.
-    suffix = secrets.token_hex(4).encode('ascii') if account else device_id.encode('ascii')
+    # Keep the account short ID in AppData. The guest ID belongs only to
+    # this offer and also names its DNS-SD instance, as in PR #4.
+    suffix = secrets.token_hex(4).encode('ascii') if account else device_id.upper().encode('ascii')
     instance = b'anDrop (Mac)-' + suffix if account else suffix
     host = b'androp-' + suffix + b'.local.'
     api = _bonjour()
@@ -199,11 +210,12 @@ async def advertise(interface: str, local_ip: str, port: int, device_id: str, na
                 1, 1, 4, address.packed, 0, address_reply, None))
             await address_ready.wait()
             check()
-            # The Mac SDK uses 5353 for the SRV record. The actual transport
-            # port is advertised in AppData, never inferred from this SRV.
+            # PR #4 registers the guest listener port in both SRV and
+            # AppData. Keep our interface-scoped host to omit the Mac's name.
             check(api.DNSServiceRegister(
                 ct.byref(service), _NO_AUTO_RENAME, index, instance, _SERVICE,
-                b'local.', host, socket.htons(MDNS_PORT), len(txt), txt, service_reply, None))
+                b'local.', host, socket.htons(MDNS_PORT if account else port),
+                len(txt), txt, service_reply, None))
             attach(service)
             await service_ready.wait()
             check()

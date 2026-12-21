@@ -16,8 +16,8 @@ import uuid
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from engine import TransferError, t, transfer_error_detail, transfer_failure_fields
-from lyra_advertise import advertise
-from lyra_channel import LyraChannel, fields
+from lyra_advertise import advertise, guest_label
+from lyra_guest_receive import GuestLane, GuestReceiver as LyraChannel, offer_fields
 from lyra_kcp import LyraListener
 from lyra_transfer import (ACCOUNT_APP, MAX_BYTES, MAX_FILES, AccountRegistration, Declined, Stages,
                            Withdrawn, business, check, control, frame, incoming_frame, integer,
@@ -40,11 +40,11 @@ class File:
 def _file_info(raw, single):
     # T1.l.q writes multiple ThumbInfo records only for a single file.
     # Validate the metadata in-place. Never decode or publish a preview.
-    info = fields(raw, repeated=(10,))
+    info = offer_fields(raw, repeated=(10,))
     previews = info.get(10, ())
     check(len(previews) <= (3 if single else 1))
     for index, preview in enumerate(previews):
-        thumb = fields(preview)
+        thumb = offer_fields(preview)
         check(thumb.keys() <= {1, 2} and isinstance(thumb.get(1), bytes)
               and thumb[1] and thumb.get(2, 0) in (0, 1))
         if index == 0 and (8 in info or 9 in info):
@@ -123,22 +123,27 @@ async def tcp_lane(link, host, exchange):
         await exchange.send(frame(1, integer(0, 0), integer(1, 1), integer(2, 0),
                                   integer(3, sock.getsockname()[1]), node(5, 4, key),
                                   node(1, 5, b'\1'), node(1, 6, b'\0')))
-        async with asyncio.timeout(15):
-            for _ in range(8):
-                conn, addr = await asyncio.get_running_loop().sock_accept(sock)
-                if addr[0] != host or conn.getsockname()[0] != link.address:
-                    conn.close()
-                    continue
-                try:
-                    reader, writer = await asyncio.open_connection(sock=conn)
-                except BaseException:
-                    conn.close()
-                    raise
-                break
-            else:
+
+        async def accept():
+            nonlocal writer
+            async with asyncio.timeout(15):
+                for _ in range(8):
+                    conn, addr = await asyncio.get_running_loop().sock_accept(sock)
+                    if addr[0] != host or conn.getsockname()[0] != link.address:
+                        conn.close()
+                        continue
+                    try:
+                        reader, writer = await asyncio.open_connection(sock=conn)
+                    except BaseException:
+                        conn.close()
+                        raise
+                    sock.close()
+                    return reader
                 raise ConnectionError('Unexpected file endpoint')
-        sock.close()
-        yield reader, AESGCM(key)
+
+        # PR #4 Inbox advertises TCP now, but accepts only after approval.
+        # A phone may wait for that reply before opening its stream.
+        yield (accept if isinstance(exchange.channel, GuestLane) else await accept()), AESGCM(key)
     finally:
         sock.close()
         if writer:
@@ -228,7 +233,8 @@ def _completion_id(offer, message):
 
 async def receive_files(engine, session, exchange, reader, cipher, stage, saved, verify):
     stage('file_offer')
-    offer = await exchange.message(1, 30)
+    guest_lane = isinstance(exchange.channel, GuestLane)
+    offer = await exchange.channel.invitation() if guest_lane else await exchange.message(1, 30)
     if exchange.guard is not None:
         # pkgName must repeat the sender from the authenticated session.
         check(offer[10] == exchange.account_sender)
@@ -253,7 +259,7 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
         early_repeat = True
 
     async def decide():
-        if exchange.guard is not None:
+        if exchange.guard is not None or guest_lane:
             await verify()
             exchange.check_active()
         accepted = await engine.approve_receive(
@@ -298,6 +304,16 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
         stage('lyra_stream')
         check(not early_repeat)
         exchange.check_stop(request)
+        if guest_lane:
+            connecting = asyncio.create_task(reader())
+            try:
+                await asyncio.wait((connecting, exchange.pending), return_when=asyncio.FIRST_COMPLETED)
+                exchange.check_stop(request)
+                reader = await connecting
+            finally:
+                connecting.cancel()
+                await asyncio.gather(connecting, return_exceptions=True)
+            await verify()
         engine.update(session, 'transferring', total=total, completed=0)
         done, serial, streams, items = 0, 2, set(), []
         while remaining:
@@ -321,14 +337,16 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
                 if not items:
                     await exchange.ready(allow_gap=True)
                     exchange.check_stop(request)
-                await exchange.send(frame(4, integer(0, serial), integer(1, stream_id), integer(2, 2)))
+                await exchange.send(frame(4, integer(0, serial), integer(1, stream_id),
+                                          integer(2, 1 if guest_lane else 2)))
                 if not items:
                     await exchange.ready(allow_gap=True)
                     exchange.check_stop(request)
             exchange.listen()
+            active = exchange.channel.check_active if guest_lane else exchange.check_active
             digest = await _save(reader, cipher, stream_id, item, folder / item.name,
                                  lambda n: engine.progress(session, done + n, total),
-                                 guard=exchange.check_active if exchange.guard is not None else None)
+                                 guard=active if guest_lane or exchange.guard is not None else None)
             items.append((item, digest))
             done += item.size
             await exchange.send(frame(5, integer(0, serial + 1), integer(1, stream_id), integer(2, 1)))
@@ -350,17 +368,23 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
                     completion(await exchange.message(7))
                     continue
                 await verify()
+                if guest_lane and exchange.channel.assembling:
+                    await exchange.pending
+                    continue
                 if exchange.blocked():
                     break
         stage('lyra_save')
         exchange.check_active()
+        if guest_lane:
+            exchange.channel.check_active()
         saved.extend(publish(folder, destination, items))
         stage.ok()
     stage('receipt')
-    await exchange.send(business(serial, 8, (1, finish)))
+    await exchange.send(business(serial, 8, (1, finish), (3, 0)) if guest_lane
+                        else business(serial, 8, (1, finish)))
 
 
-async def receive(engine, emit, link, host, device_id, kcp, session, *, account=None):
+async def receive(engine, emit, link, host, device_id, kcp, session, *, account=None, name=None):
     stage = Stages(session)
     destination = engine.destination
     saved = []
@@ -391,9 +415,10 @@ async def receive(engine, emit, link, host, device_id, kcp, session, *, account=
         stage('lyra_kcp')
         await verify()
         if account is None:
-            channel = await LyraChannel.accept(kcp, name=sharing_name(engine.name),
-                                               device_id=device_id, on_stage=stage,
+            label = guest_label(sharing_name(engine.name) if name is None else name)
+            channel = await LyraChannel.accept(kcp, name=label, device_id=device_id, on_stage=stage,
                                                on_diagnostic=diagnostic)
+            channel = await channel.associate(link, host, verify)
         else:
             check(account.short_id() == device_id)
             channel = await account.channel(kcp, link.interface, stage, guard, verify=verify)
@@ -408,7 +433,7 @@ async def receive(engine, emit, link, host, device_id, kcp, session, *, account=
                 stage.ok()
                 await receive_files(engine, session, exchange, reader, cipher, stage, saved, verify)
                 async with asyncio.timeout(6):
-                    await (channel if account is not None else kcp).drain()
+                    await (channel if account is not None or isinstance(channel, GuestLane) else kcp).drain()
                 exchange.check_active()
                 stage.ok()
         saved = await materialize_received(saved, diagnostic)
@@ -423,7 +448,9 @@ async def receive(engine, emit, link, host, device_id, kcp, session, *, account=
         engine.update(session, 'declined')
         try:
             async with asyncio.timeout(2):
-                if account is None:
+                if isinstance(channel, GuestLane):
+                    await channel.drain()
+                elif account is None:
                     await kcp.drain()
                 elif channel is not None and account.current():
                     await channel.drain()
@@ -436,10 +463,14 @@ async def receive(engine, emit, link, host, device_id, kcp, session, *, account=
                     '文件已保存，但未能确认小米互传收到完成应答。') if saved else transfer_error_detail(error))
         engine.update(session, 'failed', files=saved, detail=detail)
     finally:
-        if account is not None and channel is not None:
-            channel.close()
-        kcp.close()
-        await engine.reset(session)
+        try:
+            if isinstance(channel, GuestLane):
+                await channel.close()
+            elif account is not None and channel is not None:
+                channel.close()
+        finally:
+            kcp.close()
+            await engine.reset(session)
 
 
 class LyraReceiver:
@@ -459,6 +490,8 @@ class LyraReceiver:
     def sync(self):
         account = AccountRegistration.capture(self.engine)
         name = 'anDrop' if account is not None else sharing_name(self.engine.name)
+        if account is None and name:
+            name = guest_label(name)
         changed = ((self._account is None) != (account is None)
                    or (self._account is not None and not self._account.current()))
         if self._task and (not self._eligible() or self._name != name or changed):
@@ -530,10 +563,9 @@ class LyraReceiver:
             self.engine.session = session
             self._task = None
             session['task'] = self.engine.launch(receive(self.engine, self.emit, link, host, device_id,
-                                                         kcp, session, account=account))
-            if account is not None:
-                # Cancellation before the first coroutine step skips its finally.
-                session['task'].add_done_callback(lambda task: kcp.close() if task.cancelled() else None)
+                                                         kcp, session, account=account, name=name))
+            # Cancellation before the first coroutine step skips its finally.
+            session['task'].add_done_callback(lambda task: kcp.close() if task.cancelled() else None)
             accepted = True
             self.engine.read_state()
         finally:

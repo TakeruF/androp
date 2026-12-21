@@ -9,6 +9,7 @@ establish device ownership. Peer selection and file consent are separate.
 """
 
 import asyncio
+import hashlib
 from pathlib import Path
 import plistlib
 import re
@@ -34,6 +35,9 @@ _RECEIVE_SERVICES = {
     b"com.xiaomi.hyperConnect:miLyraShareTransfer": "lan_lyra_dest_apple",
 }
 _TRUST, _WLAN = 48, 128
+GUEST_NAME = "anDrop Mac"
+# PR #4 (f964409), lyra_session: public single-file LAN sender profile.
+_GUEST_CONNECTION, _GUEST_DEVICE, _GUEST_PLATFORM = 0x170002, 21, 2
 # macOS micontinuity_sdk 4.0: BuildEnvDarwin::GetPlatform returns 5.
 # ToNtbsAppInfo maps it to 5, serialized as UserInfo field 1. Device type
 # is independent, and must match the MacBook advertisement in lyra_advertise.
@@ -221,6 +225,12 @@ def bundle_id(app_id=None):
     return value
 
 
+def _own_build_digest():
+    path = sys.executable if getattr(sys, "frozen", False) else __file__
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").digest()
+
+
 class _Agreement:
     """One ephemeral P-256 key pair. Client nonce always precedes server nonce."""
 
@@ -278,11 +288,17 @@ class LyraChannel:
         self._nonces = set()
         self._outgoing = None
         self._incoming = None
+        self._sync_medium = 256
+        self._pr4_guest = False
 
     @classmethod
     async def open(cls, kcp, *, name="anDrop", bundle_id=None, signing_digest=None,
-                   on_stage=None, device_id=None):
+                   on_stage=None, device_id=None, medium=256, pr4_guest=False):
         chan = cls(kcp, False, on_stage)
+        chan._sync_medium = medium
+        chan._pr4_guest = pr4_guest
+        if pr4_guest:
+            chan._full = _GUEST_CONNECTION
         await chan._start(False, name, bundle_id, signing_digest, device_id)
         return chan
 
@@ -305,13 +321,19 @@ class LyraChannel:
                 _check(isinstance(name, str) and name.isprintable() and 0 < len(name.encode()) <= 64)
                 short = device_id if device_id is not None else f"{secrets.randbelow(0xffffffff) + 1:08X}"
                 _check(re.fullmatch(r"[a-fA-F0-9]{8}", short) and int(short, 16))
-                device = pb((2, short.encode()), (5, _MACBOOK), (6, name.encode()))
+                device = pb((2, short.encode()), (5, _GUEST_DEVICE if self._pr4_guest else _MACBOOK),
+                            (6, name.encode()))
                 bundle = bundle_id(app_id)
+                if self._pr4_guest:
+                    # Use the local build's own digest and bundle identity.
+                    _check(signing_digest is None)
+                    signing_digest = await asyncio.to_thread(_own_build_digest)
                 digest = None
                 if signing_digest is not None:
                     _check(isinstance(signing_digest, bytes) and len(signing_digest) == 32)
                     digest = signing_digest.hex(":").upper().encode()
-                identity = pb((1, _DARWIN), (2, bundle.encode()), (3, digest), (5, _EXPRESS))
+                identity = pb((1, _GUEST_PLATFORM if self._pr4_guest else _DARWIN),
+                              (2, bundle.encode()), (3, digest), (5, _EXPRESS))
                 await self._sync(server, device)
                 self._mark("lyra_negotiate")
                 await self._negotiate(server)
@@ -387,7 +409,9 @@ class LyraChannel:
 
     async def _sync(self, server, device):
         if not server:
-            message = pb((1, time.time_ns() // 1_000_000), (2, device), (3, 256), (5, _WLAN))
+            _check(type(self._sync_medium) is int and self._sync_medium in (_WLAN, 256))
+            message = pb((1, time.time_ns() // 1_000_000), (2, device),
+                         (3, self._sync_medium), (5, _WLAN))
             await self._physical(1, message, self._full - 1)
         _, frame = await self._read(1)
         _check(frame[2] == (1 if server else 2))

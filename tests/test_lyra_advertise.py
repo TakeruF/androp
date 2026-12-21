@@ -32,35 +32,35 @@ def reply(txt):
     return packet(
         answers=[record(value=b'\x08' + DEVICE.encode() + pointer(12))],
         additional=[
-            record(owner, 33, struct.pack('!HHH', 0, 0, 5353) + host, rrclass=0x8001),
+            record(owner, 33, struct.pack('!HHH', 0, 0, PORT) + host, rrclass=0x8001),
             record(owner, 16, txt, rrclass=0x8001),
             record(host, 1, socket.inet_aton(LINK.address), rrclass=0x8001),
         ])
 
 
 class AdvertisementTests(unittest.TestCase):
-    def test_fields_and_round_trip_through_compressed_dns_sd_reply(self):
-        with patch.object(ad.time, 'time_ns', return_value=1789000000001234567):
-            txt = ad._txt(PORT, DEVICE, LABEL, channel=36)
+    def test_pr4_guest_fields_and_round_trip_through_compressed_dns_sd_reply(self):
+        with patch.object(ad.time, 'time_ns', side_effect=AssertionError):
+            txt = ad._txt(PORT, DEVICE.lower(), LABEL, channel=36)
         value = LABEL.encode()
-        expected = (bytes.fromhex('00 00 0e 01 02 03 ab 01 01 80 02')
-                    + bytes([len(value)]) + value + bytes.fromhex('0a 03 01 12 34 25 01 01'))
+        # Independent PR #4 f964409 vector for a 21-class PC and port 0x1234.
+        expected = (bytes.fromhex('00 00 15 01 02 03 ab 01 01 80 02 0d')
+                    + value + bytes.fromhex('0a 03 01 12 34'))
         data = b'AppData=' + base64.b64encode(expected)
-        self.assertEqual(txt, bytes([len(data)]) + data
-                         + b'\x0eMediumType=128\x05CH=36\x10TS=1789000000001')
+        self.assertEqual(txt, bytes([len(data)]) + data + b'\x0eMediumType=128\x04CH=0')
         wire = reply(txt)
-        self.assertEqual(classify_lyra_mdns(wire), 'txt')
-        self.assertEqual(classify_lyra_mdns(wire, detailed=True), 'share_service')
+        self.assertEqual(classify_lyra_mdns(wire), 'advertisement')
+        self.assertEqual(classify_lyra_mdns(wire, detailed=True), 'share_bitmap')
         self.assertEqual(classify_lyra_mdns(wire, detailed=True, picker=True), 'share_wlan')
-        self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(PORT, LABEL, 120, 14))
+        self.assertEqual(lyra_wlan_candidate(wire), LyraWLAN(PORT, LABEL, 120, 21))
 
     def test_unknown_channel_and_utf8_boundary(self):
         for port in (1024, 65534):
             for channel in (None, 0, 234, '42', True):
                 with self.subTest(port=port, channel=channel):
-                    txt = ad._txt(port, DEVICE, '中' * 40, channel)
-                    self.assertNotIn(b'CH=', txt)
-                    self.assertEqual(lyra_wlan_candidate(reply(txt)), LyraWLAN(port, '中' * 21, 120, 14))
+                    txt = ad._txt(port, DEVICE, 'A' + '中' * 40, channel)
+                    self.assertTrue(txt.endswith(b'\x04CH=0'))
+                    self.assertEqual(lyra_wlan_candidate(reply(txt)), LyraWLAN(port, 'A' + '中' * 4, 120, 21))
 
     def test_bad_identity_or_port_rejected(self):
         for device in (None, '', '00000000', 'abcdefgh', 'abcdABCD5', '１２３４５６７８', '01:02:03:04'):
@@ -85,7 +85,7 @@ class BonjourLifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.api = self.enterContext(patch.object(ad, '_bonjour')).return_value
         self.enterContext(patch.object(ad, 'interfaces', return_value=[LINK]))
         self.enterContext(patch.object(ad.socket, 'if_nametoindex', return_value=5))
-        self.enterContext(patch.object(ad, '_channel', return_value=6))
+        self.channel = self.enterContext(patch.object(ad, '_channel', side_effect=AssertionError))
         self.readers, self.events, self.stages = {}, [], []
         self.waiting = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -129,9 +129,9 @@ class BonjourLifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.stages, [])
         args = self.api.DNSServiceRegister.call_args.args
         self.assertEqual(args[1:8], (8, 5, DEVICE.encode(), b'_lyra-mdns._udp', b'local.',
-                                     b'androp-010203AB.local.', socket.htons(5353)))
+                                     b'androp-010203AB.local.', socket.htons(PORT)))
         self.assertEqual(args[8], len(args[9]))
-        self.assertEqual(lyra_wlan_candidate(reply(args[9])), LyraWLAN(PORT, LABEL, 120, 14))
+        self.assertEqual(lyra_wlan_candidate(reply(args[9])), LyraWLAN(PORT, LABEL, 120, 21))
         args[10](12, 0, code, None, None, None, None)
         await asyncio.sleep(0)
 
@@ -139,6 +139,7 @@ class BonjourLifetimeTests(unittest.IsolatedAsyncioTestCase):
         task = self.start()
         await self.resolve_address()
         await self.resolve_service()
+        self.channel.assert_not_called()
         self.assertEqual(self.stages, ['lyra_advertising'])
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):

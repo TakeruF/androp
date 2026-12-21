@@ -36,8 +36,8 @@ _LYRA_KEYS = (b"AppData=", b"MediumType=", b"CH=", b"TS=")
 # Mac SDK 4.0.0 (524), MdnsUtils::ToDeviceInfo at 0x4c8740 calls atoi.
 # Accept decimal zero padding only. Never accept a sign, whitespace, a
 # numeric prefix of another value, or data after a terminating NUL.
-# K90 can advertise 256 on primary Wi-Fi. The channel request still uses
-# WLAN group 128. See scripts/research/xiaomi-lyra-route/wlan-variants.md.
+# K90 can advertise 256 on primary Wi-Fi. Keep the actual medium with the
+# endpoint. See scripts/research/xiaomi-lyra-route/wlan-variants.md.
 _WLAN_MEDIUM = re.compile(rb'0*(128|256)\x00?')
 _LYRA_MESSAGE = re.compile(
     rb'DebugInfo=\{msg:(hello|reply|bye)(, ifname:[^,{}\0]+, v4:[^,{}\0]+, v6:[^,{}\0]+\}\0?)')
@@ -75,6 +75,7 @@ class LyraWLAN:
     flushed: frozenset[bytes] = field(default=frozenset(), compare=False)
     bye_tags: frozenset[bytes] = field(default=frozenset(), compare=False)
     account_tag: bytes | None = field(default=None, compare=False)
+    medium: int = 128
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -153,7 +154,7 @@ def _instance(name):
     return len(name) == 4 and name[1:] == _SERVICE
 
 
-def _share_detail(parts, *, wlan=False, candidate_ttl=None, facts=None, report_medium=None):
+def _share_detail(parts, *, wlan_medium=None, candidate_ttl=None, facts=None, report_medium=None):
     """Inspect only public NetBus service markers. See xiaomi-apple-mdns.md."""
     # The SDK splits after encoding. Its C encoder can include a final NUL.
     if any(not 1 <= len(part) <= 192 for part in parts):
@@ -228,7 +229,7 @@ def _share_detail(parts, *, wlan=False, candidate_ttl=None, facts=None, report_m
     # Keep the non-privileged lower bound. Both SDKs reject WLAN port 65535.
     valid_port = connect is not None and 1024 <= connect <= 65534
     if candidate_ttl is not None:
-        if not (bitmap and wlan and valid_port):
+        if not (bitmap and wlan_medium and valid_port):
             # A complete AppData may stop offering WLAN. Parsing errors
             # above must never be interpreted as a replacement.
             return _NOT_OFFERED
@@ -241,7 +242,7 @@ def _share_detail(parts, *, wlan=False, candidate_ttl=None, facts=None, report_m
             tag = account_device_tag(body[2], body[3:7])
             if name and re.search(r'[0-9a-fA-F]{8}', name.replace(':', '').replace('-', '')):
                 name = None
-        return LyraWLAN(connect, name, candidate_ttl, body[2], account_tag=tag)
+        return LyraWLAN(connect, name, candidate_ttl, body[2], account_tag=tag, medium=wlan_medium)
     if bitmap:
         if facts is not None:
             # Only the connection field in this fully parsed TXT can qualify.
@@ -255,7 +256,7 @@ def _share_detail(parts, *, wlan=False, candidate_ttl=None, facts=None, report_m
                 facts.add('lan_lyra_port_invalid')
             elif report_medium == '256':
                 facts.add('lan_lyra_share_256_port_valid')
-        if wlan and valid_port:
+        if wlan_medium and valid_port:
             return "share_wlan"
         return "share_service" if service else "share_bitmap"
     return "connect_info" if connect else None
@@ -369,12 +370,12 @@ def _record(data, offset, suffixes, detailed, picker, candidate, facts):
         if not length:
             raise ValueError
         txt_shape = len(found) == len(_LYRA_KEYS)
-        wlan = medium in ('128', '256')
+        wlan_medium = int(medium) if medium in ('128', '256') else None
         if candidate:
             # Validate a goodbye as strictly as a live announcement.
-            if not parts or not wlan or not canonical_parts:
+            if not parts or wlan_medium is None or not canonical_parts:
                 raise ValueError
-            detail = _share_detail(parts, wlan=True, candidate_ttl=ttl)
+            detail = _share_detail(parts, wlan_medium=wlan_medium, candidate_ttl=ttl)
             flush = bool(ttl and rrclass & 0x8000)
             if detail is _NOT_OFFERED and flush:
                 detail = None
@@ -392,7 +393,7 @@ def _record(data, offset, suffixes, detailed, picker, candidate, facts):
         if parts:
             # The observer enables picker only for mDNS source port 5353.
             # Keep passive classification independent of the stricter facts.
-            detail = _share_detail(parts, wlan=picker and wlan, facts=facts,
+            detail = _share_detail(parts, wlan_medium=wlan_medium if picker else None, facts=facts,
                                    report_medium=medium if picker and canonical_parts else None)
             if facts is not None and detail in ('share_bitmap', 'share_service', 'share_wlan'):
                 facts.add('lan_lyra_txt_lyra' if matches else 'lan_lyra_txt_mi')
@@ -401,7 +402,7 @@ def _record(data, offset, suffixes, detailed, picker, candidate, facts):
                 elif medium in ('other', '256'):
                     # Keep the existing non-128 counter alongside the 256 facts.
                     facts.add('lan_lyra_medium_other')
-                elif not wlan:
+                elif wlan_medium is None:
                     facts.add('lan_lyra_medium_missing')
             if detail:
                 return detail, end

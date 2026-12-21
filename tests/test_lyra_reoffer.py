@@ -82,7 +82,9 @@ class Receive(unittest.IsolatedAsyncioTestCase):
                     self.model, record, link, "192.168.42.2", "01020304", right, self.session))
                 try:
                     phone = await Client.open(left)
-                    self.assertEqual(phone.negotiated[4], service)
+                    # PR #4 omits the destination echo. The encrypted request
+                    # still has to match the exact destination selected above.
+                    self.assertEqual(phone.negotiated, {1: 10000, 2: 48, 5: b""})
                     async with tx.control(phone) as self.peer:
                         await self.peer.send(packet(serial, envelope))
                         self.inbox = left.inbox

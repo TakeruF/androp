@@ -71,6 +71,9 @@ if getattr(sys, '_androp_xiaomi_beta', False) is not True:
 _PRIVATE_LANS = tuple(map(ipaddress.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 _LYRA_RETRY_SECONDS = 2
 _LYRA_QUERY_DELAYS = (0, _LYRA_RETRY_SECONDS)
+# PR #4 (f964409, lyra_discovery.py) repeats its multicast PTR every four
+# seconds. The vendor picker uses that cadence on the existing scoped sockets.
+_VENDOR_QUERY_DELAYS = (0, 4, 4, 4, 4)
 # The Xiaomi picker repeats 20 s windows. Split the 18 s after the first
 # retry into three equal gaps, including the gap to the next window.
 _XIAOMI_QUERY_DELAYS = (*_LYRA_QUERY_DELAYS, 6, 6)
@@ -386,8 +389,11 @@ async def observe(duration=20, *, families=None, trace=None, on_result=None,
         raise ValueError('unknown discovery family')
     seen = set()
     xiaomi_picker = active_lyra is True and getattr(sys, '_androp_xiaomi_beta', False) is True
+    vendor_picker = (active_lyra is True and not xiaomi_picker and selected == {'lyra'}
+                     and trace is None and on_lyra is not None
+                     and getattr(sys, '_androp_vendor_beta', False) is True)
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + duration if xiaomi_picker else None
+    deadline = loop.time() + duration if xiaomi_picker or vendor_picker else None
     # One check across all readers, leaving the last second for a normal reply.
     pending = None
     ordinary = xiaomi_picker and selected == {'lyra'} and trace is None and on_lyra is not None
@@ -543,14 +549,19 @@ async def observe(duration=20, *, families=None, trace=None, on_result=None,
     async def search(sock, link):
         can_send = partial(reader_live, sock)
         # Relative waits prevent catch-up bursts after a stalled send or event loop.
-        delays = _XIAOMI_QUERY_DELAYS if xiaomi_picker else _LYRA_QUERY_DELAYS
+        if xiaomi_picker:
+            delays = _XIAOMI_QUERY_DELAYS
+        elif vendor_picker:
+            delays = _VENDOR_QUERY_DELAYS
+        else:
+            delays = _LYRA_QUERY_DELAYS
         for index, delay in enumerate(delays):
             if delay:
                 await asyncio.sleep(delay)
             if not can_send():
                 return
             try:
-                if xiaomi_picker:
+                if xiaomi_picker or vendor_picker:
                     direct = partial(request_direct, sock, link) if ordinary and index == 1 else None
                     if not await _query_lyra(link, can_send=can_send, direct=direct):
                         return

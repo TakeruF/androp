@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the picker with a virtual asyncio clock and in-memory datagrams."""
 import asyncio
+import base64
 from contextlib import closing
 import ipaddress
 from pathlib import Path
@@ -210,12 +211,62 @@ class LyraTimingTests(unittest.TestCase):
                                   'lan_lyra_qu_sent', 'lan_lyra_qu_unavailable',
                                   'lan_lyra_search', 'lan_lyra_share_wlan', 'lan_lyra_txt_lyra'])
 
-    def picker(self):
+    def picker(self, *, lyra_only=True):
         engine = SimpleNamespace(_observe_enabled=True, scan_enabled=True, discovering=True,
                                  _observer_sleep=False, _observer_handoffs=0, busy=False,
                                  lan_check=None, trial=None, huawei_enabled=True, trusted_only=False,
                                  launch=self.loop.create_task, scan_diagnostic=Mock(), publish_peers=Mock())
-        return native_discovery.NativeDiscovery(engine, Mock(), lyra_only=True)
+        return native_discovery.NativeDiscovery(engine, Mock(), lyra_only=lyra_only)
+
+    def test_pr4_phone_reply_discovered_in_later_window_by_both_betas(self):
+        # Construct from the independent PR #4 f964409 test_lyra_lan vector:
+        # matching eight-hex-digit instance, type 1, no label, and AppData
+        # supplying the port. The TXT alone is valid in the additional section.
+        query = (b'\x00\x00\x00\x00\x00\x01' + bytes(6)
+                 + b'\x0a_lyra-mdns\x04_udp\x05local\x00\x00\x0c\x00\x01')
+        appdata = b'AppData=' + base64.b64encode(bytes.fromhex('0000011234abcd 010180 0a03011388'))
+        owner = wlan.name(b'1234ABCD', b'_lyra-mdns', b'_udp', b'local')
+
+        for xiaomi, medium, expected_rounds in ((False, 256, (0, 4, 8, 12, 16, 20, 24, 28)),
+                                                 (True, 128, (0, 2, 8, 14, 20, 22, 28))):
+            with (self.subTest(xiaomi=xiaomi),
+                  patch.object(sys, '_androp_xiaomi_beta', xiaomi),
+                  patch.object(sys, '_androp_xiaomi_account_beta', False, create=True),
+                  patch.object(sys, '_androp_vendor_beta', not xiaomi, create=True)):
+                fields = (appdata, b'MediumType=%d\0' % medium)
+                txt = b''.join(bytes([len(field)]) + field for field in fields)
+                wire = wlan.packet(additional=[wlan.record(owner, 16, txt, ttl=30)], flags=0x8000)
+                start = self.now
+                replied = False
+                self.sent.clear()
+
+                async def reply(sock, question, destination):
+                    nonlocal replied
+                    await self.send(sock, question, destination)
+                    if not replied and self.now - start >= 24 and question == query:
+                        replied = True
+                        inbox = self.inboxes[sock.link]
+                        inbox.put_nowait((wire, ('192.168.2.3', 5353)))
+                        inbox.put_nowait((wire, (PEER4[0], 9999)))
+                        inbox.put_nowait((wire, PEER4))
+
+                self.loop.sock_sendto = reply
+                picker = self.picker(lyra_only=xiaomi)
+                picker.engine.huawei_enabled = False
+                picker.sync()
+                try:
+                    self.run_async(asyncio.sleep(31))
+                    self.assertEqual(self.rounds(), [start + t for t in expected_rounds])
+                    row, = picker.rows()
+                    target = picker.select(row['id'])
+                finally:
+                    picker.engine.discovering = False
+                    picker.sync()
+                    self.run_async(asyncio.sleep(1))
+                self.assertEqual((target.name, target.port, target.medium), ('Xiaomi Share', 5000, medium))
+                self.assertIs(type(target.medium), int)
+                self.assertTrue(target.host == PEER4[0] and target.interface == LAN.interface and target.scope == 0)
+                self.assertEqual(self.rounds(), [start + t for t in expected_rounds])
 
     def test_actual_six_windows_limit_with_duplicate_links_and_refresh(self):
         links = [LANAddress(f'en{i}', f'192.168.{i}.2', ipaddress.ip_network(f'192.168.{i}.0/24'))

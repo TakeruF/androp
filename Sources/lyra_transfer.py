@@ -14,6 +14,7 @@ import re
 import stat
 import struct
 import tempfile
+import time
 import unicodedata
 import uuid
 
@@ -24,7 +25,7 @@ from engine import (LANTrace, TransferError, emit, t, transfer_error_detail,
                     transfer_failure_fields)
 from file_types import file_mime_type
 import lyra_channel
-from lyra_channel import LyraChannel, MAX_PAYLOAD, bundle_id, fields, pb
+from lyra_channel import GUEST_NAME, LyraChannel, MAX_PAYLOAD, bundle_id, fields, pb
 from lyra_kcp import DestinationExpired, LyraKCP, open_stream
 from motion_photos import prepare_send
 
@@ -163,8 +164,8 @@ def number(data, tag, kind=3):
     return int.from_bytes(raw, 'big')
 
 
-def business(serial, tag, *items):
-    payload = pb((1, tag), (2, pb(*items)), (3, 1))
+def business(serial, tag, *items, version=1):
+    payload = pb((1, tag), (2, pb(*items)), (3, version))
     wire = frame(2, integer(0, serial), node(5, 1, payload), node(1, 2, b'\0'))
     if len(wire) > MAX_PAYLOAD:
         raise TransferError(t('Select fewer files for Xiaomi Share.', '请减少本次小米互传的文件数量。'))
@@ -515,8 +516,8 @@ class Source:
     def size(self):
         return self.identity[2]
 
-    def metadata(self):
-        mime = file_mime_type(self.path, fallback='application/octet-stream')
+    def metadata(self, *, fallback='application/octet-stream'):
+        mime = file_mime_type(self.path, fallback=fallback)
         return pb((1, self.path.name.encode()), (2, self.size), (3, self.tag), (5, mime.encode()))
 
 
@@ -608,27 +609,33 @@ async def _stream(source, stream_id, writers, cipher, progress, pending, *, guar
             await asyncio.sleep(0)
 
 
-def _file_offer(name, batch, *, account=False):
+def _file_offer(name, batch, *, account=False, pr4_guest=False):
     if not name:
         raise TransferError(t('Choose a printable sharing name for Xiaomi Share.',
                               '请为小米互传选择仅含可打印字符的共享名称。'))
-    job = str(uuid.uuid4()).encode()
-    # One job per channel. OneHop routes by the original request ID.
-    # Echo the job too, advancing only the Express serial for completion.
+    # PR #4 (f964409), lyra_express: a decimal millisecond task and no
+    # FileSendProtocol version in the public single-file business messages.
+    if pr4_guest:
+        name = GUEST_NAME
+        job = str(time.time_ns() // 1_000_000).encode()
+    else:
+        job = str(uuid.uuid4()).encode()
     request_id = 1
     app_id = bundle_id(ACCOUNT_APP) if account else bundle_id()
+    fallback = 'file/*' if pr4_guest else 'application/octet-stream'
     request = business(1, 1, (1, request_id), (2, name.encode()), (3, job),
-                       *((5, item.metadata()) for item in batch),
-                       (7, b'android.intent.action.SEND'), (10, app_id.encode()))
+                       *((5, item.metadata(fallback=fallback)) for item in batch),
+                       (7, b'android.intent.action.SEND'), (10, app_id.encode()),
+                       version=None if pr4_guest else 1)
     return request_id, job, request
 
 
 async def send_files(engine, session, target, channel, batch, stage, *, offer=None, guard=None,
-                     local_address=None):
+                     local_address=None, pr4_guest=False):
     total = sum(item.size for item in batch)
     if offer is None:
         name = 'anDrop' if guard is not None else sharing_name(engine.name)
-        offer = _file_offer(name, batch, account=guard is not None)
+        offer = _file_offer(name, batch, account=guard is not None, pr4_guest=pr4_guest)
     request_id, job, request = offer
     lanes = []
     stage('lyra_express')
@@ -650,7 +657,8 @@ async def send_files(engine, session, target, channel, batch, stage, *, offer=No
                         check(lanes[-1].get_extra_info('sockname')[0] == local_address)
             stage.ok()
             stage('file_offer')
-            stage.trace.declaration('offer', file_mime_type(batch[0].path, fallback='application/octet-stream')
+            fallback = 'file/*' if pr4_guest else 'application/octet-stream'
+            stage.trace.declaration('offer', file_mime_type(batch[0].path, fallback=fallback)
                                     if len(batch) == 1 else '*/*')
             await exchange.request(request)
             stage.ok()
@@ -665,6 +673,9 @@ async def send_files(engine, session, target, channel, batch, stage, *, offer=No
                 if accepted.known_rejection and accepted.get(2, job) == job:
                     raise Declined(file_rejected=True)
                 raise _UnverifiedDecision
+            if pr4_guest:
+                with _validate_reply():
+                    check(accepted.get(2, job) == job and accepted.version in (0, 1))
             stage.ok()
             stage('lyra_stream')
             done = 0
@@ -690,14 +701,23 @@ async def send_files(engine, session, target, channel, batch, stage, *, offer=No
             stage.ok()
             stage('receipt')
             engine.update(session, 'confirming', completed=done, total=total)
-            await exchange.request(business(2, 7, (1, request_id), (2, job)))
+            # PR #4 advances the request ID along with the Express serial.
+            # OneHop routes completion by the original request ID.
+            completion_id = 2 if pr4_guest else request_id
+            await exchange.request(business(2, 7, (1, completion_id), (2, job),
+                                            version=None if pr4_guest else 1))
             receipt = await exchange.message(8, 90)
-            # MiShare 4.x/5.x omits the envelope version. Its wifi action is
-            # sent by doWifiConnect, even on failure. HyperClix uses version
-            # one for both the approval and its post-save wifi file receipt.
-            action = receipt.get(3, b'')
-            check(receipt.get(1) == request_id and
-                  (action == b'' or (action == b'wifi' and accepted.version == receipt.version == 1)))
+            if pr4_guest:
+                with _validate_reply():
+                    check(receipt.get(1) == completion_id and receipt.get(3, 0) == 0
+                          and receipt.get(2, job) == job
+                          and receipt.version in (0, 1))
+            else:
+                # MiShare's wifi action can report a connection attempt.
+                # HyperClix's version-one profile uses it after saving.
+                action = receipt.get(3, b'')
+                check(receipt.get(1) == request_id and
+                      (action == b'' or (action == b'wifi' and accepted.version == receipt.version == 1)))
             stage.ok()
             engine.update(session, 'complete', completed=done, total=total)
     finally:
@@ -743,19 +763,23 @@ async def send_selected(engine, session, target, paths, preserve_originals):
             batch = sources(paths)
             # Check the exact Express frame before connecting, then send those same bytes.
             name = 'anDrop' if account is not None else sharing_name(engine.name)
-            offer = _file_offer(name, batch, account=account is not None)
+            pr4_guest = account is None and len(batch) == 1
+            offer = _file_offer(name, batch, account=account is not None, pr4_guest=pr4_guest)
             stage('lyra_kcp')
             engine.update(session, 'connecting', name=batch[0].path.name, count=len(batch))
             async with asyncio.timeout(25):
                 kcp = await LyraKCP.connect(target.host, target.port, target.interface, target.scope,
                                             expires=getattr(target, 'expires', None))
                 if account is None:
-                    channel = await LyraChannel.open(kcp, name=name, on_stage=stage)
+                    channel = await LyraChannel.open(kcp, name=GUEST_NAME if pr4_guest else name,
+                                                     medium=getattr(target, 'medium', 128),
+                                                     pr4_guest=pr4_guest, on_stage=stage)
                 else:
                     channel = await account.channel(kcp, target.interface, stage, guard, target=target)
             await send_files(engine, session, target, channel, batch, stage, offer=offer,
                              guard=guard if account is not None else None,
-                             local_address=kcp._sock.getsockname()[0] if account is not None else None)
+                             local_address=kcp._sock.getsockname()[0] if account is not None else None,
+                             pr4_guest=pr4_guest)
     except DestinationExpired:
         missing()
     except asyncio.CancelledError:
