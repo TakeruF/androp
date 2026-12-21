@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 import uuid
-from network_routes import interfaces, private_ipv4
+from network_routes import huawei_wifi_link, interfaces, private_ipv4
 from motion_photos import prepare_send, materialize_received
 from huawei_tcp import TCPListener
 import huawei_onehop as onehop
@@ -1567,6 +1567,28 @@ class HuaweiRuntime:
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    async def _retire_discovery_link(self):
+        self.enabled = False
+        self.emit('huawei_discovery', enabled=False)
+        self._close_listener()
+        self.cancel()
+        await self._stop_incoming()
+        self.peers.clear()
+        self.incoming_queries.clear()
+        self._legacy_replies.clear()
+        self._legacy_searches.clear()
+        self._sequenced_replies.clear()
+        self._consumed_nearby_replies.clear()
+        self.responses.clear()
+        self.legacy_announcement = None
+        self.nearby_announcements.clear()
+        self._legacy_refresh_at = float('-inf')
+        self.engine.brand_hints.pop('Huawei', None)
+        self.engine.huawei_sender_at = None
+        self.local = None
+        if self.engine.discovering:
+            self.engine.publish_peers()
+
     async def run(self):
         self.loop = asyncio.get_running_loop()
         retry_delay = 1
@@ -1577,8 +1599,9 @@ class HuaweiRuntime:
                 try:
                     addresses = await asyncio.to_thread(interfaces)
                     current = next((a for a in addresses if a.interface == 'en0'), None)
-                    changed = (self.local is not None and current is not None and
-                               (self.local.address != current.address or self.local.network != current.network))
+                    if current is None and getattr(sys, '_androp_vendor_beta', False) is True:
+                        current = await asyncio.to_thread(huawei_wifi_link, addresses)
+                    changed = self.local is not None and self.local != current
                     opening = (self.engine.huawei_enabled and current is not None and not changed
                                and self.listener is None)
                     if opening:
@@ -1593,20 +1616,7 @@ class HuaweiRuntime:
                             self.emit('diagnostic', detail='huawei_runtime_stopped', phase='discovery',
                                       failure_kind='address_unavailable')
                             failure_reported = True
-                        self.emit('huawei_discovery', enabled=False)
-                        self._close_listener()
-                        await self._stop_incoming()
-                        if self.active or self.senders: self.cancel()
-                        self.peers.clear()
-                        self.incoming_queries.clear()
-                        self._legacy_replies.clear()
-                        self._legacy_searches.clear()
-                        self._sequenced_replies.clear()
-                        self._consumed_nearby_replies.clear()
-                        self.responses.clear()
-                        self.legacy_announcement = None
-                        self.nearby_announcements.clear()
-                        self.local = current
+                        await self._retire_discovery_link()
                         await asyncio.sleep(1)
                         continue
                     self.local = current
@@ -1615,7 +1625,8 @@ class HuaweiRuntime:
                         self.loop.add_reader(fd, self._accept_ready, self.listener)
                         self._reader_fd = fd
                     self.enabled = True
-                    self.emit('huawei_discovery', enabled=True)
+                    self.emit('huawei_discovery', enabled=True, interface=current.interface,
+                              address=current.address, netmask=str(current.network.netmask))
                     if not self.engine.busy and self.active is None:
                         self.announce()
                     if self.engine.discovering:
@@ -1631,12 +1642,17 @@ class HuaweiRuntime:
                     # already validated, unexpired route for the TCP source.
                     transient_poll = addresses is None and isinstance(
                         error, (BlockingIOError, InterruptedError, TimeoutError, subprocess.TimeoutExpired))
-                    self._close_listener(keep_queued=transient_poll)
+                    fallback = self.local is not None and self.local.interface != 'en0'
+                    if fallback:
+                        await self._retire_discovery_link()
+                    else:
+                        self._close_listener(keep_queued=transient_poll)
                     # Discovery is independent of an active outgoing transfer.
                     # A failed interface query must not kill its worker or approval.
                     if not failure_reported:
                         self.emit('diagnostic', detail='huawei_runtime_stopped', phase='discovery', **failure_fields(error))
-                        self.emit('huawei_discovery', enabled=False)
+                        if not fallback:
+                            self.emit('huawei_discovery', enabled=False)
                         failure_reported = True
                     await asyncio.sleep(retry_delay)
                     retry_delay = min(30, retry_delay * 2)

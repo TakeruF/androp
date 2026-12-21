@@ -52,6 +52,18 @@ def wifi_channel(interface):
         return None
 
 
+def huawei_wifi_link(links):
+    """Require one private, associated Wi-Fi link for Huawei's beta fallback."""
+    link = single_private_link(links)
+    if link is None or len(links) != 1:
+        return None
+    address = ipaddress.IPv4Address(link.address)
+    if (link.interface == 'en0' or address not in link.network
+            or address in (link.network.network_address, link.network.broadcast_address)):
+        return None
+    return link if wifi_channel(link.interface) is not None else None
+
+
 def private_ipv4(value):
     try:
         ip = ipaddress.ip_address(value)

@@ -1802,7 +1802,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             #endif
             // updateTransfer merges partial engine events with native state.
             // Record each progress observation once, after that merge.
-            if event != "transfer" { diagnostics.record(value) }
+            if event != "transfer" && event != "huawei_discovery" { diagnostics.record(value) }
             if event == "diagnostic", let detail = value["detail"] as? String,
                DiagnosticsStore.huaweiSendRoutes.contains(detail) { continue }
             #if XIAOMI_BETA
@@ -1877,7 +1877,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
             case "huawei_discovery":
-                if value["enabled"] as? Bool == true { huaweiLAN.start() } else { huaweiLAN.stop() }
+                huaweiLAN.updateDiscovery(value)
             case "huawei_datagram":
                 if let host = value["host"] as? String, let data = value["data"] as? String { huaweiLAN.send(host: host, encoded: data) }
             case "scan_status":
