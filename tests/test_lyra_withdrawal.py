@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import dns.exception
 import dns.flags
 import dns.message
 from dns.rdtypes.ANY.TXT import TXT
@@ -77,6 +78,27 @@ class LyraWithdrawalTests(unittest.TestCase):
                 other, = events(packet(rr), sender, link)
                 self.assertFalse(off.matches(other))
 
+    def test_same_interface_with_different_binding_is_a_separate_group(self):
+        on = packet(txt(name=b'Phone'))
+        off = packet(txt(share=SHARE_OFF))
+        original, = events(on)
+        old_withdrawal, = events(off)
+        for address, network in (('192.168.1.6', LINK.network),
+                                 (LINK.address, ipaddress.IPv4Network('192.168.1.0/25'))):
+            with self.subTest(address=address, network=network):
+                link = SimpleNamespace(address=address, network=network, interface=LINK.interface)
+                current, = events(on, link=link)
+                sibling, = events(packet(txt(name=b'Phone', medium=b'128')), link=link)
+                withdrawal, = events(off, link=link)
+                self.assertEqual((current.local_address, current.network), (address, network))
+                self.assertNotIn(address, repr(current))
+                self.assertEqual(current.peer_id, original.peer_id)
+                self.assertEqual(current.lyra_group, sibling.lyra_group)
+                self.assertNotEqual(current.lyra_group, original.lyra_group)
+                self.assertTrue(withdrawal.matches(current))
+                self.assertFalse(withdrawal.matches(original))
+                self.assertFalse(old_withdrawal.matches(current))
+
     def test_malformed_or_incomplete_txt_cannot_withdraw(self):
         bad_fields = (
             ('missing share', PORT), ('missing port', SHARE_OFF),
@@ -121,6 +143,13 @@ class LyraWithdrawalTests(unittest.TestCase):
         self.assertEqual((live.port, live.ttl), (6000, 120))
         self.assertFalse(withdrawal.matches(live))
 
+    def test_incomplete_or_mismatched_wire_ttls_drop_the_entire_packet(self):
+        raw = packet(txt(ttl=0), txt(port=6000))
+        for ttls in ((0,), (0, 120, 120), dns.exception.FormError()):
+            with self.subTest(ttls=ttls):
+                with patch('lyra_discovery._wire_txt_ttls', side_effect=[ttls]):
+                    self.assertEqual(events(raw), [])
+
     def test_conflicting_records_in_one_packet_cannot_withdraw(self):
         for negative in (txt(ttl=0), txt(share=SHARE_OFF)):
             for raw in (packet(negative, txt()), packet(txt(), additional=[negative])):
@@ -132,8 +161,9 @@ class LyraWithdrawalTests(unittest.TestCase):
 class LyraObserveWithdrawalTests(unittest.IsolatedAsyncioTestCase):
     async def test_callback_delivers_off_goodbye_and_renewed_advertisement(self):
         on = packet(txt(name=b'Phone'))
-        received = [(raw, SENDER) for raw in (on, packet(txt(share=SHARE_OFF)), on,
-                                               packet(txt(ttl=0)), on)]
+        goodbye_packet = packet(txt(ttl=0))
+        received = [(raw, SENDER) for raw in (on, goodbye_packet[:-1], packet(txt(share=SHARE_OFF)),
+                                               on, goodbye_packet, on)]
         delivered = []
         loop = asyncio.get_running_loop()
         with (patch('network_routes.interfaces', return_value=[LINK]),

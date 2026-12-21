@@ -33,6 +33,8 @@ class Candidate:
     kind: str = 'phone'
     lyra_group: str = ''
     _instance: bytes = field(default=b'', compare=False)
+    local_address: str | None = None
+    network: ipaddress.IPv4Network | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -45,9 +47,15 @@ class Withdrawal:
     kind: str
     medium: int
     port: int
+    local_address: str | None = None
+    network: ipaddress.IPv4Network | None = None
 
     def matches(self, candidate: Candidate) -> bool:
-        return _route_key(self) == _route_key(candidate)
+        if _route_key(self) != _route_key(candidate):
+            return False
+        # Legacy callers can omit the binding. Discovery always supplies it.
+        binding = (self.local_address, self.network)
+        return binding == (None, None) or binding == (candidate.local_address, candidate.network)
 
 
 def _route_key(advertisement):
@@ -121,7 +129,8 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdra
     kind = DEVICE_KINDS[body[2]]
     if ttl == 0 or not share:
         if withdrawals and encoded in (canonical, canonical.rstrip(b'=')):
-            return Withdrawal(instance, str(ip), link.interface, kind, int(medium), port)
+            return Withdrawal(instance, str(ip), link.interface, kind, int(medium), port,
+                              local_address=link.address, network=link.network)
         return None
 
     name = ''
@@ -137,10 +146,11 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses, *, withdra
     peer_id = 'lyra:' + hashlib.sha256(material).hexdigest()
     # The display key is process-local. Distinct advertised labels can render identically.
     group_material = b''.join((_GROUP_SALT, instance, ip.packed, body[2:3],
-                               interface, b'\0', label or b''))
+                               interface, b'\0', link.address.encode(), b'\0',
+                               str(link.network).encode(), b'\0', label or b''))
     group = hashlib.sha256(group_material).hexdigest()
     return Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group,
-                     _instance=instance)
+                     _instance=instance, local_address=link.address, network=link.network)
 
 
 def _is_lyra_txt(name, rdtype, rdclass):
@@ -192,8 +202,12 @@ def _advertisements(raw, sender, link, local_addresses):
     rrsets = list(_txt_rrsets(raw, sender, one_rr_per_rrset=True))
     if not rrsets:
         return
+    try:
+        rrsets_with_ttls = list(zip(rrsets, _wire_txt_ttls(raw), strict=True))
+    except (dns.exception.DNSException, ValueError):
+        return
     events = []
-    for rr, ttl in zip(rrsets, _wire_txt_ttls(raw), strict=True):
+    for rr, ttl in rrsets_with_ttls:
         for record in rr:
             event = _parse_txt(rr.name.labels[0], record.strings, ttl, sender, link,
                                local_addresses, withdrawals=True)
