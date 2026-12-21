@@ -116,7 +116,7 @@ class XiaomiAccountBuildTests(unittest.TestCase):
         for args, build, directory in [
                 ((), '100', 'anDrop.app'), (('--app-store',), '100', 'anDrop.app'),
                 (('--app-store', '--radio-lab'), '100', 'anDrop.app'),
-                (('--vendor-beta',), '14040', 'vendor-beta/anDrop Beta.app'),
+                (('--vendor-beta',), '14041', 'vendor-beta/anDrop Beta.app'),
                 (('--xiaomi-beta',), '14031', 'xiaomi-beta/anDrop Beta.app')]:
             with self.subTest(args=args):
                 env = {'ANDROP_BUNDLE_ID': 'example.lab'} if '--radio-lab' in args else {}
