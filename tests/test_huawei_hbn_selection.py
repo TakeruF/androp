@@ -40,7 +40,7 @@ class HbnSelection(unittest.TestCase):
         self.assertFalse(self.share.peers or self.share.incoming_queries or self.share.active)
         self.engine.approve_receive.assert_not_called()
         output = str(self.share.emit.call_args_list)
-        for value in ('fixture', ID, HOST):
+        for value in ('fixture', ID, ID.replace('A', 'B', 1), HOST):
             self.assertNotIn(value, output)
 
     def test_changed_id_on_unrequested_direct_response_quarantines_old_route(self):
@@ -73,6 +73,17 @@ class HbnSelection(unittest.TestCase):
         self.assertNotEqual(unrelated, MAIN)
         self.main(2, 'huawei_onehop_other', unrelated)
         self.main(3, 'huawei_onehop_mainctrl')
+
+    def test_unrelated_module_stays_other_in_every_route_state(self):
+        module = b'com.huawei.android.instantshare+hwshare'
+        unrelated = MAIN.replace(module, b'x' + module[1:])
+        self.assertNotEqual(unrelated, MAIN)
+        self.main(0, 'huawei_onehop_other', unrelated)
+        self.send(with_mid(announce(), 1), 1)
+        self.main(2, 'huawei_onehop_other', unrelated)
+        self.send(with_mid(direct(deviceId='other'), 2), 3)
+        self.main(4, 'huawei_onehop_other', unrelated)
+        self.main(5, 'huawei_onehop_mainctrl_conflict')
 
     def test_conflict_blocks_old_transport_receipt(self):
         self.send(with_mid(announce(), 1), 0)
