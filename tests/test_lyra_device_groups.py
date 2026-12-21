@@ -15,6 +15,7 @@ import dns.message
 import dns.rrset
 
 from engine import Engine, bu
+from lyra_control import ProtocolError
 from lyra_discovery import candidates
 from lyra_sender import send_selected
 
@@ -187,3 +188,26 @@ class LyraDeviceGroupsTests(unittest.IsolatedAsyncioTestCase):
             lan_socket.assert_not_called()
         self.assertEqual([e['state'] for e in self.transfer_events()],
                          ['preparing', 'failed', 'failed', 'failed'])
+
+    async def test_rejected_request_message_matches_device_kind_and_language(self):
+        phone = self.discover()
+        tablet = self.discover(kind=2)
+        channel = Mock(negotiate=AsyncMock(), open_service=AsyncMock())
+        express = Mock(send=AsyncMock(side_effect=ProtocolError('not_accepted')))
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('lyra_sender.interfaces', return_value=[LINK]),
+              patch('lyra_sender.lan_socket', return_value=nullcontext(Mock())),
+              patch('lyra_sender.Session', return_value=channel),
+              patch('lyra_sender.Express', return_value=express),
+              patch('lyra_sender.build_digest', return_value=b'fixture')):
+            path = Path(folder) / 'test.txt'
+            path.write_text('data')
+            for target, language, expected in (
+                    (phone, 0, 'Phone did not accept the request.'),
+                    (phone, 1, '手机未接受请求。'),
+                    (tablet, 0, 'Tablet did not accept the request.'),
+                    (tablet, 1, '平板未接受请求。')):
+                with self.subTest(kind=target.kind, language=language):
+                    with patch('engine.t', side_effect=lambda en, zh: (en, zh)[language]):
+                        await self.engine.send(target.peer_id, [str(path)])
+                    self.assertEqual(self.transfer_events()[-1]['detail'], expected)

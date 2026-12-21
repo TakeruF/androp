@@ -172,7 +172,10 @@ async def send_selected(engine, session, target, paths, translate):
         elif code == 'file_limit':
             detail = t('Choose up to 256 regular files with distinct names.', '请选择最多 256 个名称不同的普通文件。')
         elif code == 'not_accepted':
-            detail = t('Phone did not accept the request.', '手机未接受请求。')
+            if getattr(target, 'kind', 'phone') == 'tablet':
+                detail = t('Tablet did not accept the request.', '平板未接受请求。')
+            else:
+                detail = t('Phone did not accept the request.', '手机未接受请求。')
         else:
             detail = t('Lyra failed during ', 'Lyra 传输失败，阶段为 ') + phase
         engine.update(session, 'failed', detail=detail)
