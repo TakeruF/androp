@@ -11,6 +11,7 @@ import secrets
 import shutil
 import socket
 import tempfile
+import unicodedata
 import uuid
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -111,7 +112,7 @@ def _check_document_repeat(channel, offer, files, data, *, before_reply=False):
 
 @asynccontextmanager
 async def tcp_lane(link, host, exchange):
-    """Allocate one TCP lane on the same interface as the accepted UDP session."""
+    """Listen on the UDP session's interface and defer TCP accept for guests."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     writer = None
     try:
@@ -129,10 +130,10 @@ async def tcp_lane(link, host, exchange):
             async with asyncio.timeout(15):
                 for _ in range(8):
                     conn, addr = await asyncio.get_running_loop().sock_accept(sock)
-                    if addr[0] != host or conn.getsockname()[0] != link.address:
-                        conn.close()
-                        continue
                     try:
+                        if addr[0] != host or conn.getsockname()[0] != link.address:
+                            conn.close()
+                            continue
                         reader, writer = await asyncio.open_connection(sock=conn)
                     except BaseException:
                         conn.close()
@@ -141,9 +142,9 @@ async def tcp_lane(link, host, exchange):
                     return reader
                 raise ConnectionError('Unexpected file endpoint')
 
-        # PR #4 Inbox advertises TCP now, but accepts only after approval.
-        # A phone may wait for that reply before opening its stream.
-        yield (accept if isinstance(exchange.channel, GuestLane) else await accept()), AESGCM(key)
+        # PR #4 f964409 Inbox.transfer listens before the invitation and
+        # accepts after the approval reply. The backlog holds early connections.
+        yield (accept if exchange.guard is None else await accept()), AESGCM(key)
     finally:
         sock.close()
         if writer:
@@ -239,6 +240,7 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
         # pkgName must repeat the sender from the authenticated session.
         check(offer[10] == exchange.account_sender)
     request, _, remaining, total = manifest(offer)
+    single_guest = exchange.guard is None and len(remaining) == 1
     first = next(iter(remaining.values()))
     session.update(count=len(remaining), total=total)
     stage.trace.declaration('offer', first.mime if len(remaining) == 1 else '*/*')
@@ -304,7 +306,8 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
         stage('lyra_stream')
         check(not early_repeat)
         exchange.check_stop(request)
-        if guest_lane:
+        # Guest TCP accept shares the control reader that watches for withdrawal.
+        if callable(reader):
             connecting = asyncio.create_task(reader())
             try:
                 await asyncio.wait((connecting, exchange.pending), return_when=asyncio.FIRST_COMPLETED)
@@ -328,7 +331,12 @@ async def receive_files(engine, session, exchange, reader, cipher, stage, saved,
             check(size in (item.size, 2**64 - 1))
             # The manifest supplies the only filename ever used on disk.
             if 4 in data:
-                check(value(data, 4) in (b'', item.name.encode()))
+                stream_name = value(data, 4)
+                if stream_name not in (b'', item.name.encode()):
+                    check(single_guest)
+                    name = stream_name.decode()
+                    valid_name(name)
+                    check(unicodedata.normalize('NFC', name) == unicodedata.normalize('NFC', item.name))
             if repeated and not items:
                 # Consent can be withdrawn while we wait for this header.
                 await verify()
