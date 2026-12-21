@@ -16,6 +16,7 @@ import vendor_lan
 from lyra_discovery import LyraWLAN
 from lyra_receive import LyraReceiver
 from network_routes import LANAddress, single_private_link, unique_link_source
+from lyra_test_clock import advancing_clock
 
 
 class BuildIsolation(unittest.TestCase):
@@ -197,13 +198,14 @@ class XiaomiBeta(unittest.IsolatedAsyncioTestCase):
         with patch.object(vendor_lan, 'interfaces', return_value=[link]), \
                 patch.object(vendor_lan, 'listener', return_value=MagicMock()), \
                 patch.object(asyncio.get_running_loop(), 'sock_recvfrom', silent), \
-                patch.object(vendor_lan, '_query_lyra', side_effect=PermissionError) as query:
-            events = await vendor_lan.observe(.02, families=('lyra',), active_lyra=True)
+                patch.object(vendor_lan, '_query_lyra', side_effect=PermissionError) as query, \
+                advancing_clock():
+            events = await asyncio.wait_for(vendor_lan.observe(.02, families=('lyra',), active_lyra=True), 1)
             self.assertIn('lan_lyra_listening', events)
             self.assertIn('lan_lyra_partial_denied', events)
             self.assertNotIn('lan_lyra_search', events)
             query.side_effect = None
-            events = await vendor_lan.observe(.02, families=('lyra',), active_lyra=True)
+            events = await asyncio.wait_for(vendor_lan.observe(.02, families=('lyra',), active_lyra=True), 1)
             self.assertEqual(events, ['lan_lyra_listening', 'lan_lyra_search'])
 
     async def test_transient_listener_error_retries_without_exposing_details(self):

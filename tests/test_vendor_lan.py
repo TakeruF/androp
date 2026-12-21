@@ -9,6 +9,7 @@ from network_routes import LANAddress
 import vendor_lan
 from vendor_lan import LinkLocal, observe, vivo_search
 from lyra_discovery import LYRA_PTR_QUERIES, LyraWLAN
+from lyra_test_clock import advancing_clock
 
 VIVO = (b'M-SEARCH * HTTP/1.1\r\nHOST:239.255.255.250:2200\r\n'
         b'MAN:"ssdp:discover"\r\nST:vivo_connect\r\nMX:5\r\n\r\n')
@@ -217,13 +218,15 @@ en3: flags=8863<UP,RUNNING>
         events, found = [], Mock()
         options = dict(families=['lyra'], on_lyra=found, on_result=events.append)
         with patch.object(sys, '_androp_xiaomi_beta', True, create=True), \
-                patch('vendor_lan._query_lyra') as query:
-            passive = await self.observe_packets([LAN, LINK], packets, **options)
+                patch('vendor_lan._query_lyra') as query, \
+                advancing_clock():
+            passive = await asyncio.wait_for(self.observe_packets([LAN, LINK], packets, **options), 1)
             query.assert_not_awaited()
             self.assertCountEqual(passive, ['lan_lyra_share_wlan', 'lan_lyra_ipv6_share_wlan',
                                             'lan_lyra_share_service'])
             events.clear()
-            result = await self.observe_packets([LAN, LINK], packets, active_lyra=True, **options)
+            result = await asyncio.wait_for(
+                self.observe_packets([LAN, LINK], packets, active_lyra=True, **options), 1)
         found.assert_not_called()
         self.assertCountEqual(events, result)
         self.assertCountEqual(result, [*passive, 'lan_lyra_listening', 'lan_lyra_search',
