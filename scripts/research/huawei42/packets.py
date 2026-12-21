@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Generate three datagrams in memory using the shipping Python encoder."""
+import importlib.util
 import json
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -23,4 +25,41 @@ for label, discovering, broadcast in [('publish', False, True), ('reply', False,
             or ('coapUri' in fields) != discovering or raw[-1] != 0):
         raise RuntimeError(label)
     packets[label] = fields
+
+if len(sys.argv) > 2:
+    raise SystemExit('usage: packets.py [public-reference]')
+if len(sys.argv) == 2:
+    # These are the public parser's objects, not a reconstruction of reservedInfo.
+    spec = importlib.util.spec_from_file_location(
+        'huawei42_discovery_reply', Path(__file__).resolve().parent / 'discovery' / 'reply.py')
+    reply = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reply)
+
+    reference = sys.argv[1]
+    sys.addaudithook(reply.offline)
+    reply.ID = 'A1B2C3D4E5F6'  # Synthetic; same 12-character shape as the app's ID.
+    cases = {'unicode': '試験用 Mac', 'unicode-limit': 'あ' * 21 + '終'}
+    packets['public_reference'] = {}
+    for label, name in cases.items():
+        reply.NAME = name
+        payload, fields = reply.mac_reply()
+        row = reply.probe(reference, payload)
+        found = row['found']
+        expected_name = name.encode('utf-8')[:63].decode('utf-8', errors='ignore')
+        assert row['stored'] == 1 and row['report'] == row['serialize'] == 0
+        assert found is not None and found == row['listed']
+        assert found['name'] == fields['devicename'] == expected_name
+        assert json.loads(found['deviceId']) == {'UDID': reply.ID}
+        assert (found['deviceType'], found['mode'], found['businessType'], found['capabilities']) == (12, 10, 0, [256])
+        assert found['reservedInfo']['wifiIpAddr'] == fields['wlanIp']
+        assert found['reservedInfo']['extendServiceData'] == fields['extendServiceData']
+        packets['public_reference'][label] = found
+        if label == 'unicode':
+            missing = {k: v for k, v in fields.items() if k != 'extendServiceData'}
+            negative = reply.probe(reference, json.dumps(missing, ensure_ascii=False,
+                                   separators=(',', ':')).encode() + b'\0')
+            assert negative['stored'] == 1 and negative['report'] == negative['serialize'] == 0
+            assert negative['found'] == negative['listed'] and negative['found'] is not None
+            assert 'extendServiceData' not in negative['found']['reservedInfo']
+            packets['public_reference']['missing-extension'] = negative['found']
 print(json.dumps(packets, ensure_ascii=False))

@@ -16,11 +16,19 @@ public final class Probe extends Activity {
 
     private void check(String label, JSONObject packet, String extension, boolean localGood,
                        boolean withIp, String expected) throws Exception {
+        check(label, packet, extension, localGood, withIp, expected, null);
+    }
+
+    private void check(String label, JSONObject packet, String extension, boolean localGood,
+                       boolean withIp, String expected, JSONObject parsedReserved) throws Exception {
         // Reproduce only the native adapter's boundary. The guest has no Wi-Fi or LAN.
-        JSONObject info = new JSONObject();
-        if (withIp) info.put("wifiIpAddr", packet.getString("wlanIp"));
-        if (extension != null && extension.getBytes(StandardCharsets.UTF_8).length < 128) {
-            info.put("extendServiceData", extension);
+        JSONObject info = parsedReserved;
+        if (info == null) {
+            info = new JSONObject();
+            if (withIp) info.put("wifiIpAddr", packet.getString("wlanIp"));
+            if (extension != null && extension.getBytes(StandardCharsets.UTF_8).length < 128) {
+                info.put("extendServiceData", extension);
+            }
         }
         Class<?> fields = Class.forName(BASE + "discstructure.CoapFieldStructure");
         Class<?> base = Class.forName(BASE + "discstructure.DiscStructure");
@@ -134,6 +142,21 @@ public final class Probe extends Activity {
         check("rssi-64", p, extension + ",rssi:-64", true, true, "coap-pc");
         check("unknown-rssi", p, extension + ",rssi:-127", true, true, "coap-pc");
         results.append("roles=").append(reused ? "same" : "changed").append('\n');
+
+        if (packets.has("public_reference")) {
+            JSONObject cases = packets.getJSONObject("public_reference");
+            for (String label : new String[]{"unicode", "unicode-limit", "missing-extension"}) {
+                JSONObject found = cases.getJSONObject(label);
+                JSONObject reserved = found.getJSONObject("reservedInfo");
+                JSONObject adapter = new JSONObject();
+                adapter.put("wlanIp", reserved.getString("wifiIpAddr"));
+                adapter.put("devicename", found.getString("name"));
+                adapter.put("deviceId", found.getString("deviceId"));
+                adapter.put("type", found.getInt("deviceType"));
+                check("public-" + label, adapter, null, true, true,
+                        "missing-extension".equals(label) ? "json" : "coap-pc", reserved);
+            }
+        }
 
         // Use the post-control baseline. Missing input and rotation are separate trials.
         Object prior = lookup(key);

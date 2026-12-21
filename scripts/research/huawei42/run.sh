@@ -29,7 +29,11 @@ jar="$ANDROID_HOME/cmdline-tools/latest/lib/apkanalyzer-classpath.jar"
 tools="$ANDROID_HOME/build-tools/36.0.0"
 platform="$ANDROID_HOME/platforms/android-36/android.jar"
 javac -cp "$jar" -d . "$here/Select.java"
-PYTHONPATH="$root/Sources" "$root/build/sandbox-venv/bin/python" -B "$here/packets.py" > assets/packets.json
+if [[ -n "${HUAWEI_PUBLIC_REFERENCE:-}" ]]; then
+    PYTHONPATH="$root/tests:$root/Sources" "${HUAWEI_PYTHON:-$root/build/sandbox-venv/bin/python}" -B "$here/packets.py" "$HUAWEI_PUBLIC_REFERENCE" > assets/packets.json
+else
+    PYTHONPATH="$root/tests:$root/Sources" "${HUAWEI_PYTHON:-$root/build/sandbox-venv/bin/python}" -B "$here/packets.py" > assets/packets.json
+fi
 javac --release 11 -cp "$platform" -d classes "$here"/guest/*.java
 jar cf guest.jar -C classes .
 "$tools/d8" --lib "$platform" --min-api 33 --output . guest.jar
