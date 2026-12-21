@@ -124,8 +124,8 @@ class Express:
     async def post(self, data):
         await self.write(1, struct.pack('!IBBHHH', self.channel, 0x82, 0x38, len(data)+8, 0, 1) + data)
 
-    async def receipt(self, kind, serial, task=None):
-        event = await self.event(2, 40)
+    async def receipt(self, kind, serial, task=None, *, timeout=40):
+        event = await self.event(2, timeout)
         if task is not None:
             require(value(event, 2, 1) == b'\0', 'multipart')
         response = fields(value(event, 1, 5))
@@ -254,5 +254,7 @@ class Express:
                 done += file.size
             stage('confirming')
             await self.post(business(2, 7, message((1, 2), (2, task))))
-            await self.receipt(8, 2, task)
+            # Allow time for the receiver to save the batch, with a five-minute ceiling.
+            receipt_timeout = min(300, 60 + done / (16 * 1024 * 1024))
+            await self.receipt(8, 2, task, timeout=receipt_timeout)
             stage('complete')

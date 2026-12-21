@@ -40,6 +40,7 @@ class FakePhone:
         self.client.channel = 1
         self.client.start = AsyncMock(return_value=(self.cipher, lanes, 5001))
         self.client.event = self.event
+        self.stage = Mock()
         self.writers = [Mock(drain=AsyncMock()) for _ in range(lanes)]
         for index, writer in enumerate(self.writers):
             writer.write.side_effect = lambda data, lane=index: self.block(lane, data)
@@ -96,7 +97,7 @@ class FakePhone:
         with (patch('lyra_express.batch_task', return_value=TASK),
               patch('asyncio.open_connection', self.connect),
               patch.object(asyncio.get_running_loop(), 'sock_recv', AsyncMock(return_value=b'ack'))):
-            await self.client.send_batch(files, APP_ID, Mock(), progress)
+            await self.client.send_batch(files, APP_ID, self.stage, progress)
 
 
 class MultiSenderTests(unittest.IsolatedAsyncioTestCase):
@@ -168,6 +169,33 @@ class MultiSenderTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ProtocolError, error) if error else nullcontext():
                     await phone.send(files)
                 self.assertEqual(phone.steps[-2:], ['completion', 'receipt'])
+                phone.writers[0].close.assert_called_once()
+
+    async def test_final_receipt_can_arrive_after_forty_seconds_but_is_required(self):
+        files, total = batch_sources([self.file('a.pdf', b'pdf'), self.file('b.jpg', b'photo')])
+        for receipt_after in (45, None):
+            with self.subTest(receipt_after=receipt_after):
+                phone = FakePhone(self)
+                receipt_waits = []
+
+                async def event(kind, timeout=8):
+                    if kind == 2:
+                        receipt_waits.append(timeout)
+                        if phone.stream and (receipt_after is None or receipt_after > timeout):
+                            raise TimeoutError
+                    return await phone.event(kind, timeout)
+
+                phone.client.event = event
+                if receipt_after is None:
+                    with self.assertRaises(TimeoutError):
+                        await phone.send(files)
+                    self.assertEqual(phone.steps[-1], 'completion')
+                    self.assertEqual(phone.stage.call_args, call('confirming'))
+                else:
+                    await phone.send(files)
+                    self.assertEqual(phone.steps[-2:], ['completion', 'receipt'])
+                    self.assertEqual(phone.stage.call_args, call('complete'))
+                self.assertEqual(receipt_waits, [40, 60 + total / (16 * 1024 * 1024)])
                 phone.writers[0].close.assert_called_once()
 
     async def test_replaced_pending_file_prevents_completion(self):
