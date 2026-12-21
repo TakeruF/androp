@@ -77,11 +77,11 @@ class HuaweiOneHopEntryTests(unittest.TestCase):
             return gate.receive(host, LOCAL.address, header, frame, now)
 
         main = b'{"rev":"MainCtrl","payload":"opaque","iv":"opaque"}'
-        self.assertEqual(receive(main), ('huawei_onehop_other', None))
+        self.assertEqual(receive(main), ('huawei_onehop_mainctrl_no_route', None))
         gate.observe(HOST, wire.route_id(HOST, ID), 0)
         self.assertEqual(receive(main), ('huawei_onehop_mainctrl', None))
-        self.assertEqual(receive(main, identity='different'), ('huawei_onehop_other', None))
-        self.assertEqual(receive(main, host='192.0.2.12'), ('huawei_onehop_other', None))
+        self.assertEqual(receive(main, identity='different'), ('huawei_onehop_mainctrl_id_mismatch', None))
+        self.assertEqual(receive(main, host='192.0.2.12'), ('huawei_onehop_mainctrl_no_route', None))
         self.assertEqual(receive(main, module='another'), ('huawei_onehop_other', None))
         for invalid in (b'{"rev":"MainCtrl","payload":""}',
                         b'{"rev":"MainCtrl","payload":false}',
@@ -90,11 +90,51 @@ class HuaweiOneHopEntryTests(unittest.TestCase):
             self.assertEqual(receive(invalid), ('huawei_onehop_invalid', None))
         self.assertEqual(receive(b'{"rev":"Other","payload":"a"}'),
                          ('huawei_onehop_other', None))
-        self.assertEqual(receive(main, now=10), ('huawei_onehop_other', None))
+        self.assertEqual(receive(main, now=10), ('huawei_onehop_mainctrl_no_route', None))
         self.assertFalse(gate._received)
         gate.observe(HOST, wire.route_id(HOST, ID), 11)
         gate.observe(HOST, wire.route_id(HOST, 'different'), 11)
-        self.assertEqual(receive(main, now=11), ('huawei_onehop_other', None))
+        self.assertEqual(receive(main, now=11), ('huawei_onehop_mainctrl_conflict', None))
+
+    def test_mainctrl_no_route_and_mismatch_while_picker_closed(self):
+        self.assertFalse(self.engine.discovering)
+        main = service_post(b'{"rev":"MainCtrl","payload":"fixture-private"}', 10)
+        self.assertEqual(self.dispatch(main), [])
+        self.assert_diagnostic('huawei_onehop_mainctrl_no_route')
+        self.assert_no_transfer()
+        self.share._onehop.observe(HOST, wire.route_id(HOST, 'different'), 10)
+        self.assertEqual(self.dispatch(main), [])
+        self.assert_diagnostic('huawei_onehop_mainctrl_id_mismatch')
+        self.share._onehop.observe(HOST, wire.route_id(HOST, ID), 10)
+        self.assertEqual(self.dispatch(main), [])
+        self.assert_diagnostic('huawei_onehop_mainctrl_conflict')
+        self.assertNotIn('fixture-private', str(self.share.emit.call_args_list))
+        self.assertNotIn(ID, str(self.share.emit.call_args_list))
+        self.assertNotIn(HOST, str(self.share.emit.call_args_list))
+        self.assert_no_transfer()
+
+    def test_mainctrl_does_not_refresh_or_expand_route_table(self):
+        gate = wire.Receiver(10)
+        main = wire.encode_frame(wire.SHARE, ID, b'{"rev":"MainCtrl","payload":"fixture"}')
+        header = b'\x40\x02\x00\x01'
+        gate.observe(HOST, wire.route_id(HOST, ID), 0)
+        before = dict(gate._routes)
+        for now in (1, 9.999):
+            self.assertEqual(gate.receive(HOST, LOCAL.address, header, main, now),
+                             ('huawei_onehop_mainctrl', None))
+            self.assertEqual(gate._routes, before)
+            self.assertFalse(gate._received)
+        self.assertEqual(gate.receive(HOST, LOCAL.address, header, main, 10),
+                         ('huawei_onehop_mainctrl_no_route', None))
+        self.assertFalse(gate._routes)
+        for n in range(64):
+            host = f'192.0.2.{n + 1}'
+            gate.observe(host, wire.route_id(host, ID), 11)
+        before = dict(gate._routes)
+        self.assertEqual(gate.receive(HOST, LOCAL.address, header, main, 12),
+                         ('huawei_onehop_mainctrl_no_route', None))
+        self.assertEqual(gate._routes, before)
+        self.assertFalse(gate._received)
 
     def test_mainctrl_duplicate_diagnostic_is_limited_and_opaque(self):
         self.dispatch(announce())

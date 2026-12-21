@@ -304,9 +304,13 @@ class Receiver:
             # This only identifies the outer component, not a connection.
             self._expire(now)
             observation = self._routes.get(host)
-            if observation is not None and observation[0] == route_id(host, identity):
-                return 'huawei_onehop_mainctrl', None
-            return 'huawei_onehop_other', None
+            if observation is None:
+                return 'huawei_onehop_mainctrl_no_route', None
+            if observation[0] is None:
+                return 'huawei_onehop_mainctrl_conflict', None
+            if observation[0] != route_id(host, identity):
+                return 'huawei_onehop_mainctrl_id_mismatch', None
+            return 'huawei_onehop_mainctrl', None
         except _OtherReceiver:
             return 'huawei_onehop_other', None
         except ValueError:

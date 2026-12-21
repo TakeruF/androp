@@ -420,7 +420,7 @@ class HbnDiscovery(unittest.TestCase):
         self.assertEqual(self.deliver(query), [])
         main = service_post(b'{"rev":"MainCtrl","payload":"fixture"}', 71)
         self.assertEqual(self.deliver(main, '192.168.30.4'), [])
-        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_other', phase='discovery')
+        self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_mainctrl_no_route', phase='discovery')
         self.assertEqual(self.deliver(main), [])
         self.share.emit.assert_any_call('diagnostic', detail='huawei_onehop_mainctrl', phase='discovery')
         self.assertEqual(self.deliver(start), [(HOST, b'\x60\x41' + start[2:4])])

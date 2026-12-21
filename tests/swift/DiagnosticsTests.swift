@@ -834,6 +834,7 @@ import Testing
            "huawei_service_msg_seen", "huawei_summary_no_port",
            "huawei_onehop_invalid", "huawei_onehop_other", "huawei_onehop_unmatched", "huawei_onehop_repeated",
            "huawei_onehop_limited", "huawei_onehop_mainctrl",
+           "huawei_onehop_mainctrl_no_route", "huawei_onehop_mainctrl_id_mismatch", "huawei_onehop_mainctrl_conflict",
            "huawei_onehop_protected", "huawei_onehop_start", "huawei_onehop_reply", "huawei_onehop_receipt"]
     for code in codes + ["honor_native_private"] {
         store.record(fields.merging(["event": "diagnostic", "detail": code, "phase": "discovery"]) { _, v in v })

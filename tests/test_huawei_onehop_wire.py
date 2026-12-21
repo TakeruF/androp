@@ -12,12 +12,12 @@ from test_huawei_hbn_discovery import direct
 from test_huawei_onehop import ID, START, announce
 
 REFERENCE = Path(__file__).resolve().parents[1] / 'scripts/research/huawei42/reference'
-T2STACK = os.environ.get('HUAWEI_T2STACK')
+T2STACK = os.environ.get('HUAWEI_T2STACK') or os.environ.get('HBN_T2STACK')
 SHARE = 'com.huawei.android.instantshare+hwshare'
 MAIN = b'{"rev":"MainCtrl","payload":"fixture"}'
 
 
-@unittest.skipUnless(T2STACK, 'set HUAWEI_T2STACK to the pinned local public source')
+@unittest.skipUnless(T2STACK, 'set HUAWEI_T2STACK or HBN_T2STACK to the pinned local public source')
 class OneHopWire(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -50,6 +50,9 @@ class OneHopWire(unittest.TestCase):
         self.assertFalse(self.share.incoming_queries)
         self.assertIsNone(self.share.active)
         self.assertFalse(self.engine.busy)
+        diagnostic_output = str([c for c in self.share.emit.call_args_list if c.args == ('diagnostic',)])
+        for value in ('fixture', ID, HOST):
+            self.assertNotIn(value, diagnostic_output)
         return diagnostics, replies
 
     def exchange_wire(self, body, module=SHARE, identity=ID):
@@ -89,8 +92,30 @@ class OneHopWire(unittest.TestCase):
         packet, port, _ = self.exchange_wire(MAIN)
         diagnostics, replies = self.deliver(packet, port)
         self.assertIn('huawei_service_msg_seen', diagnostics)
-        self.assertIn('huawei_onehop_other', diagnostics)
+        self.assertEqual(diagnostics, {'huawei_service_msg_seen', 'huawei_onehop_mainctrl_no_route'})
         self.assertFalse(replies)
+
+    def test_mainctrl_identity_mismatch_has_no_receipt(self):
+        self.deliver(announce(), destination=str(LOCAL.network.broadcast_address))
+        packet, port, _ = self.exchange_wire(MAIN, identity='different')
+        diagnostics, replies = self.deliver(packet, port)
+        self.assertEqual(diagnostics, {'huawei_service_msg_seen', 'huawei_onehop_mainctrl_id_mismatch'})
+        self.assertEqual(replies, [])
+
+    def test_mainctrl_conflict_has_no_receipt(self):
+        self.deliver(announce(), destination=str(LOCAL.network.broadcast_address))
+        self.deliver(direct(deviceId='different'))
+        packet, port, _ = self.exchange_wire(MAIN)
+        diagnostics, replies = self.deliver(packet, port)
+        self.assertEqual(diagnostics, {'huawei_service_msg_seen', 'huawei_onehop_mainctrl_conflict'})
+        self.assertEqual(replies, [])
+
+    def test_unrelated_module_keeps_other_classification(self):
+        self.deliver(announce(), destination=str(LOCAL.network.broadcast_address))
+        packet, port, _ = self.exchange_wire(MAIN, module='other.module')
+        diagnostics, replies = self.deliver(packet, port)
+        self.assertEqual(diagnostics, {'huawei_service_msg_seen', 'huawei_onehop_other'})
+        self.assertEqual(replies, [])
 
     def test_maximum_public_binary_frame_is_recognized_before_dispatch(self):
         body = bytes(range(256)) * 2
