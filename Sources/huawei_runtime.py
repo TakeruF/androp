@@ -257,6 +257,14 @@ class _OneHopReceiver(onehop.Receiver):
         return (self._routes.get(host, (None,))[0] == route
                 and self._public_routes.get(host, (None,))[0] == route)
 
+    def quarantine_conflict(self, host, route, now):
+        # An unsolicited response cannot create or refresh a route. A different
+        # ID on an already observed host can only invalidate the old match.
+        self._expire(now)
+        current = self._routes.get(host)
+        if current is not None and current[0] != route:
+            self.observe(host, route, now)
+
     def close_picker(self):
         # Restore only the original public timestamps. Closing the picker
         # cannot end a two-ID quarantine or allow a repeated message ID.
@@ -913,10 +921,11 @@ class HuaweiRuntime:
         except _DiscoveryObservation as observation:
             host = obj['host']
             now = time.monotonic()
+            hbn_repeat = False
             if shape is not None:
                 self.sync_nearby_visibility()
                 if observation.hbn and observation.route is not None:
-                    self._observe_hbn_discovery(data, host, now)
+                    hbn_repeat = self._observe_hbn_discovery(data, host, now)
             if observation.query:
                 query, repeated = self._share_discovery(data, now)
                 if repeated and query.query_host != host:
@@ -968,6 +977,8 @@ class HuaweiRuntime:
                 self._onehop_hint = (self.engine.picker_token, now)
                 if changed:
                     self.engine.publish_peers()
+            elif observation.hbn and observation.route and not hbn_repeat:
+                self._onehop.quarantine_conflict(host, observation.route, now)
             if observation.service:
                 code, receipt = self._onehop.receive(host, self.local.address, *observation.service, now)
                 self._nearby_fact(code, now)
@@ -1772,10 +1783,12 @@ class HuaweiRuntime:
         key = hashlib.sha256(data).digest()
         self._hbn_discoveries = history = {
             k: entry for k, entry in history.items() if 0 <= now - entry[1] < PEER_LIFETIME}
+        repeated = key in history
         if key not in history:
             if len(history) >= 64:
                 history.pop(next(iter(history)))
             history[key] = (host if self._may_publish_nearby() else None, now)
+        return repeated
 
     def _has_hbn_discovery(self, host):
         # Only correlate the two transport sources for diagnostics. The UDP
