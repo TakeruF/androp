@@ -2,6 +2,21 @@
 
 [简体中文](testing.md) · English
 
+## 2026-12-21 · Multi-vendor beta 1.4.0 (14043)
+
+This development build comes from `1c53046`. It is locally signed and has no Apple notarization. The table separates earlier phone tests from the offline checks for this build. [Test and log attachment instructions in Chinese](../scripts/research/connect-lab/beta.zh-CN.md)
+
+| Phone and sharing feature | Verified | Limitations |
+|---|---|---|
+| OPPO Share, OnePlus and realme | Earlier OPPO transfers used physical devices. Simulated Bluetooth tests covered retry after cancellation. A throttled 100 MB transfer on the Mac matched byte for byte and returned a receipt. | The campus Wi-Fi failure did not recur locally. OnePlus and realme still need checks by model and region. |
+| [Huawei Share on HarmonyOS 7](../scripts/research/huawei42/hbn-discovery.md) | A Pura 70 and build 14036 exchanged a 13-byte file in both directions. The Mac received it again after the sender window closed and an idle period elapsed. | The devices had communicated before. First pairing and a device retest of 14043 remain open. |
+| [Huawei Share on HarmonyOS 4.2 and earlier](../scripts/research/huawei42/README.md) | Isolated tests ran parts of the 4.2 code to look up a candidate and construct connection arguments. | With only an unsequenced discovery response, the Mac cannot establish the first OneHop session or transfer files. Earlier versions remain unverified. |
+| [vivo / iQOO](../scripts/research/vivo-pc-guest.md) | Virtual Android tests replayed phone-to-Mac requests and files, covering saving, rejection and interruption. | The connection-request-only option on Mac sends no files. Both directions need physical device tests. |
+| [HONOR Share](../scripts/research/honor-pc-14027.md) | The Mac recognizes some initial requests. Simulated tests covered expiry and renewed approval. | The initial authentication needed for transfer remains incomplete. |
+| Xiaomi Share / Redmi | This build includes LAN send and receive controls. | Earlier device tests reported discovery or sending failures. No verified round trip on this build. |
+
+For 14043, 2,393 Python tests passed and one skipped because the pinned Xiaomi Mac SDK was unavailable. All 166 Swift tests passed. Checks on the unpacked app covered signatures, sandboxing, the receive listener and 20 code and constant comparisons in the bundled engine.
+
 ## 2026-11-17: Public 1.3.7 original-file batches and update installation
 
 Published [1.3.7](https://github.com/TakeruF/androp/releases/tag/v1.3.7), build 13700, from tag commit `05fc0c7`. The original-file batch implementation passes 325 Python tests, 55 Swift tests and the production AppModel regression. A complete engine rebuild was used: the bundled engine, Huawei runtime and motion-photo code match source, as do all five packaged Huawei scripts.
