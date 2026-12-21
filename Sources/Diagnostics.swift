@@ -132,6 +132,7 @@ final class DiagnosticsStore {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]; return encoder
     }()
     static let states: Set<String> = ["preparing", "waiting", "verifying", "connecting", "request", "transferring", "confirming", "complete", "failed", "declined", "cancelled"]
+    nonisolated static let terminalStates: Set<String> = ["complete", "failed", "declined", "cancelled"]
     static let trialCodes: Set<String> = [
         "nearby_scanning", "nearby_scan_failed", "nearby_choose", "nearby_none", "nearby_incomplete",
         "nearby_changed", "nearby_no_name", "nearby_not_connectable", "nearby_expired", "nearby_duplicate",
@@ -487,7 +488,18 @@ final class DiagnosticsStore {
     func record(_ value: [String: Any], uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard let entry = Self.sanitized(value) else { return }
         if entry.event == "diagnostic" && entry.code == nil { return }
+        if entry.event == "transfer", let id = entry.transfer, let state = entry.state,
+           Self.terminalStates.contains(state), isRepeatedTerminal(entry, id: id) { return }
         append(entry, raw: value, uptime: uptime)
+    }
+    private func isRepeatedTerminal(_ entry: Event, id: String) -> Bool {
+        let recent = events.last { $0.transfer == id && $0.event == "transfer" }
+        let previous = recent ?? savedSnapshot(id)?.events.last(where: { $0.transfer == id && $0.event == "transfer" })
+        guard let previous, previous.run == run, previous.state == entry.state,
+              previous.direction == entry.direction else { return false }
+        // A detail-only UI update can repeat a failed state after the clock
+        // was closed. Preserve the first terminal event and its snapshot.
+        return (pending[id] ?? []).allSatisfy { Self.isFollowUp($0, after: previous, direction: entry.direction) }
     }
     func observeHost(_ state: HostState, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard hostState != state else { return }
@@ -563,6 +575,11 @@ final class DiagnosticsStore {
     func recordContext(id: String, direction: String, state: String, filenames: [String], count: Int, allTypesKnown: Bool, brand: String?, kind: String?, apps: [RunningApp],
                        savedCount: Int? = nil) {
         guard let id = Self.transferID(id) else { return }
+        let terminal = Self.terminalStates.contains(state)
+        if terminal {
+            // A coalesced terminal update has no new operation to freeze.
+            guard let end = pending[id]?.last, end.event == "transfer", end.state == state else { return }
+        }
         let types = Array(Set(filenames.map(Self.fileType))).sorted()
         let uniqueApps = Array(Set(apps)).sorted { ($0.bundleID ?? "", $0.name) < ($1.bundleID ?? "", $1.name) }
         let brands: Set<String> = ["Apple", "OPPO", "OnePlus", "realme", "Xiaomi", "Redmi", "REDMI", "POCO", "vivo", "iQOO", "JOVI", "HONOR", "Huawei", "HUAWEI", "Meizu", "ZTE", "Nubia", "Lenovo", "Samsung"]
@@ -583,7 +600,7 @@ final class DiagnosticsStore {
         contexts[id]?.savedCount = nil
         if brands.contains(brand ?? "") { contexts[id]?.peerBrand = brand! }
         if ["phone", "tablet", "computer"].contains(kind ?? "") { contexts[id]?.peerKind = kind! }
-        guard ["failed", "complete", "declined", "cancelled"].contains(state) else { return }
+        guard terminal else { return }
         clocks.removeValue(forKey: id)
         let related = pending.removeValue(forKey: id) ?? events.filter { $0.transfer == id }
         let nearby = surroundings.removeValue(forKey: id)
@@ -770,7 +787,7 @@ final class DiagnosticsStore {
         if feedback {
             report.formatVersion = 3
             func terminal(_ item: Event) -> Bool {
-                item.event == "transfer" && ["complete", "failed", "declined", "cancelled"].contains(item.state)
+                item.event == "transfer" && Self.terminalStates.contains(item.state ?? "")
             }
             // A reused ID may still have a snapshot of a different operation.
             // Detect aliases before requiring the store's canonical UUID form.

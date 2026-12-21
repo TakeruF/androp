@@ -246,7 +246,7 @@ extension DiagnosticsStore {
 
         init?(context: Context, events: [Event]) {
             guard let end = events.last(where: { $0.event == "transfer" }),
-                  let state = end.state, ["complete", "failed", "declined", "cancelled"].contains(state),
+                  let state = end.state, DiagnosticsStore.terminalStates.contains(state),
                   events.allSatisfy({ $0.transfer == context.transfer }) else { return nil }
             transfer = context.transfer
             direction = context.direction
@@ -269,13 +269,33 @@ extension DiagnosticsStore {
             let lan = events.last { $0.lanStep != nil }
             lastStep = lan?.lanStep
             lastOutcome = lan?.lanOutcome
-            let failure = state == "failed" ? events.last {
-                $0.failureKind != nil || $0.code?.hasSuffix("_failed") == true ||
-                $0.code == "engine_stopped" || $0.code == "send_idle_timeout"
-            } : nil
+            let failure = state == "failed" ? Self.finalFailure(in: events) : nil
             failurePhase = failure?.phase ?? failure?.lanStep
             failureCode = failure?.code
             failureKind = failure?.failureKind
+        }
+
+        private static func finalFailure(in events: [Event]) -> Event? {
+            guard let index = events.lastIndex(where: {
+                $0.failureKind != nil || $0.code?.hasSuffix("_failed") == true ||
+                $0.code == "engine_stopped" || $0.code == "send_idle_timeout"
+            }) else { return nil }
+            let summary = events[index]
+            guard let detail = events[..<index].last, detail.event == "diagnostic" else { return summary }
+            // The engine emits a general timeout after the dedicated idle timeout.
+            if summary.code == "send_failed", summary.failureKind == .timeout,
+               detail.code == "send_idle_timeout", detail.phase == summary.phase {
+                return detail
+            }
+            // vivo's route check reports the missing route before throwing a
+            // ConnectionError whose generic classification is "other".
+            if summary.code == "receive_failed", summary.failureKind == .other,
+               detail.direction == "receive", detail.code == "lan_trace",
+               detail.lanStep == "local_route", detail.lanOutcome == "missing",
+               detail.failureKind == .addressUnavailable {
+                return detail
+            }
+            return summary
         }
     }
 

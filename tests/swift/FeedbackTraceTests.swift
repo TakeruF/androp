@@ -608,3 +608,149 @@ func feedbackKeepsReceiveSnapshotThroughCleanup(result: String) throws {
     let expired = try feedback(DiagnosticsStore(folder: folder), id)
     #expect(expired.events.isEmpty && !expired.detailedLogAvailable && expired.outcomes == nil)
 }
+
+@MainActor @Test func repeatedTerminalUpdateKeepsHuaweiFailureAndDiscovery() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString.lowercased()
+    let peer = UUID().uuidString
+    func transfer(_ state: String) {
+        store.record(["event": "transfer", "id": id, "direction": "send", "state": state])
+        store.recordContext(id: id, direction: "send", state: state, filenames: ["private.pdf"],
+                            count: 1, allTypesKnown: true, brand: "Huawei", kind: "phone", apps: [])
+    }
+
+    store.record(["event": "diagnostic", "detail": "huawei_summary_no_port", "id": peer, "name": "private"])
+    transfer("preparing")
+    store.record(["event": "diagnostic", "detail": "huawei_send_legacy_other",
+                  "direction": "send", "transfer_id": id])
+    store.record(["event": "diagnostic", "detail": "huawei_send_failed", "transfer_id": id,
+                  "phase": "huawei_offer", "failure_kind": "timeout"])
+    transfer("failed")
+    let original = try feedback(store, id)
+    let failure = try #require(original.outcomes?.first)
+    #expect(failure.failurePhase == "huawei_offer")
+
+    store.record(["event": "diagnostic", "detail": "lan_honor_search"])
+    // A picker retry can update the failed row's detail without starting a new transfer.
+    transfer("failed")
+    let restored = DiagnosticsStore(folder: folder)
+    let pinned = try feedback(restored, id)
+    #expect(pinned.events == original.events && pinned.outcomes == [failure])
+    #expect(pinned.surroundings?.compactMap(\.code) == ["huawei_summary_no_port"])
+    let general = try feedback(restored)
+    #expect(general.outcomes == [failure])
+    #expect(general.events.filter { $0.transfer == id }.compactMap(\.state) == ["preparing", "failed"])
+    #expect(general.events.last?.code == "lan_honor_search")
+    #expect(!String(decoding: try JSONEncoder().encode(general), as: UTF8.self).contains(peer))
+}
+
+@MainActor @Test(arguments: ["vivo_route", "send_idle", "advisory_udp"])
+func feedbackPreservesTheSpecificFailureBeforeTheEngineSummary(sequence: String) throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString.lowercased()
+    let receive = sequence == "vivo_route"
+    let direction = receive ? "receive" : "send"
+    let phase = sequence == "send_idle" ? "confirming" : "connecting"
+    func trace(_ step: String, _ outcome: String, _ kind: String?, phase: String?) {
+        var event: [String: Any] = ["event": "diagnostic", "detail": "lan_trace", "transfer_id": id,
+                                    "direction": direction, "lan_step": step, "lan_outcome": outcome]
+        event["failure_kind"] = kind
+        event["phase"] = phase
+        store.record(event)
+    }
+
+    switch sequence {
+    case "vivo_route":
+        store.record(["event": "diagnostic", "detail": "vivo_native_connecting", "address": "192.0.2.2"])
+        // check_route fails before the first transfer state. stop emits a
+        // generic receive_failed after LANTrace suppresses a second trace.
+        trace("local_route", "missing", "address_unavailable", phase: nil)
+        store.record(["event": "diagnostic", "detail": "receive_failed", "transfer_id": id,
+                      "phase": "connect", "failure_kind": "other", "error_type": "ConnectionError"])
+    case "send_idle":
+        store.record(["event": "transfer", "id": id, "direction": direction, "state": phase])
+        trace("receipt", "timeout", "timeout", phase: phase)
+        store.record(["event": "diagnostic", "detail": "send_idle_timeout", "transfer_id": id, "phase": phase])
+        store.record(["event": "diagnostic", "detail": "send_failed", "transfer_id": id,
+                      "phase": phase, "failure_kind": "timeout", "error_type": "TimeoutError"])
+    default:
+        store.record(["event": "transfer", "id": id, "direction": direction, "state": phase])
+        trace("bandwidth", "failed", "permission", phase: phase)
+        store.record(["event": "diagnostic", "detail": "send_failed", "transfer_id": id,
+                      "phase": phase, "failure_kind": "other", "error_type": "ConnectionError"])
+    }
+    store.record(["event": "transfer", "id": id, "direction": direction, "state": "failed"])
+    store.recordContext(id: id, direction: direction, state: "failed", filenames: ["private.pdf"],
+                        count: 1, allTypesKnown: true, brand: receive ? "vivo" : "HONOR", kind: "phone", apps: [])
+
+    let restored = DiagnosticsStore(folder: folder)
+    let report = try feedback(restored, id)
+    let outcome = try #require(report.outcomes?.first)
+    #expect(try feedback(restored).outcomes == [outcome])
+    switch sequence {
+    case "vivo_route":
+        #expect(outcome.lastStep == "local_route" && outcome.lastOutcome == "missing")
+        #expect(outcome.failureCode == "lan_trace" && outcome.failurePhase == "local_route")
+        #expect(outcome.failureKind == .addressUnavailable)
+        #expect(report.surroundings?.compactMap(\.code) == ["vivo_native_connecting"])
+    case "send_idle":
+        #expect(outcome.failureCode == "send_idle_timeout" && outcome.failurePhase == phase)
+        #expect(outcome.failureKind == .timeout)
+    default:
+        #expect(outcome.failureCode == "send_failed" && outcome.failureKind == .other)
+    }
+}
+
+@MainActor @Test func repeatedVivoStopPreservesSavedCountAndIndependentSuccess() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString.lowercased()
+    let other = UUID().uuidString.lowercased()
+    func update(_ key: String, _ direction: String, _ state: String, saved: Int? = nil) {
+        store.record(["event": "transfer", "id": key, "direction": direction, "state": state])
+        store.recordContext(id: key, direction: direction, state: state, filenames: ["private.pdf"],
+                            count: 2, allTypesKnown: false, brand: "vivo", kind: "phone", apps: [], savedCount: saved)
+    }
+    update(id, "receive", "transferring")
+    store.record(["event": "diagnostic", "detail": "receive_failed", "transfer_id": id,
+                  "phase": "transferring", "failure_kind": "io"])
+    update(id, "receive", "failed", saved: 1)
+    // The UI may repeat the state with a detail update after the saved list was consumed.
+    update(id, "receive", "failed")
+    update(other, "send", "preparing")
+    update(other, "send", "complete")
+    let restored = DiagnosticsStore(folder: folder)
+    let failed = try feedback(restored, id)
+    #expect(failed.context?.savedCount == 1)
+    #expect(failed.outcomes?.first?.failureKind == .io)
+    #expect(failed.outcomes?.first?.savedCount == 1)
+    let success = try feedback(restored, other)
+    #expect(success.outcomes?.first?.result == "complete")
+    #expect(success.outcomes?.first?.failureKind == nil)
+    #expect(success.outcomes?.first?.savedCount == nil)
+}
+
+@MainActor @Test func reusedIDNewFailureRemainsVisibleWithoutOldOutcome() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString.lowercased()
+    func finish(_ kind: String) {
+        store.record(["event": "diagnostic", "detail": "send_failed", "transfer_id": id,
+                      "phase": "preparing", "failure_kind": kind])
+        store.record(["event": "transfer", "id": id, "direction": "send", "state": "failed"])
+        store.recordContext(id: id, direction: "send", state: "failed", filenames: ["private.pdf"],
+                            count: 1, allTypesKnown: true, brand: "Huawei", kind: "phone", apps: [])
+    }
+    finish("timeout")
+    // A preflight failure can be reported without a preceding progress state.
+    finish("permission")
+    let report = try feedback(DiagnosticsStore(folder: folder), id)
+    #expect(report.events.contains { $0.code == "send_failed" && $0.failureKind == .permission })
+    #expect(report.outcomes?.contains { $0.failureKind == .timeout } != true)
+}
