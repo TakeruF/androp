@@ -73,7 +73,7 @@ class VendorPickerRefresh(unittest.TestCase):
         self.loop.set_exception_handler(lambda loop, context: self.errors.append(context))
         self.sent = Counter()
         self.online, self.scope, self.link_at = False, b'\0', 0
-        self.rows, self.labels = [], []
+        self.rows, self.labels, self.row_snapshots = [], [], []
         self.lyra = AsyncMock(return_value=[])
         for obj, name, value in (
             (sys, '_androp_vendor_beta', True), (sys, '_androp_xiaomi_beta', False),
@@ -101,6 +101,7 @@ class VendorPickerRefresh(unittest.TestCase):
     def emit(self, event, **values):
         if event == 'peers':
             self.rows = values.get('vivo_requests', [])
+            self.row_snapshots.append(tuple(row['id'] for row in self.rows))
             self.labels = values.get('lan_signals', [])
             if values['peers']:
                 self.errors.append('unexpected file recipient')
@@ -130,10 +131,19 @@ class VendorPickerRefresh(unittest.TestCase):
         self.loop.run_until_complete(issue())
 
     def test_late_phones_appear_once_only_after_new_selection(self):
+        lyra_times = []
+
+        async def observe_lyra(*args, **kwargs):
+            lyra_times.append(self.clock.now)
+            return []
+
+        self.lyra.side_effect = observe_lyra
         self.scan()
         self.advance(3)
+        self.assertEqual(lyra_times, [0])
         self.scan()
         self.advance(58)
+        self.assertEqual(lyra_times, [0, 20, 40, 60])
         self.assertEqual(self.sent, Counter(query=1, probe=1, broadcast=3))
         self.sent.clear()
         self.online = True
@@ -148,8 +158,10 @@ class VendorPickerRefresh(unittest.TestCase):
         self.advance(2)
         self.assertEqual(self.app._picker_search(), 1)
         self.assertFalse(self.sent or self.rows or self.labels)
+        self.assertEqual(lyra_times, [0, 20, 40, 60])
         self.scan(file_handoff=True, repeat=40)
         self.advance(2)
+        self.assertEqual(lyra_times, [0, 20, 40, 60])
         self.assertEqual(self.sent, Counter(query=1, probe=1, broadcast=1, recheck=1))
         self.assertEqual(self.app._picker_search(), 2)
         self.assertEqual(len(self.rows), 1)
@@ -162,7 +174,15 @@ class VendorPickerRefresh(unittest.TestCase):
         self.advance(60)
         self.assertEqual(self.sent, Counter(query=1, probe=1, broadcast=3, recheck=1))
         self.assertFalse(self.rows or self.discovery.signals())
-        self.lyra.assert_awaited_once()
+        self.assertEqual(lyra_times, [0, 20, 40, 60, 80, 100])
+        self.assertEqual(self.lyra.await_count, 6)
+        self.scan(file_handoff=True, repeat=40)
+        self.advance(60)
+        self.assertEqual(lyra_times, [0, 20, 40, 60, 80, 100])
+        self.assertEqual(self.lyra.await_count, 6)
+        self.assertTrue(any(self.row_snapshots))
+        for rows in self.row_snapshots:
+            self.assertEqual(len(rows), len(set(rows)))
 
     def test_no_reply_no_rows_and_no_queued_retry(self):
         self.scan(file_handoff=True)
