@@ -266,6 +266,7 @@ class Engine:
         self.lyra_listener=None
         self.lyra_name=None
         self.lyra_peers={}
+        self.lyra_successes=lyra_routes.RecentSuccesses()
         self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
         self.outgoing={}
         self.destination_access=None
@@ -554,6 +555,10 @@ class Engine:
             if asyncio.current_task() not in s.get('superseded_tasks',()):await self.reset(s)
     def sync_lyra_scan(self):
         if not self.scan_enabled or not self.discovering:
+            if not self.scan_enabled or self.busy:
+                self.lyra_successes.clear()
+            elif self.lyra_task and not self.lyra_task.done():
+                self.lyra_successes.keep(self.lyra_peers.values(), time.monotonic())
             if self.lyra_task:self.lyra_task.cancel()
             self.lyra_task=None
             self.lyra_peers.clear()
@@ -563,6 +568,7 @@ class Engine:
                 if self.lyra_task is not task or task.done() or not self.scan_enabled or not self.discovering:
                     return
                 if isinstance(event, lyra_discovery.Withdrawal):
+                    self.lyra_successes.withdraw(event)
                     removed = [key for key, route in self.lyra_peers.items() if event.matches(route[0])]
                     for key in removed:
                         del self.lyra_peers[key]
@@ -570,13 +576,14 @@ class Engine:
                         self.publish_peers()
                     return
                 now = self.prune_peers()
-                if lyra_routes.refresh(self.lyra_peers, event, now, PEER_TTL):
-                    self.publish_peers()
+                if lyra_routes.refresh(self.lyra_peers, event, now, PEER_TTL, self.lyra_successes):
+                    self._publish_peers(now)
             async def observe():
                 try:
                     await lyra_discovery.observe(observed)
                 finally:
                     if self.lyra_task is task:
+                        self.lyra_successes.clear()
                         self.lyra_peers.clear()
                         self.publish_peers()
             task=self.launch(observe())
@@ -586,6 +593,7 @@ class Engine:
         self.peers.clear();self.devices.clear();emit('peers',peers=[])
     def prune_peers(self, *, links=None, publish=False):
         now=time.monotonic()
+        self.lyra_successes.prune(now, links)
         for key, route in list(self.lyra_peers.items()):
             if route[1] <= now or (links is not None and not lyra_routes.on_current_network(route, links)):
                 del self.lyra_peers[key]
@@ -609,7 +617,7 @@ class Engine:
         current = self.lyra_peers.get(route.candidate.peer_id)
         if current and current.lifetime is route.lifetime:
             current.lifetime.succeeded = now
-            self.publish_peers()
+            self._publish_peers(now)
 
     def publish_peers(self):
         self.prune_peers(publish=True)
@@ -649,6 +657,7 @@ class Engine:
     async def scanning(self):
         while True:
             if not self.scan_enabled or not self.discovering:
+                self.lyra_successes.prune(time.monotonic())
                 await asyncio.sleep(1);continue
             self.clear_peers()
             token=object();self.scan_token=token
