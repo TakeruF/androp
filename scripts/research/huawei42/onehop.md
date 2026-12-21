@@ -46,12 +46,24 @@ Huawei が中国向けに案内する純正共有画面と Mac の「鸿蒙星�
 | ログ | 意味 |
 |---|---|
 | huawei_summary_no_port / huawei_service_msg_seen | ポートなしの探索応答形式、または制御パスを観測。本人確認は未完了。 |
-| huawei_onehop_invalid / other | 対象形式で読めなかった、または他モジュール・他の宛先。MainCtrl のような別用途もある。 |
+| huawei_onehop_invalid / other | 対象形式で読めなかった、または他モジュール・他の宛先。 |
+| huawei_onehop_mainctrl | 共有モジュール宛ての MainCtrl 通知が、現在の探索記録と一致した。 |
+| huawei_onehop_mainctrl_no_route | 照合できる探索記録がない。未観測、期限切れ、記録上限などが考えられる。 |
+| huawei_onehop_mainctrl_id_mismatch | 送信元に対応する記録はあるが、通知の端末 ID と一致しない。 |
+| huawei_onehop_mainctrl_conflict | 同じ送信元で複数の端末 ID を検出したため、現在は照合を保留している。 |
 | huawei_onehop_unmatched / repeated / limited | 最近の探索と一致しない、同じ送信元とメッセージ ID の再送、または処理上限に到達。 |
 | huawei_onehop_protected / start / reply | 保護された内容、または StartServer / StartServerOK 形式を観測。認証や転送の成否は示さない。 |
 | huawei_onehop_receipt | エンジンが Swift 側に受領応答を依頼した。相手への到達は未確認。 |
 
 追加した診断は固定コードだけを保存する。IP、端末 ID、制御の中身、ファイル名をこれらのコードに含めない。
+
+### ベータ 14041 の選択後の通知
+
+[公開 C 実装との比較試験](../../../tests/test_huawei_onehop_wire.py)で、探索直後の合成通知を nStackX の `CoapSendServiceMsg` から作り、Mac の受信処理に渡した。[試験用アダプター](reference/service_wire.c)はソケットを開かず、送信前のデータを公開 Mini コーデックで直列化する。宛先ポートは試験条件の 5684 に固定している。実機の初回パケットは未取得。
+
+合成 DMsg の受領応答は公開 C 側とバイト単位で一致した。MainCtrl では公開 C 側の汎用コールバックへの配送後に 2.01 が返る。Mac は上の照合結果を記録するところまでで、正規の接続サービスへの引き渡しや受領応答を行わない。いずれの通知も、利用者の受取承認には使わない。
+
+[照合期限の試験](../../../tests/test_huawei_hbn_selection.py)で、スマホからの新しい探索がなければ 10 秒で記録が失効した。Mac 側だけの広告や同じ要求の複製では期限が延びない。別の端末 ID から Mac 宛ての新しい応答が届いた場合も、元の期限まで旧 ID での照合を停止する。遅れて届いた古い応答を初めて観測した場合にも、一時的に照合が止まり得る。
 
 ## 統合試験
 

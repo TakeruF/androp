@@ -1,5 +1,26 @@
 # 市販版 HarmonyOS 4.2 の華為共有と anDrop Beta
 
+## ベータ 14041 の確認範囲
+
+2026-12-21 JST、マルチベンダーベータ `35cf086`。**隔離試験で、共有画面用のデータから Mac の候補を引き直せた。HBN 104.2.0.185 の純正画面での表示、選択操作、初回本人確認、実機の送受信は未確認。** 連番なしの通知だけを受けて OneHop の初回接続を開始する機能は未実装。
+
+- [候補の通知試験](guest/CandidateCallback.java)では Android API 36 と 37 の隔離ゲストで同じ結果を得た。公開 T2Stack で解析した日本語名の Mac を登録し、4.2 由来の `PublishListenerTransport` が `onDeviceFound` を配送した。試験コードが Builder とリスナーをつなぎ、共有画面用のデータを作成した。表示名の更新後も、最初の表示データのキーで最新の候補とその端末 ID、Wi-Fi の IP を参照できた。表示データ自体では接続先 IP は空、ポートは 0 だった。純正 UI と `HwConnection.connectDevice` は実行していない。
+- [初回通知の照合](onehop.md#ベータ-14041-の選択後の通知)では、同じ送信元から端末 ID の異なる新しい個別応答を受けても、旧 ID の一致判定と受領応答が残る問題を修正した。Mac の通常の診断レポートで、MainCtrl 通知の一致、照合先なし、ID 不一致、ID 競合を区別できる。
+- Python 全体は 2,352 件中 2,342 件成功、任意環境の 10 件をスキップ。試験を 1 件追加した `8cab6ef` で Huawei 関連 552 件が成功した。Swift は 162 件成功。ZIP 展開後の本体と共有拡張の番号、署名、サンドボックス、待受、オフライン診断を確認した。内蔵エンジンの 10 メソッドは試験したソースと一致した。本人確認の自己診断は `not_tested`。
+
+追試は[公開 C 実装の準備](discovery/README.md#実行)で設定した `out` と[展開済みの 4.2 標本](#追試)を使う。通常の探索試験に加え、`HwNearby.vdex`、`HuaweiShare.vdex`、`nearbysdk.vdex` を同一フォルダに置く。以下の例では公開ソースを `build/huawei-research/communication_t2stack` に置いている。
+
+```sh
+HBN_T2STACK="$PWD/build/huawei-research/communication_t2stack" PYTHONPATH=tests:Sources \
+  .venv/bin/python -B -m unittest test_huawei_hbn_selection test_huawei_onehop_wire
+for api in 36 37; do
+    HUAWEI_PUBLIC_REFERENCE="$out/public-reference" \
+      bash scripts/research/huawei42/run.sh build/hbn-replay "$api" || exit 1
+done
+```
+
+Apple Silicon 用、ローカル署名・未公証。ZIP の SHA-256 は `66518d604381c0a45f27a4f829faf1a4b6fd614feba845812b56969b1d24ad21`。
+
 ## ベータ 14040 の確認範囲
 
 2026-12-21 JST、マルチベンダーベータ `86195c6`。**4.2 由来の処理で Mac の候補登録まで確認した。連番なしの通知だけでは、純正画面から双方向転送を開始できない。** [転送開始のテスト](../../../tests/test_huawei_hbn_journey.py)では Mac の送信先は 0 件で、逆方向の合成着信も本人確認の前で止まった。Pura 70 で往復できたのは HarmonyOS 7 の連番付き通信。
