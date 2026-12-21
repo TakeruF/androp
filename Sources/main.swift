@@ -68,6 +68,10 @@ struct Transfer: Identifiable, Codable {
         }
     }
 
+    #if !XIAOMI_ACCOUNT_BETA
+    var isUnverifiedXiaomiOffer: Bool { deviceBrand == "Xiaomi" && offerLimit != nil }
+    #endif
+
     var firstFileSummary: String {
         let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
         guard ReceiveOffer.validName(name) else { return size }
@@ -123,7 +127,7 @@ struct ReceiveOffer {
         let bytes: Int
     }
 
-    let notificationID: String?
+    var notificationID: String?
     let files: [File]
 
     static func validName(_ name: String) -> Bool {
@@ -1163,6 +1167,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         #if VENDOR_BETA
         if value { clearDiscoveryRequests(); resetVivoRequest() }
         #endif
+        #if (VENDOR_BETA || XIAOMI_BETA) && !XIAOMI_ACCOUNT_BETA
+        if value {
+            for transfer in transfers where transfer.isUnverifiedXiaomiOffer {
+                withdrawReceiveOffer(transfer.id)
+            }
+        }
+        #endif
         trustedOnly = value; UserDefaults.standard.set(value, forKey: "trustedOnly"); configureEngine(); rebuildMenu()
     }
     func changeAutoAcceptTrusted(_ value: Bool) {
@@ -1961,8 +1972,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         transfers[index].updateVivoSave(obj, language: language)
         #endif
         let t = transfers[index]
+        #if (VENDOR_BETA || XIAOMI_BETA) && !XIAOMI_ACCOUNT_BETA
+        // One prompt per Xiaomi request, including while the engine receives a local decision.
+        let refreshRequest = t.state == "request" && !t.isUnverifiedXiaomiOffer
+        #else
+        let refreshRequest = t.state == "request"
+        #endif
         #if VENDOR_BETA || XIAOMI_BETA
-        if previous == "request" { withdrawReceiveOffer(id) }
+        if previous == "request", t.state != previous || refreshRequest { withdrawReceiveOffer(id) }
         #endif
         if !t.active, huaweiSizeReview?.id == id { finishHuaweiSizeReview(accept: nil) }
         // UI-generated failures (including engine restarts) follow the same log path.
@@ -1998,7 +2015,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
             if let data = try? JSONEncoder().encode(rememberedDevices) { UserDefaults.standard.set(data, forKey: "rememberedDevices") }
         }
-        if t.state != previous || t.state == "request" {
+        if t.state != previous || refreshRequest {
             if t.state == "request" {
                 presentStandardOffer(t, event: obj)
             } else if t.state == "complete" {
@@ -2311,6 +2328,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         #if XIAOMI_BETA && XIAOMI_ACCOUNT_BETA
         if t.deviceBrand == "Xiaomi", t.offerLimit != nil, !xiaomiLink.canUseBinding { return false }
         #endif
+        #if (VENDOR_BETA || XIAOMI_BETA) && !XIAOMI_ACCOUNT_BETA
+        if t.isUnverifiedXiaomiOffer, trustedOnly { return false }
+        #endif
         #if VENDOR_BETA || XIAOMI_BETA
         if t.offerLimit != nil { return receiveOffers[t.id] != nil }
         #endif
@@ -2327,9 +2347,23 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         var question = L("Accept \(fileCountLabel(t.count))?", "接收 \(t.count) 个文件？")
         #if VENDOR_BETA || XIAOMI_BETA
         if t.offerLimit != nil {
-            // Keep consuming cancellation/deadline events even without notifications.
-            receiveOffers[t.id] = ReceiveOffer(notificationID: notificationsAllowed ? "offer-" + UUID().uuidString : nil,
+            #if !XIAOMI_ACCOUNT_BETA
+            let checkSettings = t.isUnverifiedXiaomiOffer
+            guard !checkSettings || !trustedOnly else { return }
+            let needsNotificationID = checkSettings || notificationsAllowed
+            #else
+            let needsNotificationID = notificationsAllowed
+            #endif
+            // Keep the offer actionable while checking settings and consume expiry/cancellation events.
+            let notificationID = needsNotificationID ? "offer-" + UUID().uuidString : nil
+            receiveOffers[t.id] = ReceiveOffer(notificationID: notificationID,
                                                files: ReceiveOffer.checkedFiles(event, for: t, forConfirmation: true))
+            #if !XIAOMI_ACCOUNT_BETA
+            if checkSettings, let notificationID {
+                requestXiaomiReceiveNotification(id: t.id, notificationID: notificationID)
+                return
+            }
+            #endif
             guard notificationsAllowed else { showWindow(); return }
             question = t.offerQuestion
         }
@@ -2345,6 +2379,33 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             decide(t, accept: alert.runModal() == .alertFirstButtonReturn)
         }
     }
+
+    #if (VENDOR_BETA || XIAOMI_BETA) && !XIAOMI_ACCOUNT_BETA
+    private func requestXiaomiReceiveNotification(id: String, notificationID: String) {
+        // PR #4 (f964409): recheck the current authorization and banner settings.
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let canAlert = settings.authorizationStatus == .authorized
+                && settings.alertSetting == .enabled && settings.alertStyle != .none
+            Task { @MainActor [weak self] in
+                self?.presentXiaomiReceiveNotification(id: id, notificationID: notificationID, canAlert: canAlert)
+            }
+        }
+    }
+
+    private func presentXiaomiReceiveNotification(id: String, notificationID: String, canAlert: Bool) {
+        guard receiveOffers[id]?.notificationID == notificationID,
+              let transfer = transfers.first(where: { $0.id == id }),
+              transfer.isUnverifiedXiaomiOffer, canDecide(transfer) else { return }
+        guard canAlert else {
+            receiveOffers[id]?.notificationID = nil
+            showWindow()
+            return
+        }
+        sendNotification(transfer, category: "receive", title: L("Files from \(transfer.peer)", "来自 \(transfer.peer) 的文件"),
+                         body: transfer.offerQuestion)
+    }
+    #endif
+
     func decide(_ transfer: Transfer, accept: Bool) {
         guard let current = transfers.first(where: { $0.id == transfer.id }),
               current.direction == "receive", canDecide(current) else { return }

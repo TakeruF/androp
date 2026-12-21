@@ -157,6 +157,13 @@ class BetaReceiverTests(unittest.TestCase):
             start = source.index('    @objc func showWindow() {')
             end = source.index('\n    }', start)
             source = source[:start] + '    @objc func showWindow() { openedTransfers += 1' + source[end:]
+            start = source.index('    private func requestXiaomiReceiveNotification(')
+            end = source.index('    private func presentXiaomiReceiveNotification(', start)
+            source = source[:start] + '''
+    private func requestXiaomiReceiveNotification(id: String, notificationID: String) {
+        presentXiaomiReceiveNotification(id: id, notificationID: notificationID, canAlert: false)
+    }
+''' + source[end:]
             start = source.index('    private var otherReceiverRunning: Bool {')
             end = source.index('    private func noteReceiveContact()', start)
             source = source[:start] + '    var otherReceiverRunning = false\n' + source[end:]
