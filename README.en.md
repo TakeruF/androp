@@ -22,7 +22,7 @@ anDrop is a macOS menu bar app for sharing files. No prior connection to a vendo
 >
 > [Device compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)
 
-**1.4.0 adds Xiaomi Share.** Send one file or a batch in either direction over the same Wi-Fi. Thanks to [@niu541412](https://github.com/niu541412) for the original implementation and device testing! [Release notes](docs/releases/1.4.0.en.md)
+**1.4.0 adds Xiaomi Share.** Send one file or a batch in either direction over the same Wi-Fi. Thanks to [@niu541412](https://github.com/niu541412) for helping us analyze the protocol, implement Xiaomi Share, troubleshoot issues, and test transfers on real devices! [Release notes](docs/releases/1.4.0.en.md)
 
 **1.3.7: Send original file batches from Finder.** Choose Services → Send Originals with anDrop to send original photos, videos and other files, preserving their embedded capture dates and location metadata. See the [1.3.7 release notes](docs/releases/1.3.7.en.md).
 
