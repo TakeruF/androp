@@ -128,10 +128,15 @@ extension AppModel {
 
         // A hidden or disappeared recipient cannot receive the batch.
         outgoing = []; transfers = []; selectedFiles = []
-        addFiles([second]); peers = [peer, other]
+        addFiles([second]); peers = [mac, other]; lastPeerUpdate = .now()
         hidePeer(other)
+        // The hidden phone can be restored. The Mac must never become a send target.
+        precondition(supportedRecipients == [other] && visiblePeers.isEmpty)
         let missingPipe = Pipe(); input = missingPipe.fileHandleForWriting
+        send(to: mac)
         send(to: other)
+        peers = [peer, other]
+        precondition(visiblePeers == [peer])
         peers = []
         send(to: peer)
         precondition(selectedFiles == [second])
@@ -281,9 +286,9 @@ extension AppModel {
         let demoted256 = lyraRoute(medium256.id, medium: "256", rank: "1")
         let unrelated = lyraRoute("lyra:other", medium: "256", rank: "0", group: "other-tablet")
         outgoing = []; transfers = []; selectedFiles = []
-        addFiles([first]); peers = [medium128, medium256]; lastPeerUpdate = .now()
+        addFiles([first]); peers = [medium128, mac, medium256]; lastPeerUpdate = .now()
         let lyraPipe = Pipe(); input = lyraPipe.fileHandleForWriting
-        precondition(visiblePeers == [medium256] && !peerIsAmbiguous(medium256))
+        precondition(visiblePeers == [medium256] && !peerIsAmbiguous(medium256) && !canSend(to: mac))
         precondition(savePeerName("Work tablet", for: medium256))
         peers = [medium128]
         precondition(peerTitle(medium128) == "Work tablet")
