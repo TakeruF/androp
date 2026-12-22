@@ -13,8 +13,9 @@ import tempfile
 import uuid
 
 from android_files import _publish
-from lyra_control import ProtocolError, Control, HEADER, CONVERSATION, PUSH
+from lyra_control import ProtocolError, Control, HEADER, CONVERSATION, PUSH, fields, unpack
 from lyra_discovery import LAN_RANGES
+from lyra_incoming_batch import IncomingBatch
 from lyra_receiver import Inbox, Receiver
 from lyra_session import require
 from network_routes import interfaces, lan_socket
@@ -72,6 +73,23 @@ def eligible(link, peer, packet):
             and packet[HEADER.size:HEADER.size+2] == b'\x09\x04')
 
 
+def sync_device_type(packet):
+    """Read the optional display hint from the first sync frame already received."""
+    if len(packet) < HEADER.size + 4:
+        return None
+    *_, size = HEADER.unpack_from(packet)
+    payload = packet[HEADER.size:HEADER.size + size]
+    length = int.from_bytes(payload[2:4], 'big')
+    try:
+        family, physical = unpack(payload[:length])
+        if family == 9 and physical.get(2) == 1:
+            info = fields(physical.get(3))
+            return fields(info.get(2)).get(5)
+    except ProtocolError:
+        pass
+    return None
+
+
 async def disk_call(func, *args):
     # Do not close/unlink a staging file until its worker has stopped.
     job = asyncio.create_task(asyncio.to_thread(func, *args))
@@ -88,7 +106,7 @@ def publish(tmp, name, digest, folder, saved):
 
 
 async def listen(engine, emit, t):
-    active = tmp = None
+    active = tmp = batch = None
     saved = []
     phase = 'listen'
 
@@ -99,27 +117,44 @@ async def listen(engine, emit, t):
     def enabled():
         return allowed(engine) and engine.lyra_listener is asyncio.current_task()
 
-    async def approve(name, size):
+    def check_destination():
+        require(enabled() and engine.session is active and destination == engine.destination, 'disabled')
+
+    async def approve(name, size, *, count=1):
         nonlocal active, tmp
         require(enabled() and not engine.busy, 'busy')
+        device_type = sync_device_type(packet)
+        if device_type == 1:
+            kind, peer_label = 'phone', t('Xiaomi phone (unverified)', '小米手机（未经验证）')
+        elif device_type == 2:
+            kind, peer_label = 'tablet', t('Xiaomi tablet (unverified)', '小米平板（未经验证）')
+        else:
+            kind, peer_label = 'unknown', t('Xiaomi device (unverified)', '小米设备（未经验证）')
         active = dict(id=uuid.uuid4().hex, direction='receive', protocol='lyra', central='',
-                      peer=t('Xiaomi phone (unverified)', '小米手机（未经验证）'), brand='Xiaomi',
-                      kind='phone', count=1, task=asyncio.current_task())
+                      peer=peer_label, brand='Xiaomi', kind=kind, count=count,
+                      task=asyncio.current_task())
         engine.session = active
         engine.read_state()
-        if not await engine.approve_receive(active, dict(fileName=name, totalSize=size)):
+        metadata = dict(fileName=name, totalSize=size)
+        if count > 1:
+            metadata['fileCount'] = count
+        if not await engine.approve_receive(active, metadata):
             return False
         require(shutil.disk_usage(folder).free >= size + 16*1024**2, 'disk_space')
-        tmp = tempfile.NamedTemporaryFile(dir=folder, prefix='.anDrop-')
+        if count == 1:
+            tmp = tempfile.NamedTemporaryFile(dir=folder, prefix='.anDrop-')
         return True
 
     async def save(name, block, digest):
-        require(enabled() and engine.session is active and destination == engine.destination, 'disabled')
+        check_destination()
         if block is not None:
             await disk_call(tmp.write, block)
         else:
             engine.update(active, 'confirming')
             await disk_call(publish, tmp, name, digest, folder, saved)
+
+    def complete():
+        engine.complete_received_files(active, saved, len(saved), sum(item['bytes'] for item in saved))
 
     try:
         destination = engine.destination
@@ -152,21 +187,28 @@ async def listen(engine, emit, t):
             await control.input(packet)
             session = Receiver(control)
             await session.accept_service(ident, label, stage)
+            batch = IncomingBatch(folder, approve, check_destination,
+                                  lambda: engine.update(active, 'confirming'), saved)
             accepted = await Inbox(session).receive(approve, save, stage,
-                                                    lambda n, total: engine.progress(active, n, total))
+                                                    lambda n, total: engine.progress(active, n, total),
+                                                    batch=batch)
             if accepted:
-                engine.complete_received_files(active, saved, 1, saved[0]['bytes'])
+                complete()
             else:
                 engine.update(active, 'declined')
     except asyncio.CancelledError:
-        if active:
+        if batch is not None and batch.committed:
+            complete()
+        elif active:
             engine.update(active, 'cancelled', files=saved)
         raise
     except Exception as exc:
         reason = str(exc) if isinstance(exc, ProtocolError) else ''
         emit('diagnostic', detail='lyra_receive_failed', phase=phase, error_type=type(exc).__name__,
              reason=reason if reason.isascii() and reason.isidentifier() and len(reason) <= 40 else '')
-        if active:
+        if batch is not None and batch.committed:
+            complete()
+        elif active:
             if reason == 'disk_space':
                 detail = t('Not enough free disk space.', '磁盘空间不足。')
             else:
@@ -178,6 +220,8 @@ async def listen(engine, emit, t):
         try:
             if tmp is not None:
                 tmp.close()
+            if batch is not None:
+                batch.close()
         finally:
             if active:
                 await engine.reset(active)

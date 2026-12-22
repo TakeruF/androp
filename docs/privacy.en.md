@@ -1,12 +1,14 @@
 # anDrop Privacy Policy
 
-Last updated: December 1, 2026
+Last updated: December 22, 2026
 
 anDrop is developed and provided by **TakeruF**. This policy covers the macOS app and its Finder Share extension, including the GitHub distribution and any Mac App Store distribution. Their update mechanisms differ as described below.
 
 ## Files and nearby devices
 
 anDrop uses Bluetooth to discover compatible nearby devices and your local network to send and receive files. File contents and transfer metadata, including file names and sizes, are exchanged with the other device involved in the transfer. File transfers do not pass through a developer-operated server, and anDrop does not automatically upload your files to TakeruF.
+
+Xiaomi Share uses Bonjour (mDNS) on the local network. When available to Everyone, anDrop advertises the sharing name, a service identifier and a port. Trusted Devices Only disables incoming Xiaomi Share transfers.
 
 Your sharing name, which defaults to the Mac's Computer Name, is visible to nearby devices. Discovery and connection use device identifiers, device type/manufacturer information and local network addresses. The selected receiver or sender receives the information needed to complete the transfer. You can change the sharing name in Settings. Bluetooth and local-network permissions are controlled by macOS.
 

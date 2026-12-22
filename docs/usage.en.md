@@ -2,6 +2,10 @@
 
 [简体中文](usage.md) · English
 
+## Xiaomi Share
+
+Connect both devices to the same IPv4 Wi-Fi network. Choose Everyone on the receiver. On the phone, open Share → Xiaomi Share and select the Mac. To send from the Mac, leave the phone’s send screen, keep Xiaomi Share on and choose Send Files in anDrop. Approve each batch once. If the sender reports a failure during final confirmation, check what was saved before retrying. Restore your usual visibility afterwards.
+
 ## Send and receive
 
 Enable Bluetooth and Wi-Fi on both devices and join the same local network. Receiving is enabled whenever anDrop is running. Quit anDrop to stop receiving.

@@ -4,13 +4,13 @@ import AppKit
 import SwiftUI
 import Combine
 import UserNotifications
-#if canImport(Sparkle) && !APP_STORE
+#if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
 import Sparkle
 #endif
 
 @MainActor
 final class AppUpdates: NSObject, ObservableObject {
-    #if APP_STORE
+    #if APP_STORE || PR4_MULTI_BETA
     let isAvailable = false
     #else
     let isAvailable = true
@@ -26,13 +26,13 @@ final class AppUpdates: NSObject, ObservableObject {
     private(set) var installing = false
     static let notificationID = "org.androp.update"
     private static let pendingVersionKey = "anDropPendingUpdateVersion"
-    #if canImport(Sparkle) && !APP_STORE
+    #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
     private var controller: SPUStandardUpdaterController?
     #endif
 
     func start(hasActiveTransfers: @escaping () -> Bool) {
         self.hasActiveTransfers = hasActiveTransfers
-        #if canImport(Sparkle) && !APP_STORE
+        #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
         guard controller == nil else { return }
         let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
         self.controller = controller
@@ -45,17 +45,19 @@ final class AppUpdates: NSObject, ObservableObject {
             controller.updater.checkForUpdatesInBackground()
         }
         #endif
+        #if !PR4_MULTI_BETA
         notifyIfJustUpdated()
+        #endif
     }
 
     func setAutomaticallyChecks(_ value: Bool) {
-        #if canImport(Sparkle) && !APP_STORE
+        #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
         controller?.updater.automaticallyChecksForUpdates = value
         #endif
         automaticallyChecks = value
     }
     func setAutomaticallyDownloads(_ value: Bool) {
-        #if canImport(Sparkle) && !APP_STORE
+        #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
         controller?.updater.automaticallyDownloadsUpdates = value
         #endif
         automaticallyDownloads = value
@@ -63,7 +65,7 @@ final class AppUpdates: NSObject, ObservableObject {
     func checkForUpdates() {
         guard !hasActiveTransfers() else { return }
         if readyInstall != nil { presentReadyUpdate(force: true); return }
-        #if canImport(Sparkle) && !APP_STORE
+        #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
         controller?.checkForUpdates(nil)
         #endif
     }
@@ -79,7 +81,7 @@ final class AppUpdates: NSObject, ObservableObject {
     }
     func notificationClicked() {
         if readyInstall != nil { presentReadyUpdate(force: true); return }
-        #if canImport(Sparkle) && !APP_STORE
+        #if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
         controller?.checkForUpdates(nil)
         #endif
     }
@@ -120,7 +122,7 @@ final class AppUpdates: NSObject, ObservableObject {
     }
 }
 
-#if canImport(Sparkle) && !APP_STORE
+#if canImport(Sparkle) && !APP_STORE && !PR4_MULTI_BETA
 extension AppUpdates: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
         if hasActiveTransfers() {

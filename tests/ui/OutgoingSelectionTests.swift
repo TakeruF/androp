@@ -39,7 +39,7 @@ extension AppModel {
         let mac = Peer(id: "huawei:mac", name: "Office", brand: "Apple", kind: .computer)
         let pc = Peer(id: "huawei:pc", name: "MacBook", brand: "Huawei", kind: .computer)
         peers = [mac]; engineReady = true; lastPeerUpdate = .now()
-        precondition(sortedPeers.isEmpty && visiblePeers.isEmpty && !canSend(to: mac))
+        precondition(peers == [mac] && supportedRecipients.isEmpty && visiblePeers.isEmpty && !canSend(to: mac))
         peers = [peer, pc, mac]
         precondition(Set(visiblePeers.map(\.id)) == Set([peer.id, pc.id]))
         precondition(canSend(to: pc) && canSend(to: peer) && !canSend(to: mac))
@@ -270,6 +270,68 @@ extension AppModel {
             precondition(Set(selectedFiles) == Set([second, third]))
             input = nil
         }
+
+        func lyraRoute(_ id: String, medium: String, rank: String, group: String = "tablet") -> Peer {
+            Peer(advertisement: ["id": id, "name": "Xiaomi", "brand": "Xiaomi", "kind": "tablet",
+                                 "lyra_group": group, "lyra_medium": medium, "lyra_rank": rank])!
+        }
+        let medium128 = lyraRoute("lyra:128", medium: "128", rank: "1")
+        let medium256 = lyraRoute("lyra:256", medium: "256", rank: "0")
+        let promoted128 = lyraRoute(medium128.id, medium: "128", rank: "0")
+        let demoted256 = lyraRoute(medium256.id, medium: "256", rank: "1")
+        let unrelated = lyraRoute("lyra:other", medium: "256", rank: "0", group: "other-tablet")
+        outgoing = []; transfers = []; selectedFiles = []
+        addFiles([first]); peers = [medium128, medium256]; lastPeerUpdate = .now()
+        let lyraPipe = Pipe(); input = lyraPipe.fileHandleForWriting
+        precondition(visiblePeers == [medium256] && !peerIsAmbiguous(medium256))
+        precondition(savePeerName("Work tablet", for: medium256))
+        peers = [medium128]
+        precondition(peerTitle(medium128) == "Work tablet")
+        peers = [medium128, medium256]
+        precondition(savePeerName("", for: medium256))
+        peers = [promoted128, demoted256]
+        precondition(visiblePeers == [promoted128])
+        send(to: medium256) // A stale click must not send to the new representative.
+        precondition(outgoing.isEmpty)
+        send(to: promoted128)
+        let firstLyraID = outgoing[0].id
+
+        peers = [medium128, medium256, unrelated]
+        precondition(Set(visiblePeers.map(\.id)) == [medium128.id, unrelated.id])
+        precondition(visiblePeers.contains(promoted128) && peerIsAmbiguous(promoted128) && !canSend(to: medium256))
+        peers = [medium256, unrelated]
+        precondition(Set(visiblePeers.map(\.id)) == [medium128.id, unrelated.id])
+        reselectOutgoing(firstLyraID, to: medium256)
+        precondition(outgoing[0].id == firstLyraID)
+        lastPeerUpdate = .now() - .seconds(7)
+        expirePeerUpdates()
+        precondition(visiblePeers == [promoted128])
+        updateTransfer(["id": firstLyraID, "state": "failed"])
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
+        attemptOutgoingRetry()
+        precondition(outgoing[0].id == firstLyraID && pendingRetryIDs.isEmpty)
+        retryOutgoing(firstLyraID)
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
+        attemptOutgoingRetry()
+        precondition(outgoing[0].id == firstLyraID && pendingRetryIDs == [firstLyraID])
+        peers = [medium128, medium256]; lastPeerUpdate = .now()
+        attemptOutgoingRetry()
+        let retryLyraID = outgoing[0].id
+        precondition(retryLyraID != firstLyraID && outgoing[0].peer.id == medium128.id)
+
+        updateTransfer(["id": retryLyraID, "state": "failed"])
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
+        precondition(reselectionPeer(for: retryLyraID) == medium256)
+        reselectOutgoing(retryLyraID, to: unrelated)
+        precondition(outgoing[0].id == retryLyraID)
+        reselectOutgoing(retryLyraID, to: medium256)
+        precondition(outgoing.count == 1 && outgoing[0].peer.id == medium256.id)
+        updateTransfer(["id": outgoing[0].id, "state": "complete"])
+        peers = [medium128]; lastPeerUpdate = .now()
+        precondition(visiblePeers == [medium256] && !canSend(to: medium128) && outgoingComplete)
+        let lyraSends = try readCommands(lyraPipe).filter { $0["command"] as? String == "send" }
+        precondition(lyraSends.compactMap { $0["peer"] as? String } == [medium128.id, medium128.id, medium256.id])
+        precondition(lyraSends.allSatisfy { $0["paths"] as? [String] == [first.path] })
     }
 }
 

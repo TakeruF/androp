@@ -1,14 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Single-file Lyra Express sender. See TabletConnect ee07bd5 LyraExpress."""
+"""Lyra Express sender. See TabletConnect ee07bd5 LyraExpress."""
 import asyncio
 import secrets
 import struct
 import time
 from contextlib import AsyncExitStack
+from itertools import cycle, repeat
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from lyra_control import fields, message
 from lyra_session import LOCAL, require
+
+MAX_BATCH_FILES = 256
+# Control.write allows 1100 bytes. Proxy, RTM and business headers use 108.
+BUSINESS_PART_SIZE = 992
+MAX_BUSINESS_PARTS = 128
+_last_batch_ms = 0
 
 
 def node(kind, tag, data):
@@ -29,8 +36,17 @@ def choice(branch, *values):
 
 
 def business(serial, kind, data):
-    payload = message((1, kind), (2, data))
-    return choice(2, number(0, serial), node(5, 1, payload), node(1, 2, b'\0'))
+    return business_part(serial, message((1, kind), (2, data)), False)
+
+
+def business_part(serial, payload, more):
+    return choice(2, number(0, serial), node(5, 1, payload), node(1, 2, bytes([more])))
+
+
+def batch_task():
+    global _last_batch_ms
+    _last_batch_ms = max(_last_batch_ms + 1, time.time_ns() // 1000000)
+    return str(_last_batch_ms).encode()
 
 
 def parse(data, expected):
@@ -59,8 +75,8 @@ def value(row, tag, kind):
     return data
 
 
-def chunk(cipher, position, data):
-    metadata = choice(256, node(5, 0, b''), number(1, 1), offset(2, position), number(3, len(data)))
+def chunk(cipher, position, data, stream=1):
+    metadata = choice(256, node(5, 0, b''), number(1, stream), offset(2, position), number(3, len(data)))
     iv = secrets.token_bytes(12)
     sealed = cipher.encrypt(iv, data + metadata + struct.pack('!H', len(metadata)), None)
     return struct.pack('!6xI', len(sealed)+12) + iv + sealed[-16:] + sealed[:-16]
@@ -108,24 +124,33 @@ class Express:
     async def post(self, data):
         await self.write(1, struct.pack('!IBBHHH', self.channel, 0x82, 0x38, len(data)+8, 0, 1) + data)
 
-    async def receipt(self, kind, serial):
-        response = fields(value(await self.event(2, 40), 1, 5))
+    async def receipt(self, kind, serial, task=None, *, timeout=40):
+        event = await self.event(2, timeout)
+        if task is not None:
+            require(value(event, 2, 1) == b'\0', 'multipart')
+        response = fields(value(event, 1, 5))
         require(response.get(1) == kind, 'business_phase')
         result = fields(response.get(2))
+        if task is not None:
+            require(result.get(2, task) == task, 'task_id')
         require(result.get(1) == serial and result.get(3, 0) == 0, 'not_accepted')
+
+    async def open_lanes(self, stack, count, port):
+        sock = self.session.control.sock
+        lanes = []
+        for _ in range(count):
+            _, writer = await asyncio.wait_for(asyncio.open_connection(
+                sock.getpeername()[0], port, local_addr=(sock.getsockname()[0], 0)), 5)
+            stack.callback(writer.close)
+            lanes.append(writer)
+        return lanes
 
     async def send(self, name, data, app_id, stage, mime=b'text/plain', progress=None):
         stage('express')
         cipher, count, port = await self.start()
-        sock = self.session.control.sock
         task = str(time.time_ns() // 1000000).encode()
         async with AsyncExitStack() as stack:
-            lanes = []
-            for _ in range(count):
-                _, writer = await asyncio.wait_for(asyncio.open_connection(
-                    sock.getpeername()[0], port, local_addr=(sock.getsockname()[0], 0)), 5)
-                stack.callback(writer.close)
-                lanes.append(writer)
+            lanes = await self.open_lanes(stack, count, port)
             stage('invitation')
             info = message((1, name), (2, len(data)), (3, b'1'), (5, mime))
             invitation = message((1, 1), (2, b'anDrop Mac'), (3, task), (5, info),
@@ -157,4 +182,79 @@ class Express:
             stage('confirming')
             await self.post(business(2, 7, message((1, 2), (2, task))))
             await self.receipt(8, 2)
+            stage('complete')
+
+    async def post_invitation(self, payload):
+        pieces = range(0, len(payload), BUSINESS_PART_SIZE)
+        require(0 < len(pieces) <= MAX_BUSINESS_PARTS, 'file_limit')
+        control = self.session.control
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(20):
+            for pos in pieces:
+                # ACKs free the existing control send window without consuming a reply.
+                while len(control.unacked) >= 16:
+                    await control.flush()
+                    try:
+                        packet = await asyncio.wait_for(loop.sock_recv(control.sock, 65535), .35)
+                    except TimeoutError:
+                        continue
+                    await control.input(packet)
+                end = pos + BUSINESS_PART_SIZE
+                await self.post(business_part(1, payload[pos:end], end < len(payload)))
+
+    async def send_batch(self, files, app_id, stage, progress=None):
+        require(2 <= len(files) <= MAX_BATCH_FILES, 'file_limit')
+        task = batch_task()
+        entries = []
+        for stream, file in enumerate(files, 1):
+            identity = str(stream).encode()
+            info = message((1, file.name), (2, file.size), (3, identity), (5, file.mime))
+            entries.append((5, info))
+        invitation = message((1, 1), (2, b'anDrop Mac'), (3, task), *entries,
+                             (7, b'android.intent.action.SEND'), (10, app_id.encode()))
+        payload = message((1, 1), (2, invitation))
+
+        stage('express')
+        cipher, count, port = await self.start()
+        async with AsyncExitStack() as stack:
+            lanes = await self.open_lanes(stack, count, port)
+            stage('invitation')
+            await self.post_invitation(payload)
+            await self.receipt(2, 1, task)
+            stage('accepted')
+            done = 0
+            striped = cycle(lanes)
+            for stream, file in enumerate(files, 1):
+                identity = str(stream).encode()
+                with file.open() as source:
+                    await self.post(choice(3, number(0, 0), number(1, stream), offset(2, file.size),
+                                           node(5, 3, b''), node(5, 4, file.name), node(5, 5, identity)))
+                    mode = await self.event(4)
+                    parallel = value(mode, 2, 3)
+                    require(value(mode, 1, 3) == stream and parallel in (1, 2), 'stream_mode')
+                    stage('stream')
+                    writers = striped if parallel == 2 else repeat(lanes[0])
+                    pos = 0
+                    if progress and stream == 1:
+                        progress(0)
+                    while pos < file.size:
+                        block = await asyncio.to_thread(source.read_block, pos)
+                        require(0 < len(block) <= file.size - pos, 'changed')
+                        writer = next(writers)
+                        writer.write(chunk(cipher, pos, block, stream))
+                        await asyncio.wait_for(writer.drain(), 10)
+                        pos += len(block)
+                        if progress:
+                            progress(done + pos)
+                writer = next(writers)
+                writer.write(chunk(cipher, pos, b'', stream))
+                await asyncio.wait_for(writer.drain(), 10)
+                result = await self.event(5)
+                require(value(result, 1, 3) == stream and value(result, 2, 3) == 1, 'stream_failed')
+                done += file.size
+            stage('confirming')
+            await self.post(business(2, 7, message((1, 2), (2, task))))
+            # Allow time for the receiver to save the batch, with a five-minute ceiling.
+            receipt_timeout = min(300, 60 + done / (16 * 1024 * 1024))
+            await self.receipt(8, 2, task, timeout=receipt_timeout)
             stage('complete')

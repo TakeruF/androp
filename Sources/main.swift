@@ -10,6 +10,22 @@ import CoreWLAN
 
 var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
 
+#if PR4_MULTI_BETA
+private let applicationDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
+private let shareURLScheme = "androp-beta"
+#else
+private let applicationDisplayName = "anDrop"
+private let shareURLScheme = "androp"
+#endif
+
+private var applicationDisplayVersion: String {
+    #if PR4_MULTI_BETA
+    return Bundle.main.object(forInfoDictionaryKey: "anDropDisplayVersion") as? String ?? applicationVersion
+    #else
+    return applicationVersion
+    #endif
+}
+
 struct Transfer: Identifiable, Codable {
     var id: String
     var direction = "receive"
@@ -123,20 +139,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func canRetry(_ transfer: Transfer) -> Bool { ["failed", "declined"].contains(transfer.state) }
     func outgoingTransfer(for peer: Peer) -> Transfer? { outgoing.first { $0.peer.id == peer.id }.flatMap { item in transfers.first { $0.id == item.id } } }
     var recipientFiles: [URL] { outgoing.first?.files ?? selectedFiles }
-    // Keep discoverable recipients clickable and retain every started transfer.
     var visiblePeers: [Peer] {
-        let candidates = candidatePeers
-        let visibleIDs = Set(candidates.map(\.id))
-        return candidates + outgoing.map(\.peer).filter { !visibleIDs.contains($0.id) }
+        let available = availablePeers
+        let selected = outgoing.map(\.peer).map { peer in
+            if peer.lyra != nil { return peer }
+            return available.first { $0.id == peer.id } ?? peer
+        }
+        return sortedPickerPeers(Peer.pickerCandidates(available, excluding: selected) + selected)
     }
     @Published var selectedFiles: [URL] = []
     private var selectedPreserveOriginals = false
-    func canSend(to peer: Peer) -> Bool {
+    private var canStartOutgoing: Bool {
         receiving && engineReady && !recipientFiles.isEmpty
             && !transfers.contains { $0.direction == "receive" && $0.active }
-            && !outgoing.contains { $0.peer.id == peer.id }
-            && candidatePeers.contains { $0.id == peer.id }
     }
+    func canSend(to peer: Peer) -> Bool { canStartOutgoing && candidatePeers.contains { $0.id == peer.id } }
     @Published var tab = 0
     @Published var bluetooth = L("Preparing Bluetooth", "正在准备蓝牙")
     @Published var error = ""
@@ -247,12 +264,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.isFileURL { addFiles([url]) }
-            else if url.scheme == "androp", url.host == "control" {
+            else if url.scheme == shareURLScheme, url.host == "control" {
                 // Legacy control URLs now open the ordinary settings window.
                 showSettings()
                 return
             }
-            else if url.scheme == "androp", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
+            else if url.scheme == shareURLScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
                 guard let items = parts.queryItems, !items.isEmpty, items.allSatisfy({ $0.name == "bookmark" && $0.value != nil }) else {
                     error = L("URL and text sharing are not supported. Choose files to send.", "不支持 URL 或文本共享，请选择文件发送。"); showWindow(); return
                 }
@@ -280,18 +297,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func setupMenus() {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
-        appMenu.addItem(withTitle: L("About anDrop", "关于 anDrop"), action: #selector(about), keyEquivalent: "")
+        appMenu.addItem(withTitle: L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)"), action: #selector(about), keyEquivalent: "")
         appMenu.addItem(withTitle: L("Transfers", "传输"), action: #selector(showWindow), keyEquivalent: "")
         if updates.isAvailable { appMenu.addItem(withTitle: L("Check for Updates…", "检查更新…"), action: #selector(checkForUpdates), keyEquivalent: "") }
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: L("Quit anDrop", "退出 anDrop"), action: #selector(quit), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), action: #selector(quit), keyEquivalent: "q")
         for entry in appMenu.items where entry.action != nil { entry.target = self }
         let editItem = NSMenuItem(); menu.addItem(editItem); let editMenu = NSMenu(title: L("Edit", "编辑")); editItem.submenu = editMenu
         editMenu.addItem(withTitle: L("Copy", "拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: "anDrop")
+        item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: applicationDisplayName)
+        #if PR4_MULTI_BETA
+        item?.button?.toolTip = applicationDisplayName
+        #endif
         item?.button?.image?.isTemplate = true
         let statusMenu = NSMenu(); statusMenu.autoenablesItems = false; statusMenu.delegate = self; item?.menu = statusMenu
         rebuildMenu()
@@ -299,8 +319,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func checkForUpdates() { updates.checkForUpdates() }
     @objc func about() {
         let alert = NSAlert()
-        alert.messageText = "anDrop \(applicationVersion)"
-        alert.informativeText = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        #if PR4_MULTI_BETA
+        alert.messageText = applicationDisplayName
+        alert.informativeText = applicationDisplayVersion + "\n\n" + description
+        #else
+        alert.messageText = "\(applicationDisplayName) \(applicationVersion)"
+        alert.informativeText = description
+        #endif
         alert.addButton(withTitle: L("Close", "关闭"))
         alert.addButton(withTitle: L("Licenses…", "许可证…"))
         if alert.runModal() == .alertSecondButtonReturn, let resources = Bundle.main.resourceURL {
@@ -479,7 +505,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             add(L("Check for Updates…", "检查更新…"), #selector(checkForUpdates))
             menu.items.last?.isEnabled = !busy && (updates.canCheck || updates.readyVersion != nil)
         }
-        add(L("Quit anDrop", "退出 anDrop"), #selector(quit))
+        add(L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), #selector(quit))
     }
     @objc func repairPetal() {
         guard !petalRepairing, !busy, let petal = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.EMUIInterconnect.app" }), let url = petal.bundleURL else { return }
@@ -512,7 +538,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func showWindow() {
         if transferWindow == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 480), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            w.title = L("anDrop Transfers", "anDrop 传输"); w.isReleasedWhenClosed = false
+            w.title = L("\(applicationDisplayName) Transfers", "\(applicationDisplayName) 传输"); w.isReleasedWhenClosed = false
             w.contentMinSize = NSSize(width: 380, height: 260)
             w.contentView = NSHostingView(rootView: TransferListView(model: self)); w.center(); transferWindow = w
         }
@@ -529,7 +555,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func showSettings() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = L("anDrop Settings", "anDrop 设置"); w.isReleasedWhenClosed = false
+            w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView(model: self)); w.center(); window = w
         }
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -559,16 +585,37 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         recipientPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateCompletedRecipientDismissal()
     }
-    func peerTitle(_ peer: Peer) -> String { peer.title(aliases: peerAliases, chinese: appLanguage() == "zh") }
-    func peerSubtitle(_ peer: Peer) -> String { peer.subtitle(aliases: peerAliases, chinese: appLanguage() == "zh") }
-    func peerIsAmbiguous(_ peer: Peer) -> Bool { peer.isAmbiguous(among: candidatePeers, aliases: peerAliases, chinese: appLanguage() == "zh") }
-    // Hidden devices are filtered out of sending only; receiving is unaffected.
-    var candidatePeers: [Peer] { hiddenDevices.visible(sortedPeers) }
-    var sortedPeers: [Peer] {
-        // Mac-to-Mac transfers use AirDrop. Keep discovery and incoming requests intact.
-        peers.filter { !($0.kind == .computer && $0.brand == "Apple") }.sorted { lhs, rhs in
+    func pickerAlias(for peer: Peer) -> String? {
+        guard !peerAliases.isEmpty else { return nil }
+        return peer.pickerRoutes(in: peers).lazy.compactMap { self.peerAliases[$0.aliasKey] }.first { !$0.isEmpty }
+    }
+    func peerTitle(_ peer: Peer) -> String {
+        pickerAlias(for: peer) ?? peer.title(aliases: [:], chinese: appLanguage() == "zh")
+    }
+    func peerSubtitle(_ peer: Peer) -> String {
+        peer.details(excluding: peerTitle(peer), chinese: appLanguage() == "zh")
+    }
+    func peerIsAmbiguous(_ peer: Peer) -> Bool {
+        let chinese = appLanguage() == "zh"
+        let title = peerTitle(peer), label = peer.deviceLabel(chinese: chinese)
+        return visiblePeers.contains {
+            $0.pickerIdentity != peer.pickerIdentity && peerTitle($0) == title && $0.deviceLabel(chinese: chinese) == label
+        }
+    }
+    // Exclude Macs only from sending. Keep discovery and incoming requests intact.
+    // Apply user hiding separately so a nearby Mac alone never prompts a restore.
+    var supportedRecipients: [Peer] {
+        peers.filter { !($0.kind == .computer && $0.brand == "Apple") }
+    }
+    private var availablePeers: [Peer] { hiddenDevices.visible(supportedRecipients) }
+    var candidatePeers: [Peer] { Peer.pickerCandidates(availablePeers, excluding: outgoing.map(\.peer)) }
+    private func sortedPickerPeers(_ peers: [Peer]) -> [Peer] {
+        peers.sorted { lhs, rhs in
             let left = peerSubtitle(lhs) + peerTitle(lhs), right = peerSubtitle(rhs) + peerTitle(rhs)
-            return left == right ? lhs.id < rhs.id : left.localizedStandardCompare(right) == .orderedAscending
+            let order = left.localizedStandardCompare(right)
+            if order != .orderedSame { return order == .orderedAscending }
+            let leftKey = lhs.lyra?.group ?? lhs.id, rightKey = rhs.lyra?.group ?? rhs.id
+            return leftKey == rightKey ? lhs.id < rhs.id : leftKey < rightKey
         }
     }
     var maximumRecipientGridHeight: CGFloat {
@@ -592,15 +639,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func savePeerName(_ text: String, for peer: Peer) -> Bool {
         guard let name = Peer.normalizedAlias(text) else { return false }
-        if name.isEmpty { peerAliases.removeValue(forKey: peer.aliasKey) }
-        else { peerAliases[peer.aliasKey] = name }
+        for route in peer.pickerRoutes(in: peers) {
+            peerAliases[route.aliasKey] = name.isEmpty ? nil : name
+        }
         UserDefaults.standard.set(peerAliases, forKey: "peerAliases")
         renamingPeer = nil
         return true
     }
     func hidePeer(_ peer: Peer) {
         guard !busy else { return }
-        hiddenDevices.hide(peer)
+        hiddenDevices.hide(peer, matching: peers)
         saveHiddenDevices()
         if renamingPeer?.id == peer.id { renamingPeer = nil }
     }
@@ -758,9 +806,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "peers":
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
                 lastPeerUpdate = .now()
-                peers = (value["peers"] as? [[String: String]] ?? []).compactMap { obj in
-                    guard let id = obj["id"], let name = obj["name"] else { return nil }; return Peer(id: id, name: name, brand: obj["brand"] ?? "", kind: Peer.Kind(rawValue: obj["kind"] ?? "") ?? .unknown)
-                }
+                peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
             case "huawei_discovery":
@@ -1017,7 +1063,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     private func beginSend(to peer: Peer, files: [URL], preserveOriginals: Bool = false, replacing previousID: String? = nil) {
         var label = [peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh")].filter { !$0.isEmpty }.joined(separator: " · ")
-        if peerIsAmbiguous(peer) { label += " · " + peer.distinguishingCode(among: peers) }
+        if peerIsAmbiguous(peer) { label += " · " + peer.distinguishingCode(among: visiblePeers) }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let item = OutgoingPresentation(id: id, peer: peer, files: files, preserveOriginals: preserveOriginals)
         if let previousID, let index = outgoing.firstIndex(where: { $0.id == previousID }) { outgoing[index] = item }
@@ -1040,6 +1086,20 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             pendingRetryIDs.remove(id)
         }
     }
+    func reselectionPeer(for id: String) -> Peer? {
+        guard !pendingRetryIDs.contains(id),
+              let item = outgoing.first(where: { $0.id == id }), item.peer.lyra != nil,
+              let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
+              !peers.contains(where: { $0.id == item.peer.id }) else { return nil }
+        return Peer.pickerCandidates(availablePeers.filter { $0.pickerIdentity == item.peer.pickerIdentity }).first
+    }
+    func reselectOutgoing(_ id: String, to requestedPeer: Peer) {
+        expirePeerUpdates()
+        guard canStartOutgoing, let peer = reselectionPeer(for: id), peer.id == requestedPeer.id,
+              let item = outgoing.first(where: { $0.id == id }) else { return }
+        beginSend(to: peer, files: item.files, preserveOriginals: item.preserveOriginals, replacing: id)
+        updateCompletedRecipientDismissal()
+    }
     func retryOutgoing(_ id: String) {
         guard let item = outgoing.first(where: { $0.id == id }),
               let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
@@ -1061,7 +1121,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         expirePeerUpdates()
         for item in outgoing where pendingRetryIDs.contains(item.id) {
             guard let transfer = transfers.first(where: { $0.id == item.id }), canRetry(transfer),
-                  let peer = candidatePeers.first(where: { $0.id == item.peer.id }) else { continue }
+                  let peer = availablePeers.first(where: { $0.id == item.peer.id }) else { continue }
             cancelOutgoingRetry(item.id)
             beginSend(to: peer, files: item.files, preserveOriginals: item.preserveOriginals, replacing: item.id)
         }
@@ -1113,13 +1173,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func changeLanguage(_ value: String) {
         language = value; UserDefaults.standard.set(value, forKey: "language"); configureBundleLanguage(); configureEngine(); setupNotifications(); rebuildMenu()
         if let appMenu = NSApp.mainMenu?.items.first?.submenu {
-            appMenu.items[0].title = L("About anDrop", "关于 anDrop")
+            appMenu.items[0].title = L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)")
             appMenu.items[1].title = L("Transfers", "传输")
             appMenu.items.first(where: { $0.action == #selector(checkForUpdates) })?.title = L("Check for Updates…", "检查更新…")
-            appMenu.items.last?.title = L("Quit anDrop", "退出 anDrop")
+            appMenu.items.last?.title = L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)")
         }
         if let edit = NSApp.mainMenu?.items.last { edit.title = L("Edit", "编辑"); edit.submenu?.title = edit.title; edit.submenu?.items.first?.title = L("Copy", "拷贝"); edit.submenu?.items.last?.title = L("Paste", "粘贴") }
-        window?.title = L("anDrop Settings", "anDrop 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
+        window?.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
     }
     @available(macOS 13, *)
     func changeLogin(_ value: Bool) {
@@ -1249,7 +1309,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             return
         }
         service.recipients = ["support@takeruf.com"]
-        service.subject = "anDrop " + applicationVersion + L(" — Bug report", " — 问题反馈")
+        service.subject = applicationDisplayName + " " + applicationVersion + L(" — Bug report", " — 问题反馈")
         service.delegate = self; reportMailService = service
         diagnosticMessage = L("Review the draft and attachment in Mail, then send it when ready.", "请在邮件中检查草稿和附件，确认后再发送。")
         service.perform(withItems: [body, file])
@@ -1503,7 +1563,7 @@ struct RecipientView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable().frame(width: 42, height: 42)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("anDrop").font(.system(size: 19, weight: .semibold))
+                    Text(applicationDisplayName).font(.system(size: 19, weight: .semibold))
                     Text(model.recipientFiles.count == 1 ? model.recipientFiles[0].lastPathComponent : L("\(model.recipientFiles.count) files", "\(model.recipientFiles.count) 个文件"))
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -1520,7 +1580,7 @@ struct RecipientView: View {
                     ProgressView().controlSize(.small)
                     Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
                     // Otherwise a fully hidden list looks like a discovery failure.
-                    Text(model.sortedPeers.isEmpty
+                    Text(model.supportedRecipients.isEmpty
                          ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
                          : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)
@@ -1585,7 +1645,7 @@ private struct RenamePeerView: View {
 
     init(model: AppModel, peer: Peer) {
         self.model = model; self.peer = peer
-        _draft = State(initialValue: model.peerAliases[peer.aliasKey] ?? "")
+        _draft = State(initialValue: model.pickerAlias(for: peer) ?? "")
     }
     private func save() {
         invalid = !model.savePeerName(draft, for: peer)
@@ -1619,7 +1679,7 @@ private struct RecipientTile: View {
     private var transfer: Transfer? { model.outgoingTransfer(for: peer) }
     private var retrying: Bool { transfer.map { model.pendingRetryIDs.contains($0.id) } ?? false }
     private var accessibleName: String {
-        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.peers) : ""]
+        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.visiblePeers) : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
     private var avatar: some View {
@@ -1636,7 +1696,7 @@ private struct RecipientTile: View {
         Button(L("Rename Device…", "重命名设备…")) { model.renamePeer(peer) }.disabled(model.busy)
         Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
     }
-    private func transferPresentation(_ transfer: Transfer) -> some View {
+    private func transferPresentation(_ transfer: Transfer, selectingAgain: Bool = false) -> some View {
         VStack(spacing: 6) {
             avatar.accessibilityHidden(true)
             name.accessibilityLabel(accessibleName)
@@ -1645,7 +1705,8 @@ private struct RecipientTile: View {
                 .foregroundStyle(!retrying && model.canRetry(transfer) ? Color.red : Color.blue)
                 .lineLimit(2).multilineTextAlignment(.center)
             if model.canRetry(transfer), !retrying {
-                Text(L("Click to retry", "点击重试")).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(selectingAgain ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
     }
@@ -1653,10 +1714,17 @@ private struct RecipientTile: View {
         VStack(spacing: 6) {
             if let transfer {
                 if model.canRetry(transfer) {
-                    Button { model.retryOutgoing(transfer.id) } label: { transferPresentation(transfer) }
-                        .buttonStyle(.plain)
-                        .disabled(!model.receiving || !model.engineReady || retrying)
-                        .accessibilityLabel(L("Retry sending to \(accessibleName)", "重试发送到 \(accessibleName)"))
+                    let replacement = model.reselectionPeer(for: transfer.id)
+                    Button {
+                        if let replacement { model.reselectOutgoing(transfer.id, to: replacement) }
+                        else { model.retryOutgoing(transfer.id) }
+                    } label: { transferPresentation(transfer, selectingAgain: replacement != nil) }
+                    .id(replacement?.id ?? transfer.id)
+                    .buttonStyle(.plain)
+                    .disabled(!model.receiving || !model.engineReady || retrying)
+                    .accessibilityLabel(replacement == nil
+                        ? L("Retry sending to \(accessibleName)", "重试发送到 \(accessibleName)")
+                        : L("Select \(accessibleName) again", "重新选择 \(accessibleName)"))
                 } else {
                     transferPresentation(transfer)
                 }
@@ -1679,7 +1747,7 @@ private struct RecipientTile: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.peerIsAmbiguous(peer) {
-                Text(peer.distinguishingCode(among: model.peers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                Text(peer.distinguishingCode(among: model.visiblePeers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 4)
@@ -1816,7 +1884,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
         VStack(alignment: .leading, spacing: 20) {
-            HStack { Text("anDrop").font(.title2.bold()); Spacer() }
+            HStack { Text(applicationDisplayName).font(.title2.bold()); Spacer() }
             if let incoming = model.transfers.first(where: { $0.state == "request" }) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("\(fileCountLabel(incoming.count)) from \(incoming.peer)", "来自 \(incoming.peer) 的 \(incoming.count) 个文件")).font(.headline)
@@ -1945,7 +2013,7 @@ struct SettingsView: View {
             if model.petalRunning { Button(model.petalRepairing ? L("Restarting Petal…", "正在重启鸿蒙星河互联…") : L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), action: model.repairPetal).disabled(model.busy || model.petalRepairing) }
             UpdateSettingsView(updates: model.updates, chinese: appLanguage() == "zh", busy: model.busy)
             Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
-            HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationVersion).font(.caption).foregroundStyle(.secondary) }
+            HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationDisplayVersion).font(.caption).foregroundStyle(.secondary) }
             Text(L("Mutual Transfer Alliance · Huawei Share · Same Wi-Fi required.", "互传联盟 · 华为分享 · 需连接同一 Wi-Fi。")).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
