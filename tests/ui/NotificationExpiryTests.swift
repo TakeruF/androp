@@ -29,7 +29,21 @@ extension AppModel {
         precondition(!transferNotificationIsObsolete(id: id, category: "complete"), "Result notifications keep their three-minute lifetime")
         transfers[0].state = "request"
         precondition(!transferNotificationIsObsolete(id: id, category: "receive"))
+        let initial = selectionTestNotificationRequests.count
+        presentReceiveRequest(id: id, authorized: true, alerts: true)
+        precondition(selectionTestNotificationRequests.count == initial + 1)
+        precondition(selectionTestNotificationRequests.last?.content.categoryIdentifier == "receive")
+        precondition(selectionTestNotificationRequests.last?.identifier == id)
+        precondition(selectionTestReceiveAlerts.isEmpty)
+        presentReceiveRequest(id: id, authorized: false, alerts: false)
+        presentReceiveRequest(id: id, authorized: true, alerts: false)
+        precondition(selectionTestReceiveAlerts == [id, id])
+        precondition(selectionTestNotificationRequests.count == initial + 1)
         transfers[0].state = "transferring"
+        presentReceiveRequest(id: id, authorized: true, alerts: true)
+        precondition(selectionTestNotificationRequests.count == initial + 1)
+        showReceiveAlert(id: id) // A late failure must not reopen a resolved request.
+        precondition(selectionTestReceiveAlerts == [id, id])
         precondition(transferNotificationIsObsolete(id: id, category: "receive"))
         transfers[0].state = "complete"
         transfers[0].photosImport = .init(phase: .importing, totalCount: 1)

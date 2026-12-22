@@ -6,10 +6,51 @@ import CryptoKit
 
 struct Peer: Identifiable, Equatable {
     enum Kind: String, Codable { case phone, tablet, computer, unknown }
+    struct Lyra: Equatable {
+        enum Medium: String { case medium128 = "128", medium256 = "256" }
+        let group: String
+        let medium: Medium
+        let rank: Int?
+    }
+    enum PickerIdentity: Hashable {
+        case endpoint(String)
+        case lyra(group: String, kind: Kind, name: String)
+    }
     let id: String
     let name: String
     var brand = ""
     var kind: Kind = .unknown
+    var lyra: Lyra?
+
+    var pickerIdentity: PickerIdentity {
+        guard let lyra else { return .endpoint(id) }
+        return .lyra(group: lyra.group, kind: kind, name: name)
+    }
+
+    func pickerRoutes(in peers: [Peer]) -> [Peer] {
+        guard lyra != nil else { return [self] }
+        return [self] + peers.filter { $0.id != id && $0.pickerIdentity == pickerIdentity }
+            .sorted { $0.id < $1.id }
+    }
+
+    static func pickerCandidates(_ peers: [Peer], excluding selected: [Peer] = []) -> [Peer] {
+        let selectedIDs = Set(selected.map(\.id))
+        let selectedRows = Set(selected.map(\.pickerIdentity))
+        var candidates: [PickerIdentity: Peer] = [:]
+        for peer in peers where !selectedIDs.contains(peer.id) && !selectedRows.contains(peer.pickerIdentity) {
+            if let previous = candidates[peer.pickerIdentity] {
+                let rank = peer.lyra?.rank
+                let previousRank = previous.lyra?.rank
+                if rank == previousRank {
+                    guard peer.id < previous.id else { continue }
+                } else {
+                    guard let rank, previousRank.map({ rank < $0 }) ?? true else { continue }
+                }
+            }
+            candidates[peer.pickerIdentity] = peer
+        }
+        return Array(candidates.values)
+    }
 
     // Hash the advertised device identity (or Bluetooth endpoint fallback), never the account/display name.
     var aliasKey: String {
@@ -78,6 +119,20 @@ struct Peer: Identifiable, Equatable {
     }
 }
 
+extension Peer {
+    init?(advertisement: [String: String]) {
+        guard let id = advertisement["id"], let name = advertisement["name"] else { return nil }
+        self.init(id: id, name: name, brand: advertisement["brand"] ?? "",
+                  kind: Kind(rawValue: advertisement["kind"] ?? "") ?? .unknown)
+        if id.hasPrefix("lyra:"), brand == "Xiaomi", kind == .phone || kind == .tablet,
+           let group = advertisement["lyra_group"], !group.isEmpty,
+           let value = advertisement["lyra_medium"], let medium = Lyra.Medium(rawValue: value) {
+            let rank: Int? = Int(advertisement["lyra_rank"] ?? "").flatMap { $0 >= 0 ? $0 : nil }
+            lyra = Lyra(group: group, medium: medium, rank: rank)
+        }
+    }
+}
+
 // A device the user keeps out of the recipient list on this Mac.
 // Stored under the hashed identity with display metadata only, never the raw ID,
 // so the list can be shown and restored while the device is offline.
@@ -86,9 +141,12 @@ struct HiddenDevice: Codable, Identifiable, Equatable {
     var name = ""
     var brand = ""
     var kind: Peer.Kind = .unknown
+    var matchingAliasKeys: [String]?
 
-    init(peer: Peer) {
+    init(peer: Peer, matching peers: [Peer] = []) {
         id = peer.aliasKey; name = peer.name; brand = peer.brand; kind = peer.kind
+        let keys = peer.pickerRoutes(in: peers).dropFirst().map(\.aliasKey)
+        matchingAliasKeys = keys.isEmpty ? nil : keys
     }
     // Metadata for the avatar and the labels; carries no identity.
     var displayPeer: Peer { Peer(id: "", name: name, brand: brand, kind: kind) }
@@ -116,11 +174,18 @@ struct HiddenDevices: Codable, Equatable {
     private(set) var devices: [HiddenDevice]
 
     init(devices: [HiddenDevice] = []) { self.devices = devices }
-    func contains(_ peer: Peer) -> Bool { devices.contains { $0.id == peer.aliasKey } }
-    func visible(_ peers: [Peer]) -> [Peer] { peers.filter { !contains($0) } }
-    mutating func hide(_ peer: Peer) {
+    func contains(_ peer: Peer) -> Bool {
+        let key = peer.aliasKey
+        return devices.contains { $0.id == key || $0.matchingAliasKeys?.contains(key) == true }
+    }
+    func visible(_ peers: [Peer]) -> [Peer] {
+        guard !devices.isEmpty else { return peers }
+        let hiddenRows = Set(peers.filter(contains).map(\.pickerIdentity))
+        return peers.filter { !hiddenRows.contains($0.pickerIdentity) }
+    }
+    mutating func hide(_ peer: Peer, matching peers: [Peer] = []) {
         guard !contains(peer) else { return }
-        devices.insert(HiddenDevice(peer: peer), at: 0)
+        devices.insert(HiddenDevice(peer: peer, matching: peers), at: 0)
     }
     mutating func show(_ device: HiddenDevice) { devices.removeAll { $0.id == device.id } }
 }

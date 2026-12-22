@@ -2,6 +2,10 @@
 
 [简体中文](testing.md) · English
 
+## 2026-12-22 · 1.4.0 · Xiaomi Share
+
+The author of [PR #4](https://github.com/TakeruF/androp/pull/4) verified single-file transfers both ways on a Redmi K90 Pro Max (Xiaomi Share 5.5.2). A tester reported success on beta 14047, which also recorded a failed two-file send. The report does not establish whether the files arrived on that attempt. The release uses the same transfer sources. Local tests cover batch approval, rejection and device grouping. Build 14048 has not been retested on a physical Xiaomi phone or tablet.
+
 ## 2026-11-17: Public 1.3.7 original-file batches and update installation
 
 Published [1.3.7](https://github.com/TakeruF/androp/releases/tag/v1.3.7), build 13700, from tag commit `05fc0c7`. The original-file batch implementation passes 325 Python tests, 55 Swift tests and the production AppModel regression. A complete engine rebuild was used: the bundled engine, Huawei runtime and motion-photo code match source, as do all five packaged Huawei scripts.

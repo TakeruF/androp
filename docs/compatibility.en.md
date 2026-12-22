@@ -2,7 +2,7 @@
 
 [简体中文](compatibility.md) · English
 
-Compatibility update: **2026-10-17**. Coverage includes recorded tests and the developer’s confirmation of broader testing on both OPPO devices. Validation status belongs in this repository, not in device-brand restrictions in the app UI.
+Compatibility update: **2026-12-22**. Coverage includes recorded tests and the developer’s confirmation of broader testing on both OPPO devices. Validation status belongs in this repository, not in device-brand restrictions in the app UI.
 
 Official Huawei Share support is the headline feature of the 1.2.0 release. Model coverage and transfer limits describe the scope of this support. 鸿蒙星河互联 coexistence remains experimental.
 
@@ -13,7 +13,7 @@ Reports of both successful and unsuccessful transfers are welcome: [Device compa
 | OPPO Find X9 Pro, Chinese ColorOS 17 / Android 17, 互传 17.2.36 | **Physically tested** | Multiple physical test scenarios, including same-Wi-Fi transfers in both directions; matching hashes |
 | OPPO Pad 4 Pro | **Physically tested in both directions** | Multiple physical test scenarios, including discovery, tablet identification and same-Wi-Fi transfers in both directions; model and broader coverage confirmed by the developer on 2026-10-17 |
 | Other OPPO models | **Untested** | No compatibility guarantee from the tested model |
-| Xiaomi / 小米 | **Untested** | Compatible 互传联盟 devices are a target |
+| Xiaomi / Redmi | Limited device testing | [Redmi K90 Pro Max and batch testing](testing.en.md) |
 | HONOR / 荣耀 | **Untested** | Compatible 互传联盟 devices are a target |
 | vivo | **Untested** | Compatible 互传联盟 devices are a target |
 | Other participating brands | **Untested** | Model, region and software version may matter |

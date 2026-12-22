@@ -66,6 +66,31 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.engine.discovered(DEVICE,advertisement('s'))
         self.assertIs(self.engine.devices[ID],replacement)
 
+    async def test_lyra_named_endpoint_only_routes_during_current_scan(self):
+        engine = self.engine
+        target = SimpleNamespace(peer_id='lyra:fixture', name='Phone', ttl=2)
+        callbacks = []
+        async def observe(callback):
+            callbacks.append(callback)
+            await asyncio.Event().wait()
+        with patch('engine.lyra_discovery.observe', observe), patch('lyra_sender.send_selected') as send:
+            await engine.command({'command': 'scan', 'value': True})
+            await asyncio.sleep(0)
+            callbacks[0](target)
+            engine.publish_peers()
+            self.assertIn({'id': target.peer_id, 'name': 'Phone', 'kind': 'phone', 'brand': 'Xiaomi'},
+                          self.events.call_args.kwargs['peers'])
+            await engine.send(target.peer_id, ['test'])
+            send.assert_awaited_once()
+            self.assertIs(send.await_args.args[2], target)
+            self.clock.return_value += 2
+            await engine.send(target.peer_id, ['test'])
+            send.assert_awaited_once()
+            self.assertEqual(self.events.call_args.kwargs['state'], 'failed')
+            callbacks[0](target)
+            await engine.command({'command': 'scan', 'value': False})
+            self.assertFalse(engine.lyra_peers)
+
     async def test_closing_chooser_clears_and_ignores_late_callbacks(self):
         await self.engine.command({'command':'scan','value':False})
         self.engine.discovered(DEVICE,advertisement())

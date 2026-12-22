@@ -4,33 +4,55 @@
 from pathlib import Path
 import json, os, platform, plistlib, re, runpy, shutil, subprocess, sys, tempfile
 ROOT=Path(__file__).resolve().parent
-FINAL=Path(os.environ.get('ANDROP_OUTPUT',str(ROOT/'build/anDrop.app'))).resolve()
-APP=Path(tempfile.mkdtemp(prefix='androp-build-'))/'anDrop.app'
+PR4_MULTI_BETA='--pr4-multi-beta' in sys.argv[1:]
+if PR4_MULTI_BETA and sys.argv[1:]!=['--pr4-multi-beta']:
+ raise SystemExit('--pr4-multi-beta must be used on its own')
+APP_STORE='--app-store' in sys.argv
+USE_SPARKLE=not (APP_STORE or PR4_MULTI_BETA)
+APP_NAME='anDrop Beta' if PR4_MULTI_BETA else 'anDrop'
+if PR4_MULTI_BETA:
+ FINAL=ROOT/'build'/f'{APP_NAME}.app'
+ if FINAL.parent.is_symlink() or FINAL.exists() or FINAL.is_symlink():
+  raise SystemExit(f'Refusing to overwrite or redirect the PR4 Multi Beta output: {FINAL}')
+ FINAL.parent.mkdir(parents=True,exist_ok=True)
+ staging=tempfile.TemporaryDirectory(prefix='.androp-pr4-multi-beta-',dir=FINAL.parent)
+ APP=Path(staging.name)/FINAL.name
+else:
+ FINAL=Path(os.environ.get('ANDROP_OUTPUT',str(ROOT/'build/anDrop.app'))).resolve()
+ APP=Path(tempfile.mkdtemp(prefix='androp-build-'))/'anDrop.app'
+BUILD_WORK=APP.parent if PR4_MULTI_BETA else ROOT/'build'
 IDENTITY=os.environ.get('ANDROP_SIGN_IDENTITY','-')
 CONFIG=json.loads((ROOT/'release.json').read_text())
-BUNDLE_ID=os.environ.get('ANDROP_BUNDLE_ID',CONFIG['bundle_identifier'])
+BUNDLE_ID='com.takeruf.anDrop.beta' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUNDLE_ID',CONFIG['bundle_identifier'])
 # Keep the selected Xcode compiler and SDK together even when the invoking
 # shell exports a newer Command Line Tools SDKROOT.
 os.environ['SDKROOT']=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
-VERSION=os.environ.get('ANDROP_VERSION',CONFIG['version'])
-BUILD=os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
+VERSION='1.4.0' if PR4_MULTI_BETA else os.environ.get('ANDROP_VERSION',CONFIG['version'])
+BUILD='14047' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',VERSION) or not BUILD.isdigit():raise SystemExit('Invalid version/build number')
-APP_STORE='--app-store' in sys.argv
 MIN_OS=CONFIG['minimum_macos']
 TARGET=platform.machine()+'-apple-macos'+MIN_OS
 SPARKLE=None
-if not APP_STORE:
+if USE_SPARKLE:
  SPARKLE=runpy.run_path(str(ROOT/'scripts/fetch-sparkle.py'))['fetch_sparkle']()
 SIGN_OPTIONS=['--options','runtime','--timestamp'] if IDENTITY!='-' else []
+PR4_SWIFT_FLAGS=['-D','PR4_MULTI_BETA'] if PR4_MULTI_BETA else []
 
-def run(*cmd):subprocess.run([str(x) for x in cmd],check=True)
+def run(*cmd,env=None):subprocess.run([str(x) for x in cmd],check=True,env=env)
 for path in ['Contents/MacOS','Contents/Resources','Contents/PlugIns/anDropShare.appex/Contents/MacOS']:(APP/path).mkdir(parents=True,exist_ok=True)
 # Declare a menu-bar app so URL launches do not promote it to regular and
 # trigger an asynchronous deactivation when the runtime restores accessory.
 # Petal coexistence still opts into regular activation explicitly at runtime.
-info={'CFBundleExecutable':'anDrop','CFBundleIdentifier':BUNDLE_ID,'CFBundleName':'anDrop','CFBundleDisplayName':'anDrop','CFBundlePackageType':'APPL','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSBluetoothAlwaysUsageDescription':'Discover nearby devices for file sharing through the Mutual Transfer Alliance (互传联盟) ecosystem.','NSLocalNetworkUsageDescription':'Send and receive files with Android devices on the same Wi-Fi.','NSHighResolutionCapable':True,'LSUIElement':True,'CFBundleURLTypes':[{'CFBundleURLName':BUNDLE_ID+'.share','CFBundleURLSchemes':['androp']}],'CFBundleDocumentTypes':[{'CFBundleTypeName':'Files','CFBundleTypeRole':'Viewer','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','com.apple.live-photo-bundle','com.apple.private.live-photo-bundle']}],'CFBundleIconFile':'AppIconPaperplane','CFBundleIconName':'AppIconPaperplane'}
+url_type={'CFBundleURLName':BUNDLE_ID+'.share','CFBundleURLSchemes':['androp-beta' if PR4_MULTI_BETA else 'androp']}
+if PR4_MULTI_BETA:url_type['CFBundleTypeRole']='Editor'
+info={'CFBundleExecutable':'anDrop','CFBundleIdentifier':BUNDLE_ID,'CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'APPL','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSBluetoothAlwaysUsageDescription':'Discover nearby devices for file sharing through the Mutual Transfer Alliance (互传联盟) ecosystem.','NSLocalNetworkUsageDescription':'Send and receive files with Android devices on the same Wi-Fi.','NSHighResolutionCapable':True,'LSUIElement':True,'CFBundleURLTypes':[url_type],'CFBundleDocumentTypes':[{'CFBundleTypeName':'Files','CFBundleTypeRole':'Viewer','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','com.apple.live-photo-bundle','com.apple.private.live-photo-bundle']}],'CFBundleIconFile':'AppIconPaperplane','CFBundleIconName':'AppIconPaperplane'}
+if PR4_MULTI_BETA:
+ info['anDropDisplayVersion']=f'{VERSION} PR4 Multi Beta ({BUILD})'
+ info['anDropShowSettingsOnLaunch']=True
+info['NSBonjourServices']=['_lyra-mdns._udp']
 info['LSApplicationCategoryType']='public.app-category.utilities'
-info['NSServices']=[{'NSMenuItem':{'default':'Send Originals with anDrop'},'NSMessage':'sendOriginalFiles','NSPortName':'anDrop','NSSendFileTypes':['public.data'],'NSRequiredContext':{}}]
+service_title=f'Send Originals with {APP_NAME}'
+info['NSServices']=[{'NSMenuItem':{'default':service_title},'NSMessage':'sendOriginalFiles','NSPortName':APP_NAME,'NSSendFileTypes':['public.data'],'NSRequiredContext':{}}]
 info['NSAppleEventsUsageDescription']='Show and select received files in Finder on the desktop where you clicked Show in Finder.'
 info['NSPhotoLibraryAddUsageDescription']='Automatically add received pictures, videos and Live Photos to Photos when you enable this option in anDrop Settings. Successfully imported media is kept only in Photos; its received copy is removed.'
 for locale, purpose in {
@@ -39,35 +61,38 @@ for locale, purpose in {
 }.items():
  localized=APP/'Contents/Resources'/f'{locale}.lproj';localized.mkdir(exist_ok=True)
  (localized/'InfoPlist.strings').write_bytes(plistlib.dumps({'NSAppleEventsUsageDescription':purpose,'NSPhotoLibraryAddUsageDescription':'开启 anDrop 设置中的自动导入后，将收到的照片、视频和实况照片添加到“照片”。成功导入的媒体仅保留在“照片”，并从接收文件夹移除副本。' if locale=='zh-Hans' else info['NSPhotoLibraryAddUsageDescription']},fmt=plistlib.FMT_BINARY))
- (localized/'ServicesMenu.strings').write_bytes(plistlib.dumps({'Send Originals with anDrop':'通过 anDrop 发送原始文件' if locale=='zh-Hans' else 'Send Originals with anDrop'},fmt=plistlib.FMT_BINARY))
-if not APP_STORE:
+ (localized/'ServicesMenu.strings').write_bytes(plistlib.dumps({service_title:f'通过 {APP_NAME} 发送原始文件' if locale=='zh-Hans' else service_title},fmt=plistlib.FMT_BINARY))
+if USE_SPARKLE:
  info.update({'SUFeedURL':os.environ.get('ANDROP_FEED_URL',CONFIG['feed_url']),'SUPublicEDKey':(ROOT/'Resources/UpdatePublicKey.txt').read_text().strip(),'SUEnableAutomaticChecks':True,'SUAutomaticallyUpdate':True,'SUEnableSystemProfiling':False,'SUVerifyUpdateBeforeExtraction':True,'SURequireSignedFeed':True,'SUScheduledCheckInterval':86400,'SUEnableInstallerLauncherService':True})
 (APP/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 # Migrate only this application's support data, including Huawei key continuity.
 # macOS migrates the bundle's preferences separately on first sandbox launch.
-if BUNDLE_ID==CONFIG['bundle_identifier']:
+if not PR4_MULTI_BETA and BUNDLE_ID==CONFIG['bundle_identifier']:
  (APP/'Contents/Resources/container-migration.plist').write_bytes(plistlib.dumps({'Move':['${ApplicationSupport}/anDrop']}))
 ext=APP/'Contents/PlugIns/anDropShare.appex'
-extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','CFBundleExecutable':'anDropShare','CFBundleIdentifier':BUNDLE_ID+'.Share','CFBundleName':'anDrop','CFBundleDisplayName':'anDrop','CFBundlePackageType':'XPC!','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationDictionaryVersion':2,'NSExtensionActivationSupportsFileWithMaxCount':65535,'NSExtensionActivationSupportsImageWithMaxCount':65535,'NSExtensionActivationSupportsMovieWithMaxCount':65535}}}}
+extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','CFBundleExecutable':'anDropShare','CFBundleIdentifier':BUNDLE_ID+'.Share','CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'XPC!','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationDictionaryVersion':2,'NSExtensionActivationSupportsFileWithMaxCount':65535,'NSExtensionActivationSupportsImageWithMaxCount':65535,'NSExtensionActivationSupportsMovieWithMaxCount':65535}}}}
 (ext/'Contents/Info.plist').write_bytes(plistlib.dumps(extinfo))
-cache=ROOT/'build/module-cache';cache.mkdir(parents=True,exist_ok=True)
+cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
 host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FinderReveal.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
 framework_flags=[]
-if not APP_STORE:
+if USE_SPARKLE:
  (APP/'Contents/Frameworks').mkdir()
  shutil.copytree(SPARKLE/'Sparkle.framework',APP/'Contents/Frameworks/Sparkle.framework',symlinks=True)
  framework_flags=['-F',SPARKLE,'-framework','Sparkle','-Xlinker','-rpath','-Xlinker','@executable_path/../Frameworks']
-run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*(['-D','APP_STORE'] if APP_STORE else []),'-module-name','anDrop','-module-cache-path',cache,*framework_flags,*host_sources,'-o',APP/'Contents/MacOS/anDrop')
+run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*(['-D','APP_STORE'] if APP_STORE else []),*PR4_SWIFT_FLAGS,'-module-name','anDrop','-module-cache-path',cache,*framework_flags,*host_sources,'-o',APP/'Contents/MacOS/anDrop')
 run('swiftc','-swift-version','6','-target',TARGET,'-module-cache-path',cache,'-parse-as-library',ROOT/'Sources/FileAccess.swift',ROOT/'Sources/LivePhotoConverter.swift','-o',APP/'Contents/MacOS/anDropLivePhoto')
-run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,'-module-cache-path',cache,'-parse-as-library','-emit-executable','-Xlinker','-e','-Xlinker','_NSExtensionMain',ROOT/'Sources/Localization.swift',ROOT/'Sources/FileAccess.swift',ROOT/'Sources/SharedFileStaging.swift',ROOT/'Sources/ShareViewController.swift','-o',ext/'Contents/MacOS/anDropShare')
+run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*PR4_SWIFT_FLAGS,'-module-cache-path',cache,'-parse-as-library','-emit-executable','-Xlinker','-e','-Xlinker','_NSExtensionMain',ROOT/'Sources/Localization.swift',ROOT/'Sources/FileAccess.swift',ROOT/'Sources/SharedFileStaging.swift',ROOT/'Sources/ShareViewController.swift','-o',ext/'Contents/MacOS/anDropShare')
 if '--ui-only' not in sys.argv:
  huawei_data=[]
  for name in ['huawei-auth-probe.py','huawei-transfer-probe.py','huawei-receive-probe.py','huawei-receive-channels.py','huawei-file-batch.py']:
   huawei_data+=['--add-data',str(ROOT/'scripts'/name)+':huawei']
- run(sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--name','anDropEngine','--distpath',ROOT/'build/engine-dist','--workpath',ROOT/'build/engine-work','--specpath',ROOT/'build','--exclude-module','mtapy','--exclude-module','pytest','--hidden-import','cryptography.hazmat.primitives.ciphers.aead','--hidden-import','cryptography.hazmat.primitives.asymmetric.rsa','--hidden-import','cryptography.hazmat.primitives.asymmetric.padding',*huawei_data,ROOT/'Sources/engine.py')
- run(ROOT/'build/engine-dist/anDropEngine/anDropEngine','--huawei-check')
+ engine_dist=BUILD_WORK/'engine-dist'
+ # PyInstaller's --clean also clears its global cache unless isolated.
+ engine_env={**os.environ,'PYINSTALLER_CONFIG_DIR':str(BUILD_WORK/'pyinstaller-cache')} if PR4_MULTI_BETA else None
+ run(sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--name','anDropEngine','--distpath',engine_dist,'--workpath',BUILD_WORK/'engine-work','--specpath',BUILD_WORK,'--exclude-module','mtapy','--exclude-module','pytest','--hidden-import','cryptography.hazmat.primitives.ciphers.aead','--hidden-import','cryptography.hazmat.primitives.asymmetric.rsa','--hidden-import','cryptography.hazmat.primitives.asymmetric.padding',*huawei_data,ROOT/'Sources/engine.py',env=engine_env)
+ run(engine_dist/'anDropEngine/anDropEngine','--huawei-check')
  if (APP/'Contents/Resources/Engine').exists():shutil.rmtree(APP/'Contents/Resources/Engine')
- shutil.copytree(ROOT/'build/engine-dist/anDropEngine',APP/'Contents/Resources/Engine',symlinks=True)
+ shutil.copytree(engine_dist/'anDropEngine',APP/'Contents/Resources/Engine',symlinks=True)
 if '--ui-only' in sys.argv:
  engine_app=Path(os.environ.get('ANDROP_ENGINE_APP',str(FINAL))).resolve()
  shutil.copytree(engine_app/'Contents/Resources/Engine',APP/'Contents/Resources/Engine',symlinks=True)
@@ -111,7 +136,7 @@ host_rights={'com.apple.security.app-sandbox':True,'com.apple.security.device.bl
 host_rights['com.apple.security.automation.apple-events']=True
 host_rights['com.apple.security.personal-information.photos-library']=True
 host_rights['com.apple.security.temporary-exception.apple-events']=['com.apple.finder']
-if not APP_STORE:host_rights['com.apple.security.temporary-exception.mach-lookup.global-name']=[BUNDLE_ID+'-spks',BUNDLE_ID+'-spki']
+if USE_SPARKLE:host_rights['com.apple.security.temporary-exception.mach-lookup.global-name']=[BUNDLE_ID+'-spks',BUNDLE_ID+'-spki']
 host_entitlements.write_bytes(plistlib.dumps(host_rights))
 inherit_entitlements=APP.parent/'inherit-entitlements.plist'
 inherit_entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.inherit':True}))
@@ -144,9 +169,14 @@ run('xattr','-cr',APP)
 sign(APP,host_entitlements)
 run('codesign','--verify','--deep','--strict',APP)
 run(sys.executable,ROOT/'scripts/check-sandbox.py',APP)
-if FINAL.exists():shutil.rmtree(FINAL)
-FINAL.parent.mkdir(parents=True,exist_ok=True)
-shutil.copytree(APP,FINAL,symlinks=True)
+if PR4_MULTI_BETA:
+ # Publish the verified bundle in one move. A concurrent build's bundle is nonempty.
+ APP.rename(FINAL)
+ staging.cleanup()
+else:
+ if FINAL.exists():shutil.rmtree(FINAL)
+ FINAL.parent.mkdir(parents=True,exist_ok=True)
+ shutil.copytree(APP,FINAL,symlinks=True)
 # Source-mode engine tests use the same helper as the verified app bundle.
 if FINAL==ROOT/'build/anDrop.app':shutil.copy2(FINAL/'Contents/MacOS/anDropLivePhoto',ROOT/'build/anDropLivePhoto')
 print(FINAL)
