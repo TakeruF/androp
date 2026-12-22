@@ -23,6 +23,24 @@ python3.14 -m venv .venv
 
 release.json保存版本、单调build、最低OS和公开feed。ANDROP_VERSION/ANDROP_BUILD可本地覆盖；正式打包拒绝与配置不符。
 
+### GitHub Actions 双架构构建
+
+“Build anDrop for macOS” 分别在 Intel 和 Apple Silicon 上原生构建，生成两个独立的 ZIP。推送到 `main` 或 `codex/macos-intel-actions`、向 `main` 提交 PR 时自动运行。工作流进入默认分支后，也可在 Actions 中选择 Run workflow。下载对应架构的 Artifact，解压其中的 ZIP 即可得到 anDrop.app。
+
+GitHub Actions 构建以 macOS 12.0 为最低目标，常规发行配置仍为 macOS 14。macOS 12 上如需登录时启动，请打开「系统偏好设置 → 用户与群组 → 登录项」，点击「+」添加 anDrop。macOS 13 及以上可直接使用应用内开关。
+
+CI 使用独立标识 `local.androp.ci`、临时签名和 `--app-store` 开关以排除上游自动更新。产物未经公证，不发布到 Release。构建时检查架构、最低系统版本、签名和沙盒权限。Intel 实机互传仍待验证。
+
+在 Intel Mac 上本地构建时，先安装 Homebrew 和 Rust，使用支持 macOS 12 的 Python 3.14。以下命令替代上面的纯二进制安装流程。脚本会在缺少 OpenSSL 3 时通过 Homebrew 安装，并从源码构建固定版本的 cryptography 与 stream-unzip。
+
+```sh
+python3.14 -m venv .venv
+source .venv/bin/activate
+export MACOSX_DEPLOYMENT_TARGET=12.0 ANDROP_MIN_OS=12.0
+bash scripts/install-intel-deps.sh
+ANDROP_BUNDLE_ID=local.androp.ci python build.py --app-store
+```
+
 ## 签名与更新
 
 主程序与辅助工具现已接入 App Sandbox。文件授权、迁移、独立测试构建及待验证项目见 [沙盒说明](sandbox.md)。

@@ -30,7 +30,7 @@ os.environ['SDKROOT']=subprocess.check_output(['xcrun','--sdk','macosx','--show-
 VERSION='1.4.0' if PR4_MULTI_BETA else os.environ.get('ANDROP_VERSION',CONFIG['version'])
 BUILD='14047' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',VERSION) or not BUILD.isdigit():raise SystemExit('Invalid version/build number')
-MIN_OS=CONFIG['minimum_macos']
+MIN_OS=os.environ.get('ANDROP_MIN_OS',CONFIG['minimum_macos'])
 TARGET=platform.machine()+'-apple-macos'+MIN_OS
 SPARKLE=None
 if USE_SPARKLE:

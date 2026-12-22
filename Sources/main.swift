@@ -198,7 +198,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private var process: Process?
     private var input: FileHandle?
     private var outputBuffer = Data()
-    private var lastPeerUpdate: ContinuousClock.Instant?
+    private var lastPeerUpdate: DispatchTime?
     private var timer: Timer?
     private var notificationCleanupTimer: Timer?
     private var progressNotificationGate = ProgressNotificationGate()
@@ -237,7 +237,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         setupNotifications()
         clearExpiredTransferNotifications()
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: L("Receive files from nearby devices", "接收附近设备的文件"))
-        startAtLogin = SMAppService.mainApp.status == .enabled
+        if #available(macOS 13, *) { startAtLogin = SMAppService.mainApp.status == .enabled }
         startEngine()
         peripheral = CBPeripheralManager(delegate: self, queue: nil)
         refreshEnvironment()
@@ -516,22 +516,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         Task { @MainActor in
             for _ in 0..<100 {
                 if petal.isTerminated { break }
-                try? await Task.sleep(for: .milliseconds(100))
+                try? await Task.sleep(nanoseconds: 100_000_000)
             }
             if petal.isTerminated {
-                try? await Task.sleep(for: .milliseconds(700))
+                try? await Task.sleep(nanoseconds: 700_000_000)
                 // Foreground priority is evaluated when the advertisement is registered.
                 // The user may have switched apps while Petal was closing.
                 NSApp.activate(ignoringOtherApps: true)
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(nanoseconds: 200_000_000)
                 advertise()
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
                 let configuration = NSWorkspace.OpenConfiguration()
                 configuration.activates = false
                 do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration); error = "" }
                 catch { self.error = L("Please reopen Petal Interconnect.", "请重新打开鸿蒙星河互联。") }
             } else { error = L("Petal is still open. Finish any transfer, then try again.", "鸿蒙星河互联仍在运行。请完成传输后重试。") }
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             petalRepairing = false; advertise(); refreshEnvironment()
         }
     }
@@ -578,7 +578,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             panel.isMovableByWindowBackground = true
             panel.isFloatingPanel = false; panel.level = .normal
             let hosting = NSHostingView(rootView: RecipientView(model: self))
-            hosting.sizingOptions = []
+            if #available(macOS 13, *) { hosting.sizingOptions = [] }
             hosting.autoresizingMask = [.width, .height]
             panel.contentView = hosting; panel.center(); recipientPanel = panel
         }
@@ -602,8 +602,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             $0.pickerIdentity != peer.pickerIdentity && peerTitle($0) == title && $0.deviceLabel(chinese: chinese) == label
         }
     }
-    // Hidden devices are filtered out of sending only; receiving is unaffected.
-    private var availablePeers: [Peer] { hiddenDevices.visible(peers) }
+    // Exclude Macs only from sending. Keep discovery and incoming requests intact.
+    // Apply user hiding separately so a nearby Mac alone never prompts a restore.
+    var supportedRecipients: [Peer] {
+        peers.filter { !($0.kind == .computer && $0.brand == "Apple") }
+    }
+    private var availablePeers: [Peer] { hiddenDevices.visible(supportedRecipients) }
     var candidatePeers: [Peer] { Peer.pickerCandidates(availablePeers, excluding: outgoing.map(\.peer)) }
     private func sortedPickerPeers(_ peers: [Peer]) -> [Peer] {
         peers.sorted { lhs, rhs in
@@ -695,7 +699,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         peers = []; lastPeerUpdate = nil
     }
     private func expirePeerUpdates() {
-        if let lastPeerUpdate, lastPeerUpdate.duration(to: .now) >= .seconds(6) { clearPeers() }
+        if let lastPeerUpdate, DispatchTime.now() >= lastPeerUpdate + .seconds(6) { clearPeers() }
     }
     private func startEngine() {
         clearPeers(); outputBuffer.removeAll()
@@ -801,7 +805,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 if let encoded = value["data"] as? String, let bytes = Data(base64Encoded: encoded) { notifyQueue.append((bytes, value["central"] as? String)); flushNotifications() }
             case "peers":
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
-                lastPeerUpdate = .now
+                lastPeerUpdate = .now()
                 peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
@@ -1105,7 +1109,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         clearPeers()
         command(["command": "scan", "value": true])
         retryTimeouts[id] = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
             guard let self, pendingRetryIDs.contains(item.id) else { return }
             cancelOutgoingRetry(item.id)
             updateTransfer(["id": item.id, "detail": L("Could not find this device. Enable sharing on it, then click to retry.", "未找到此设备。请在对方设备上开启共享，然后点击重试。")])
@@ -1146,9 +1150,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                     self?.sendNotification(transfer, category: "reveal-failed", title: L("Could not show files in Finder", "无法在访达中显示文件"), body: message)
                     return
                 }
-                NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.finder")
                 if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
-                    finder.activate(from: .current, options: [])
+                    if #available(macOS 14, *) {
+                        NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.finder")
+                        finder.activate(from: .current, options: [])
+                    } else {
+                        finder.activate(options: [.activateIgnoringOtherApps])
+                    }
                 }
             }
         }
@@ -1173,6 +1181,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let edit = NSApp.mainMenu?.items.last { edit.title = L("Edit", "编辑"); edit.submenu?.title = edit.title; edit.submenu?.items.first?.title = L("Copy", "拷贝"); edit.submenu?.items.last?.title = L("Paste", "粘贴") }
         window?.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
     }
+    @available(macOS 13, *)
     func changeLogin(_ value: Bool) {
         do { if value { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; startAtLogin = value }
         catch { self.error = L("Could not change login settings: \(error.localizedDescription)", "无法更改登录设置：\(error.localizedDescription)") }
@@ -1533,6 +1542,16 @@ private struct RecipientPopupSizeKey: PreferenceKey {
     nonisolated static func reduce(value: inout CGSize, nextValue: () -> CGSize) { let next = nextValue(); value = CGSize(width: max(value.width, next.width), height: max(value.height, next.height)) }
 }
 
+private extension View {
+    @ViewBuilder func recipientScrolling() -> some View {
+        if #available(macOS 13.3, *) {
+            scrollIndicators(.visible).scrollBounceBehavior(.basedOnSize)
+        } else {
+            self
+        }
+    }
+}
+
 struct RecipientView: View {
     @ObservedObject var model: AppModel
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
@@ -1561,7 +1580,7 @@ struct RecipientView: View {
                     ProgressView().controlSize(.small)
                     Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
                     // Otherwise a fully hidden list looks like a discovery failure.
-                    Text(model.peers.isEmpty
+                    Text(model.supportedRecipients.isEmpty
                          ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
                          : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)
@@ -1577,8 +1596,7 @@ struct RecipientView: View {
                             Color.clear.preference(key: RecipientGridHeightKey.self, value: geometry.size.height)
                         })
                 }
-                .scrollIndicators(.visible)
-                .scrollBounceBehavior(.basedOnSize)
+                .recipientScrolling()
                 .frame(height: min(gridHeight, model.maximumRecipientGridHeight))
                 .clipped()
                 .onPreferenceChange(RecipientGridHeightKey.self) { height in
@@ -1875,7 +1893,7 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 8) { Text(L("Save received files to", "接收文件保存位置")).font(.headline); HStack { Text(model.destination).font(.callout).lineLimit(1).truncationMode(.middle); Spacer(); Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy) }; Text(L("Existing files are never overwritten.", "同名文件不会被覆盖。")).font(.caption).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(get: { model.autoImportToPhotos }, set: model.changeAutoImportToPhotos))
+                Toggle(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }))
                     .disabled(model.authorizingPhotosImport)
                 if model.authorizingPhotosImport {
                     ProgressView(L("Requesting Photos permission…", "正在请求照片图库许可…")).controlSize(.small)
@@ -1900,11 +1918,11 @@ struct SettingsView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
-                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: model.changeTrustedOnly)) {
+                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: { model.changeTrustedOnly($0) })) {
                     Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
                     Text(L("Everyone", "所有人")).tag(false)
                 }
-                Toggle(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(get: { model.autoAcceptTrusted }, set: model.changeAutoAcceptTrusted))
+                Toggle(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }))
                 Text(L("On by default in both receive modes. Turn off to approve each transfer from trusted devices. Other devices always need approval in Everyone mode.", "默认开启，适用于两种接收范围。关闭后，受信任设备的每次传输也需确认。在“所有人”模式下，其他设备始终需要确认。"))
                     .font(.caption).foregroundStyle(.secondary)
                 HStack(alignment: .top, spacing: 12) {
@@ -1950,15 +1968,21 @@ struct SettingsView: View {
                 Text(L("Hidden devices are left out of the recipient list on this Mac. Receiving is not affected.", "隐藏的设备不会出现在本机的发送候选列表中，不影响接收。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: model.changeLanguage)) {
+            Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: { model.changeLanguage($0) })) {
                 Text(L("System Default", "跟随系统")).tag("system")
                 Text("English").tag("en")
                 Text("简体中文").tag("zh")
             }
             Divider()
-            Toggle(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: model.changeLogin))
+            if #available(macOS 13, *) {
+                Toggle(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: { model.changeLogin($0) }))
+            } else {
+                Text(L("To open anDrop at login, add it in System Preferences → Users & Groups → Login Items.",
+                       "如需登录时启动，请在「系统偏好设置 → 用户与群组 → 登录项」中点击「+」添加 anDrop。"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(L("Show progress notifications", "显示进度通知"), isOn: Binding(get: { model.showProgressNotifications }, set: model.changeProgressNotifications))
+                Toggle(L("Show progress notifications", "显示进度通知"), isOn: Binding(get: { model.showProgressNotifications }, set: { model.changeProgressNotifications($0) }))
                 Text(L("On by default. Turn off to keep only transfer requests and results. Transfer and Photos import progress remain available in anDrop.", "默认开启。关闭后仅保留接收确认和结果通知，仍可在 anDrop 中查看传输及照片导入进度。"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

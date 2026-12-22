@@ -3,6 +3,7 @@
 """Exercise macOS's non-sandbox to sandbox migration with isolated dummy data."""
 import json
 import os
+import platform
 from pathlib import Path
 import plistlib
 import subprocess
@@ -77,7 +78,7 @@ import AppKit
     }
 }
 ''')
-        run('swiftc', '-swift-version', '6', '-target', 'arm64-apple-macos14.0',
+        run('swiftc', '-swift-version', '6', '-target', f'{platform.machine()}-apple-macos14.0',
             '-parse-as-library', ROOT / 'Sources/FileAccess.swift', source, '-o', binary)
         run('codesign', '--force', '--sign', identity, '--options', 'runtime', app)
         result_path = Path(output) / 'result.json'

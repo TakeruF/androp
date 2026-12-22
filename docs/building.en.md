@@ -26,6 +26,24 @@ After a complete build, `build.py --ui-only` reuses its engine. Rebuild fully af
 
 Version, monotonically increasing build number, minimum OS and public update feed live in `release.json`. `ANDROP_VERSION` and `ANDROP_BUILD` may override version/build for local tests. Release packaging rejects a mismatch with the release configuration.
 
+### GitHub Actions builds for Intel and Apple Silicon
+
+“Build anDrop for macOS” produces separate native ZIPs for Intel and Apple Silicon on pushes to `main` or `codex/macos-intel-actions` and pull requests targeting `main`. Once the workflow is on the default branch, Run workflow is also available. Download the corresponding artifact and extract the ZIP inside it.
+
+Actions builds target macOS 12.0. The standard release configuration still targets macOS 14. On Monterey, go to System Preferences → Users & Groups → Login Items and click + to add anDrop. On macOS 13 and later, use the in-app toggle.
+
+CI uses the separate bundle ID `local.androp.ci`, ad hoc signing and `--app-store` to omit the upstream updater. These builds are not notarized or published to Releases. Packaging checks cover architecture, deployment target, signatures and sandbox entitlements. Transfers on Intel hardware remain unverified.
+
+For a local Intel build, install Homebrew, Rust and a macOS 12 compatible Python 3.14. Use these commands in place of the binary-only installation above. The script installs OpenSSL 3 via Homebrew if needed and builds the pinned cryptography and stream-unzip releases from source.
+
+```sh
+python3.14 -m venv .venv
+source .venv/bin/activate
+export MACOSX_DEPLOYMENT_TARGET=12.0 ANDROP_MIN_OS=12.0
+bash scripts/install-intel-deps.sh
+ANDROP_BUNDLE_ID=local.androp.ci python build.py --app-store
+```
+
 ## Signing
 
 Default local builds are ad-hoc signed. Supply a configured Developer ID Application identity through the local `ANDROP_SIGN_IDENTITY` environment variable for a release. Real signatures use hardened runtime and secure timestamps. Certificates, identity strings, team identifiers and private keys must remain outside tracked files.

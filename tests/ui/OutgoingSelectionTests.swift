@@ -36,7 +36,14 @@ extension AppModel {
         input = FileHandle.nullDevice
         sendOriginalFiles(originals, userData: nil, error: &serviceError)
         precondition(serviceError == nil && Set(selectedFiles) == Set([first, second]))
-        peers = [peer, other]; engineReady = true; lastPeerUpdate = .now
+        let mac = Peer(id: "huawei:mac", name: "Office", brand: "Apple", kind: .computer)
+        let pc = Peer(id: "huawei:pc", name: "MacBook", brand: "Huawei", kind: .computer)
+        peers = [mac]; engineReady = true; lastPeerUpdate = .now()
+        precondition(peers == [mac] && supportedRecipients.isEmpty && visiblePeers.isEmpty && !canSend(to: mac))
+        peers = [peer, pc, mac]
+        precondition(Set(visiblePeers.map(\.id)) == Set([peer.id, pc.id]))
+        precondition(canSend(to: pc) && canSend(to: peer) && !canSend(to: mac))
+        peers = [peer, other]; engineReady = true; lastPeerUpdate = .now()
         let originalsPipe = Pipe(); input = originalsPipe.fileHandleForWriting
         send(to: peer)
         let originalID = outgoing[0].id
@@ -44,7 +51,7 @@ extension AppModel {
         send(to: other)
         updateTransfer(["id": originalID, "state": "failed"])
         retryOutgoing(originalID)
-        peers = [peer, other]; lastPeerUpdate = .now
+        peers = [peer, other]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let originalCommands = try readCommands(originalsPipe).filter { $0["command"] as? String == "send" }
         precondition(originalCommands.count == 3)
@@ -90,10 +97,10 @@ extension AppModel {
         precondition(outgoingActive && !outgoingComplete)
         precondition(outgoingTransfer(for: other)?.state == "preparing")
         // Retry only the failed recipient while its sibling continues sending.
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         let retryBatchPipe = Pipe(); input = retryBatchPipe.fileHandleForWriting
         retryOutgoing(firstID)
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let retryCommands = try readCommands(retryBatchPipe).filter { $0["command"] as? String == "send" }
         precondition(retryCommands.count == 1 && retryCommands[0]["peer"] as? String == peer.id)
@@ -109,7 +116,7 @@ extension AppModel {
         precondition(outgoingComplete)
         // Completed sends stay visible, and a newly discovered device is clickable.
         let later = Peer(id: "later-phone", name: "Later phone", brand: "OPPO", kind: .phone)
-        peers = [later]; lastPeerUpdate = .now
+        peers = [later]; lastPeerUpdate = .now()
         precondition(Set(visiblePeers.map(\.id)) == [peer.id, other.id, later.id])
         precondition(canSend(to: later))
         let laterPipe = Pipe(); input = laterPipe.fileHandleForWriting
@@ -121,10 +128,15 @@ extension AppModel {
 
         // A hidden or disappeared recipient cannot receive the batch.
         outgoing = []; transfers = []; selectedFiles = []
-        addFiles([second]); peers = [peer, other]
+        addFiles([second]); peers = [mac, other]; lastPeerUpdate = .now()
         hidePeer(other)
+        // The hidden phone can be restored. The Mac must never become a send target.
+        precondition(supportedRecipients == [other] && visiblePeers.isEmpty)
         let missingPipe = Pipe(); input = missingPipe.fileHandleForWriting
+        send(to: mac)
         send(to: other)
+        peers = [peer, other]
+        precondition(visiblePeers == [peer])
         peers = []
         send(to: peer)
         precondition(selectedFiles == [second])
@@ -132,11 +144,11 @@ extension AppModel {
         precondition(missingCommands.isEmpty)
         hiddenDevices = HiddenDevices()
 
-        peers = [peer]; lastPeerUpdate = .now
+        peers = [peer]; lastPeerUpdate = .now()
         transfers = [Transfer(id: "incoming", direction: "receive", state: "transferring")]
         precondition(!canSend(to: peer))
         transfers = []
-        lastPeerUpdate = .now.advanced(by: .seconds(-7))
+        lastPeerUpdate = .now() - .seconds(7)
         let stalePipe = Pipe(); input = stalePipe.fileHandleForWriting
         send(to: peer)
         let staleCommands = try readCommands(stalePipe)
@@ -223,7 +235,7 @@ extension AppModel {
 
             // A newly discovered route for the original identity can proceed.
             peers = [Peer(id: peer.id, name: "Refreshed phone", brand: peer.brand, kind: peer.kind)]
-            lastPeerUpdate = .now
+            lastPeerUpdate = .now()
             attemptOutgoingRetry()
             precondition(pendingRetryIDs.isEmpty)
             precondition(outgoing.first?.id != previousID)
@@ -248,7 +260,7 @@ extension AppModel {
             precondition(!pendingRetryIDs.isEmpty)
             cancelOrCloseRecipients()
             precondition(pendingRetryIDs.isEmpty)
-            peers = [peer]; lastPeerUpdate = .now
+            peers = [peer]; lastPeerUpdate = .now()
             attemptOutgoingRetry()
             let cancelledCommands = try readCommands(cancelledPipe)
             precondition(!cancelledCommands.contains { $0["command"] as? String == "send" })
@@ -274,9 +286,9 @@ extension AppModel {
         let demoted256 = lyraRoute(medium256.id, medium: "256", rank: "1")
         let unrelated = lyraRoute("lyra:other", medium: "256", rank: "0", group: "other-tablet")
         outgoing = []; transfers = []; selectedFiles = []
-        addFiles([first]); peers = [medium128, medium256]; lastPeerUpdate = .now
+        addFiles([first]); peers = [medium128, mac, medium256]; lastPeerUpdate = .now()
         let lyraPipe = Pipe(); input = lyraPipe.fileHandleForWriting
-        precondition(visiblePeers == [medium256] && !peerIsAmbiguous(medium256))
+        precondition(visiblePeers == [medium256] && !peerIsAmbiguous(medium256) && !canSend(to: mac))
         precondition(savePeerName("Work tablet", for: medium256))
         peers = [medium128]
         precondition(peerTitle(medium128) == "Work tablet")
@@ -296,31 +308,31 @@ extension AppModel {
         precondition(Set(visiblePeers.map(\.id)) == [medium128.id, unrelated.id])
         reselectOutgoing(firstLyraID, to: medium256)
         precondition(outgoing[0].id == firstLyraID)
-        lastPeerUpdate = .now.advanced(by: .seconds(-7))
+        lastPeerUpdate = .now() - .seconds(7)
         expirePeerUpdates()
         precondition(visiblePeers == [promoted128])
         updateTransfer(["id": firstLyraID, "state": "failed"])
-        peers = [medium256, unrelated]; lastPeerUpdate = .now
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         precondition(outgoing[0].id == firstLyraID && pendingRetryIDs.isEmpty)
         retryOutgoing(firstLyraID)
-        peers = [medium256, unrelated]; lastPeerUpdate = .now
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         precondition(outgoing[0].id == firstLyraID && pendingRetryIDs == [firstLyraID])
-        peers = [medium128, medium256]; lastPeerUpdate = .now
+        peers = [medium128, medium256]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let retryLyraID = outgoing[0].id
         precondition(retryLyraID != firstLyraID && outgoing[0].peer.id == medium128.id)
 
         updateTransfer(["id": retryLyraID, "state": "failed"])
-        peers = [medium256, unrelated]; lastPeerUpdate = .now
+        peers = [medium256, unrelated]; lastPeerUpdate = .now()
         precondition(reselectionPeer(for: retryLyraID) == medium256)
         reselectOutgoing(retryLyraID, to: unrelated)
         precondition(outgoing[0].id == retryLyraID)
         reselectOutgoing(retryLyraID, to: medium256)
         precondition(outgoing.count == 1 && outgoing[0].peer.id == medium256.id)
         updateTransfer(["id": outgoing[0].id, "state": "complete"])
-        peers = [medium128]; lastPeerUpdate = .now
+        peers = [medium128]; lastPeerUpdate = .now()
         precondition(visiblePeers == [medium256] && !canSend(to: medium128) && outgoingComplete)
         let lyraSends = try readCommands(lyraPipe).filter { $0["command"] as? String == "send" }
         precondition(lyraSends.compactMap { $0["peer"] as? String } == [medium128.id, medium128.id, medium256.id])
