@@ -5,7 +5,7 @@
 [简体中文](README.md) · English
 
 > [!IMPORTANT]
-> Sharing methods other than **OPPO Share** and **Huawei Share on HarmonyOS** currently have compatibility issues. Devices may fail to find each other or transfer files.
+> **Xiaomi Share is available in 1.4.0.** Compatibility varies by model and network. Some devices may not appear or may fail to transfer files. See the [compatibility table](docs/compatibility.en.md).
 >
 > On **HarmonyOS 4.2 and earlier**, users have also reported that their phone and Mac cannot find each other through Huawei Share. [See device test results](docs/testing.en.md)
 
@@ -22,13 +22,13 @@ anDrop is a macOS menu bar app for sharing files. No prior connection to a vendo
 >
 > [Device compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)
 
-**1.3.8: Automatically add received media to Photos.** Optional automatic import supports pictures, videos and Live Photos, with capture-date and location preservation. Progress notifications now have an on/off setting, enabled by default. See the [1.3.8 release notes](docs/releases/1.3.8.en.md).
+**1.4.0 adds Xiaomi Share.** Send one file or a batch in either direction over the same Wi-Fi. Thanks to [@niu541412](https://github.com/niu541412) for the original implementation and device testing! [Release notes](docs/releases/1.4.0.en.md)
 
 **1.3.7: Send original file batches from Finder.** Choose Services → Send Originals with anDrop to send original photos, videos and other files, preserving their embedded capture dates and location metadata. See the [1.3.7 release notes](docs/releases/1.3.7.en.md).
 
 **1.2.2** added Live Photo conversion and improved photo sharing. Convert Apple, Android/OPPO and Huawei moving-photo formats; receive OPPO Live Photo ZIPs as `.pvt` files without automatic Photos import. Photo sharing adds alternative provider-loading methods. URL and text sharing are unsupported. See the [1.2.2 release notes](docs/releases/1.2.2.en.md) for scope and remaining device checks.
 
-Version 1.3.8 provides a DMG for **Apple Silicon Macs running macOS 14 or later**. Sandbox validation is complete; see below and the [validation record](docs/testing.en.md) for tested OPPO and Huawei coverage. Other brands and models remain untested. Build checks enforce the minimum OS for bundled binaries, but macOS 14 has not been tested on a physical Mac. Mock images do not establish compatibility with every brand shown.
+Version 1.4.0 is available for **Apple Silicon Macs running macOS 14 or later**. The bundled binaries passed minimum OS checks. Physical macOS 14 testing is still pending. See the [validation record](docs/testing.en.md) for device coverage. The screenshots use fictional examples.
 
 **1.2.0** adds official Huawei Share support, concurrent sends to different devices, recipient renaming/hiding from the context menu, and automatic update installation with notifications. It also improves photo receipt and trusted-device management. See the [release notes](docs/releases/1.2.0.en.md) and [test record](docs/testing.en.md). When upgrading from 1.0.0, re-enroll old trusted-device entries after successfully receiving a file; see the [1.1.0 upgrade notes](docs/releases/1.1.0.en.md).
 
@@ -144,9 +144,9 @@ The Mutual Transfer Alliance is a cross-brand ecosystem used by Xiaomi, HONOR, O
 | OPPO Find X9 Pro | Physically tested across multiple scenarios, including same-Wi-Fi transfers in both directions, with file hashes checked. |
 | OPPO Pad 4 Pro | Physically tested across multiple scenarios, including discovery, tablet identification and same-Wi-Fi transfers in both directions. |
 | HONOR | Models supporting both Huawei Share and Android mutual transfer (安卓互传) are a priority for upcoming physical validation. We plan to test discovery and bidirectional file transfers separately through both sharing methods. Availability depends on model and OS version; physical testing remains outstanding. |
-| Redmi K90 Pro Max (Xiaomi Share 5.5.2) | Experimental single-file transfers in both directions over Lyra on the same Wi-Fi. Set the receiver to Everyone. No Xiaomi account is required on the Mac. |
-| Xiaomi, vivo and other brands/models | Compatibility issues remain. We have yet to verify transfers in both directions on these devices. |
-| Apple Silicon Mac, macOS 27.0.1 | Tested development environment. Release targets macOS 14+. Physical macOS 14 and Intel testing remain outstanding; no Intel installer is provided in 1.3.8. |
+| Redmi K90 Pro Max (Xiaomi Share 5.5.2) | The contributor verified single-file transfers both ways. Version 1.4.0 also supports batches. Set the receiver to Everyone. |
+| Other Xiaomi devices, vivo and other brands/models | Compatibility issues remain. We have yet to verify transfers in both directions on these devices. |
+| Apple Silicon Mac, macOS 27.0.1 | Tested development environment. Release targets macOS 14+. Physical macOS 14 and Intel testing remain outstanding; no Intel installer is provided in 1.4.0. |
 | 鸿蒙星河互联 coexistence | Experimental. We recommend finishing any 鸿蒙星河互联 transfers and quitting it, then using anDrop for file sharing to avoid discovery or transfer conflicts. |
 | Huawei Share | **Officially supported by anDrop on the same LAN. Test device: Huawei Pura 70 running HarmonyOS 7 (鸿蒙 7).** Three-file app transfers in both directions, Downloads receipt, duplicate-name receipt, and content verification passed. The phone is found while its screen is on, without opening its share sheet. The first transfer needs “Everyone” on the phone; afterwards “Devices shared with” also works. Transfers can be retried right after a cancel or dropped connection. Earlier physical checks passed bidirectional transfers with empty files, Japanese names and 8 MiB, including Downloads receipt and duplicate-name handling. Phone identity authentication, screen-off discovery, and Wi-Fi loss recovery remain under validation. See the [research record](docs/huawei-share-research.en.md). |
 | Wi-Fi Direct, Google Quick Share | Not implemented. |
