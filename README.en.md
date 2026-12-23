@@ -91,7 +91,7 @@ Click the paper plane in the menu bar and choose **Settings…**. Select a pane 
 | [General](docs/images/settings-en.png) | Language, Open at Login, Finder Share menu and notifications |
 | [Transfers](docs/images/settings-transfers-en.png) | Receive scope, automatic acceptance, save folder, Photos import and clearing history |
 | [Devices](docs/images/settings-devices-en.png) | Sharing name, trusted devices and hidden devices |
-| [About](docs/images/settings-about-en.png) | Version, updates, diagnostics, bug reports, privacy policy, license and GitHub repository |
+| [About](docs/images/settings-about-en.png) | Version, [device compatibility](docs/compatibility.en.md), updates, diagnostics, bug reports, privacy policy, license and GitHub repository |
 
 **Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
