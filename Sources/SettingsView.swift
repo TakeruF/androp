@@ -332,10 +332,13 @@ struct SettingsView: View {
                     Text(L("Version \(applicationDisplayVersion)", "版本 \(applicationDisplayVersion)")).foregroundStyle(.secondary)
                 }
             }
-            let table = L("compatibility.en.md", "compatibility.md")
-            Link(L("View Device Compatibility", "查看设备兼容表"),
-                 destination: URL(string: "https://github.com/TakeruF/androp/blob/main/docs/\(table)")!)
-                .font(.callout)
+            HStack(spacing: 16) {
+                let table = L("compatibility.en.md", "compatibility.md")
+                Link(L("View Device Compatibility", "查看设备兼容表"),
+                     destination: URL(string: "https://github.com/TakeruF/androp/blob/main/docs/\(table)")!)
+                Link(L("Compatibility Survey (Chinese)", "参与兼容性调查"),
+                     destination: URL(string: "https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa")!)
+            }.font(.callout)
             hint(L("Connect both devices to the same Wi-Fi.", "请将两台设备连接到同一 Wi-Fi。"))
         }
         if model.updates.isAvailable {
