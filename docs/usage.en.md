@@ -12,15 +12,15 @@ Enable Bluetooth and Wi-Fi on both devices and join the same local network. Rece
 
 To send from the Mac, select files in Finder → Share → anDrop, choose the receiving device and approve there. You can also choose **Send Files** in the menu bar.
 
-If anDrop is missing from Finder’s Share menu, open anDrop, click the paper plane in the menu bar and choose **Add anDrop to Finder’s Share Menu…**. Turn on anDrop in the Sharing pane that opens. You can also right-click a file in Finder and choose **Share → Edit Extensions…**. Check the status in **anDrop Settings → Finder Share Menu**. Turning off the extension later leaves the menu bar’s **Send Files** action available.
+If anDrop is missing from Finder’s Share menu, open anDrop, click the paper plane in the menu bar and choose **Add anDrop to Finder’s Share Menu…**. Turn on anDrop in the Sharing pane that opens. You can also right-click a file in Finder and choose **Share → Edit Extensions…**. Check the status in **anDrop Settings → General → Finder Share Menu**. Turning off the extension later leaves the menu bar’s **Send Files** action available.
 
 To receive, select files in the device's built-in compatible 互传 feature, choose the Mac and approve the request in anDrop's notification or menu bar. The default destination is Downloads itself. Files are not opened automatically.
 
-Enable Settings → **Automatically import pictures and videos to Photos** to add newly received pictures, videos and Live Photos to Photos. This defaults to off and requests Photos add-only permission when you enable it; the switch stays off if permission is denied. Successfully imported media is kept only in Photos, and its received copy is removed from the save folder. PDFs, ordinary archives, failed imports and unstarted media remain in the save folder. Import runs in the background without opening Photos. Permission or format failures leave the received files intact and show a notification; other eligible media continue importing.
+Enable Settings → Transfers → **Automatically import pictures and videos to Photos** to add newly received pictures, videos and Live Photos to Photos. This defaults to off and requests Photos add-only permission when you enable it; the switch stays off if permission is denied. Successfully imported media is kept only in Photos, and its received copy is removed from the save folder. PDFs, ordinary archives, failed imports and unstarted media remain in the save folder. Import runs in the background without opening Photos. Permission or format failures leave the received files intact and show a notification; other eligible media continue importing.
 
 Capture dates embedded in image EXIF or video metadata are passed to Photos, including their recorded time-zone offset. Embedded location is also passed to Photos, including location in Android MP4 user data. These corrections apply to new imports; existing Photos assets are not changed. Successful media-only import notifications offer **Open Photos**, opening **Recently Saved** on macOS 26 or later and falling back to opening Photos normally if the navigation request fails. Mixed batches, or batches with imported media and files left to import, offer both **Open Photos** and **Show in Finder**. Ordinary file-transfer notifications still offer **Show in Finder**.
 
-Settings → **Show progress notifications** is on by default. Turn it off to hide transfer and Photos-import progress notifications, including those already displayed; transfer requests, completion and failure notifications remain enabled. Progress remains available inside anDrop. The setting is saved across restarts, and turning it back on resumes notifications for active transfers.
+Settings → General → **Show progress notifications** is on by default. Turn it off to hide transfer and Photos-import progress notifications, including those already displayed; transfer requests, completion and failure notifications remain enabled. Progress remains available inside anDrop. The setting is saved across restarts, and turning it back on resumes notifications for active transfers.
 
 Transfer notifications display percentages directly. Progress updates silently reuse the same notification while keeping it eligible for desktop display. To keep progress on screen, open macOS System Settings → Notifications → anDrop and choose the **Persistent** alert style (called **Alerts** on some macOS versions). Temporary banners disappear after a while even if a transfer is still running. Dismissing a progress notification stops further progress alerts for that transfer. Settings shows Photos import progress only while queued or importing. Completed and stopped imports disappear from Settings; results remain available in Recent Transfers. Turn automatic import off, or choose Stop Import, to finish the current item and leave the rest in the save folder.
 
@@ -42,7 +42,7 @@ For the examined version-11 advertisement, the app uses its advertised device ID
 
 ## Device name limit
 
-The default name follows macOS Computer Name. Nearby names have a **15 UTF-8 byte** limit: up to 15 ASCII characters, typically 5 Chinese characters, or fewer emoji. Shortening preserves complete characters. Click the pencil beside the nearby name in Settings to set a custom sharing name of up to 15 UTF-8 bytes. Leave it blank to restore the system name; this does not rename your Mac. Transfer confirmations use the full sharing name. The settings UI also explains this limit.
+The default name follows macOS Computer Name. Nearby names have a **15 UTF-8 byte** limit: up to 15 ASCII characters, typically 5 Chinese characters, or fewer emoji. Shortening preserves complete characters. Click the pencil beside the nearby name in Settings → Devices to set a custom sharing name of up to 15 UTF-8 bytes. Leave it blank to restore the system name; this does not rename your Mac. Transfer confirmations use the full sharing name. The settings UI also explains this limit.
 
 ## Device not found
 
@@ -66,11 +66,11 @@ Coexistence remains experimental. macOS may merge Bluetooth advertising data fro
 
 While 鸿蒙星河互联 runs, anDrop shortens its discovery name to **A** and keeps a Dock icon. Once 鸿蒙星河互联 quits, anDrop returns to menu-bar-only operation and its normal nearby name.
 
-If you need to keep both apps running, **Settings → Repair Discovery with 鸿蒙星河互联** restarts 鸿蒙星河互联 and re-registers anDrop's advertisement. Finish active 鸿蒙星河互联 transfers first because restarting can interrupt them. anDrop never restarts 鸿蒙星河互联 automatically. Repair does not guarantee recovery; quitting 鸿蒙星河互联 is the recommended approach.
+If you need to keep both apps running, **Settings → Devices → Repair Discovery with Petal** restarts 鸿蒙星河互联 and re-registers anDrop's advertisement. Finish active 鸿蒙星河互联 transfers first because restarting can interrupt them. anDrop never restarts 鸿蒙星河互联 automatically. Repair does not guarantee recovery; quitting 鸿蒙星河互联 is the recommended approach.
 
 ## Privacy on your local network
 
-Nearby devices can see the advertised device name while sharing is enabled. The full Computer Name is used in transfer negotiation. Local transfer history includes peer names and file paths; use Clear History in Settings to remove it. The app does not use a cloud service or analytics endpoint.
+Nearby devices can see the advertised device name while sharing is enabled. The full Computer Name is used in transfer negotiation. Local transfer history includes peer names and file paths; use Settings → Transfers → Clear Transfer History to remove it. The app does not use a cloud service or analytics endpoint.
 
 ## When a recipient disappears
 
@@ -98,15 +98,15 @@ A compatible sender may label the recipient as having rejected a transfer when a
 
 If receiving still fails, keep the sender's sharing screen open and verify both devices use the same Wi-Fi, then send again. Notifications show an actionable explanation; local diagnostics identify the failing stage without putting IP addresses or internal Python objects into the notification.
 
-The name is centered below the avatar and wraps to at most two lines. The popup grows to a bounded height, then scrolls only the recipient list with fixed header/actions. The compact rename sheet has no app-icon header. Earlier pencil controls described in [validation](testing.en.md) were replaced by the icon context menu. Hide from Candidates filters only outgoing candidates; Settings → Hidden Devices restores them, including offline records.
+The name is centered below the avatar and wraps to at most two lines. The popup grows to a bounded height, then scrolls only the recipient list with fixed header/actions. The compact rename sheet has no app-icon header. Earlier pencil controls described in [validation](testing.en.md) were replaced by the icon context menu. Hide from Candidates filters only outgoing candidates; Settings → Devices → Hidden Devices → Manage… restores them, including offline records.
 
 ## Receive scope and trusted devices
 
-Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings. **Automatically accept from trusted devices** defaults to on in both modes. Turn it off in Settings to approve every transfer from trusted devices. Untrusted devices always need approval in Everyone mode.
+Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings → Transfers. **Automatically accept from trusted devices** defaults to on in both modes. Turn it off in Settings to approve every transfer from trusted devices. Untrusted devices always need approval in Everyone mode.
 
 **Visibility is different from AirDrop Contacts Only.** Other devices can still see this Mac in their sharing picker. **Trusted Devices Only rejects transfer requests from devices that are not in the trusted list; it does not hide anDrop from them.** AirDrop Contacts Only performs contact matching before responding during discovery ([Apple Platform Security](https://support.apple.com/guide/security/airdrop-security-sec2261183f4/web)); anDrop’s current alliance discovery uses a public Bluetooth advertisement. See [discovery limits and receive filtering](trusted-discovery.en.md).
 
-Open Settings → **Trusted Devices…** to add devices from previous transfers even when they are offline. New devices need one transfer in Everyone mode first. Device rows use manufacturer artwork with a phone/tablet badge. Verify the requesting device yourself. Different local identifier suffixes distinguish devices with identical names. Remove trust or forget a remembered device at any time.
+Open **Settings → Devices → Trusted Devices → Manage…** to add devices from previous transfers even when they are offline. New devices need one transfer in Everyone mode first. Device rows use manufacturer artwork with a phone/tablet badge. Verify the requesting device yourself. Different local identifier suffixes distinguish devices with identical names. Remove trust or forget a remembered device at any time.
 
 Alliance devices use a hash of the self-reported protocol sender ID. Huawei devices use a SHA-256 fingerprint of the transfer public key, checked after the peer proves possession of its private key. Neither uses account names, device names or IP addresses for authorization. To enroll Huawei after updating, receive a file in Everyone mode and add its new record; older Huawei history has no key and cannot be migrated. Receive and enroll again if the key or identifier changes. Nearby advertisements remain visible. Trusted-only mode rejects unlisted requests before showing approval or downloading files. Enrolled devices are accepted automatically when the setting is on; otherwise each transfer requires approval. Removing trust does not interrupt an already-started transfer.
 

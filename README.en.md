@@ -40,7 +40,7 @@ Version 1.4.0 is available for **Apple Silicon Macs running macOS 14 or later**.
 
 **We recommend quitting 鸿蒙星河互联 before using anDrop.** anDrop handles Huawei Share file transfers on its own and can replace 鸿蒙星河互联's file-sharing function, so the two apps do not need to run together. Coexistence remains experimental and may affect discovery or transfers. Finish any transfers in 鸿蒙星河互联 before quitting it. If anDrop detects 鸿蒙星河互联 running when a send or receive fails, a popup recommends quitting 鸿蒙星河互联 and trying again.
 
-Fresh installations default to **Simplified Chinese**. Choose English or System Default in Settings; an existing language choice is preserved. Receiving is enabled while anDrop is running; quit to stop receiving. No main window needs to stay open. The Dock icon normally stays hidden; it remains visible while 鸿蒙星河互联 runs to improve Bluetooth discovery.
+Fresh installations default to **Simplified Chinese**. Choose English or System Default in Settings → General. An existing language choice is preserved. Receiving is enabled while anDrop is running; quit to stop receiving. No main window needs to stay open. The Dock icon normally stays hidden; it remains visible while 鸿蒙星河互联 runs to improve Bluetooth discovery.
 
 To send original photos, select one or more files in Finder, then choose **Services → Send Originals with anDrop** from the contextual menu. This passes the original files directly, preserving their encoded photo metadata and keeping paired images and videos as separate files. Choose a recipient in anDrop to start sending.
 
@@ -64,7 +64,7 @@ These are production app views with fictional device names, filenames, Computer 
 
 Enable sharing and nearby visibility on the receiving device. You may need to temporarily select Everyone; some systems automatically expire this mode after a few minutes.
 
-Select files in Finder, then **Share → anDrop**, or choose **Send Files** in the menu bar. A badge beside the manufacturer logo distinguishes phones, tablets and computers. Click a device to start sending immediately, then approve receipt on it. Other devices remain clickable: click another to send the same files there too, including while the first transfer is running. Right-click the device icon to choose **Rename Device…** or **Hide from Candidates**. Names stay on this Mac. Restore hidden devices in Settings → **Hidden Devices…**.
+Select files in Finder, then **Share → anDrop**, or choose **Send Files** in the menu bar. A badge beside the manufacturer logo distinguishes phones, tablets and computers. Click a device to start sending immediately, then approve receipt on it. Other devices remain clickable: click another to send the same files there too, including while the first transfer is running. Right-click the device icon to choose **Rename Device…** or **Hide from Candidates**. Names stay on this Mac. Restore hidden devices in **Settings → Devices → Hidden Devices → Manage…**.
 
 <img src="docs/images/recipients-en.png" alt="Mock recipient chooser with fictional phone, tablet and computer names, Huawei/HONOR/Xiaomi and other manufacturer logos, and device type badges" width="600">
 
@@ -77,29 +77,31 @@ Before sending, Cancel dismisses the picker. Each recipient has independent prog
 ### Phone or tablet → Mac
 
 1. Select files on the device, open its built-in compatible sharing feature and choose the Mac.
-2. Accept in anDrop’s notification or menu bar. **Trusted devices are accepted automatically by default; this can be turned off in Settings.**
+2. Accept in anDrop’s notification or menu bar. **Trusted devices are accepted automatically by default; this can be turned off in Settings → Transfers.**
 3. Files go directly into **Downloads** by default. Duplicate names receive a numeric suffix; existing files are never overwritten and received files are not opened automatically.
 
 Sends to different devices can run concurrently. Receiving remains exclusive. Compress folders first. Send files with identical base names in separate transfers.
 
 ### Settings
 
-Change the destination folder, sharing name, language, Open at Login, receiving scope and update settings. **Automatically import pictures and videos to Photos** is off by default. Enable it to add newly received pictures, videos and Live Photos to Photos after granting permission. All originals stay in the save folder; PDFs and other files are saved normally. License and GitHub links are at the bottom.
+Click the paper plane in the menu bar and choose **Settings…**. Select a pane below to see a screenshot with sample data.
 
-<details>
-<summary>View Settings (mock data)</summary>
+| Pane | Settings |
+| --- | --- |
+| [General](docs/images/settings-en.png) | Language, Open at Login, Finder Share menu and notifications |
+| [Transfers](docs/images/settings-transfers-en.png) | Receive scope, automatic acceptance, save folder, Photos import and clearing history |
+| [Devices](docs/images/settings-devices-en.png) | Sharing name, trusted devices and hidden devices |
+| [About](docs/images/settings-about-en.png) | Version, updates, diagnostics, bug reports, privacy policy, license and GitHub repository |
 
-<img src="docs/images/settings-en.png" alt="Mock settings showing Finder sharing, destination, trusted devices, language, sharing name, automatic updates and license links" width="600">
-
-</details>
+**Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
 ## Receive scope and trusted devices
 
-Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings. **Automatically accept from trusted devices** is on by default in both modes. Turn it off in Settings to approve each transfer. Untrusted devices always require approval in Everyone mode.
+Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings → Transfers. **Automatically accept from trusted devices** is on by default in both modes. Turn it off in Settings to approve each transfer. Untrusted devices always require approval in Everyone mode.
 
 **This differs from AirDrop Contacts Only: untrusted devices may still see this Mac. Trusted Devices Only rejects their transfer requests; it does not hide anDrop.** See [discovery limits and receive filtering](docs/trusted-discovery.en.md).
 
-In Settings → **Trusted Devices…**, add devices from successful incoming transfers even when they are offline. New devices must first send a file to this Mac in Everyone mode. Rows show manufacturer artwork, a phone/tablet badge and a device name. Local identifier suffixes distinguish identical names. Remove trust or forget a device at any time.
+In **Settings → Devices → Trusted Devices → Manage…**, add devices from successful incoming transfers even when they are offline. New devices must first send a file to this Mac in Everyone mode. Rows show manufacturer artwork, a phone/tablet badge and a device name. Local identifier suffixes distinguish identical names. Remove trust or forget a device at any time.
 
 <img src="docs/images/trusted-en.png" alt="Mock trusted-device management with manufacturer artwork and add, remove and forget controls" width="600">
 
@@ -111,7 +113,7 @@ Huawei devices can also be added: after updating, receive a file in Everyone mod
 
 **Automatic checks and automatic installation are enabled by default.** anDrop checks GitHub Releases at launch and periodically afterward. Once an update is downloaded and its signatures are verified, anDrop installs it and restarts automatically, and a notification tells you which version was installed. Checks and restarts wait until transfers finish. With automatic installation off, a notification tells you when a new version is available.
 
-Disable automatic checks or installation in Settings → Updates, or check manually from the menu bar. Updating needs access to GitHub; file sharing does not use a cloud service.
+Disable automatic checks or installation in Settings → About → Updates, or check manually from the menu bar. Updating needs access to GitHub; file sharing does not use a cloud service.
 
 ## Common questions
 
@@ -125,11 +127,11 @@ Disable automatic checks or installation in Settings → Updates, or check manua
 | Discovery or transfers fail while 鸿蒙星河互联 runs | Finish any 鸿蒙星河互联 transfers, quit 鸿蒙星河互联 and retry. anDrop handles Huawei Share file transfers on its own. Coexistence remains experimental. |
 | Finder’s Share menu still shows the old icon | macOS may retain the old extension icon in its cache. Restart the Mac later; this does not prevent file transfers. |
 
-Names and privacy: local device aliases allow **40 characters** and do not rename the phone or account. The Mac uses its system Computer Name by default; change the sharing name with the pencil in Settings, or leave it blank to restore the default. Nearby names allow **15 UTF-8 bytes** (typically 15 ASCII characters, or about 5 Chinese characters); transfer confirmations use the full sharing name. Nearby devices can see the advertised name. History stays on this Mac and can be cleared in Settings. While 鸿蒙星河互联 runs, the nearby name temporarily becomes `A`.
+Names and privacy: local device aliases allow **40 characters** and do not rename the phone or account. The Mac uses its system Computer Name by default; change the sharing name with the pencil in Settings → Devices, or leave it blank to restore the default. Nearby names allow **15 UTF-8 bytes** (typically 15 ASCII characters, or about 5 Chinese characters); transfer confirmations use the full sharing name. Nearby devices can see the advertised name. History stays on this Mac and can be cleared in Settings → Transfers. While 鸿蒙星河互联 runs, the nearby name temporarily becomes `A`.
 
 ## Logs and bug reports
 
-After a transfer fails, choose **Show Logs** in its notification, or open **Diagnostics & Bug Report…** in Settings. Preview the report, reveal it in Finder, or choose **Report a Bug…** to compose an email to `support@takeruf.com` with the log attached. Add reproduction steps and the other device’s model and OS version, then review and send it yourself. anDrop does not send reports automatically. If composing mail fails, attach the log manually.
+After a transfer fails, choose **Show Logs** in its notification, or open **Settings → About → Diagnostics & Bug Report…**. Preview the report, reveal it in Finder, or choose **Report a Bug…** to compose an email to `support@takeruf.com` with the log attached. Add reproduction steps and the other device’s model and OS version, then review and send it yourself. anDrop does not send reports automatically. If composing mail fails, attach the log manually.
 
 Reports contain transfer stages, error codes, file types and count, device manufacturer and type, Mac/anDrop versions, and names and identifiers of Mac apps running when the transfer started and failed. They exclude file names, contents, device names, network addresses and credentials. Logs stay on this Mac, retaining up to 300 recent events, 20 failure snapshots and 10 exported reports. Older failures may have no detailed log. See [diagnostic fields and limitations](docs/diagnostics.en.md) for developers.
 
