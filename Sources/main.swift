@@ -107,6 +107,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published private(set) var diagnosticFile: URL?
     @Published var diagnosticMessage = ""
     private var reportMailService: NSSharingService?
+    private let finderSharing = FinderSharing(host: .main)
+    @Published var finderSharingStatus: FinderSharing.Status = .missing
 
     @Published private(set) var forgottenDeviceIdentifiers = Set(UserDefaults.standard.stringArray(forKey: "forgottenDeviceIdentifiers") ?? [])
     @Published private(set) var trustedOnly = UserDefaults.standard.bool(forKey: "trustedOnly")
@@ -233,6 +235,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         stopInterruptedPhotosImports()
         refreshPhotosAuthorization()
         removeLegacyHistoryOnce()
+        refreshFinderSharing()
+        if let finderSharing {
+            Task {
+                await finderSharing.registerIfNeeded(status: finderSharingStatus)
+                refreshFinderSharing()
+            }
+        }
         setupMenus()
         setupNotifications()
         clearExpiredTransferNotifications()
@@ -250,7 +259,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         NSApp.servicesProvider = self
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return false }
-    func applicationDidBecomeActive(_ notification: Notification) { refreshPhotosAuthorization() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        refreshPhotosAuthorization()
+        refreshFinderSharing()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { updates.installing && busy ? .terminateCancel : .terminateNow }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
@@ -459,7 +471,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func revealMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { reveal(t) } }
     @objc func acceptMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { decide(t, accept: true) } }
     @objc func declineMenu(_ sender: NSMenuItem) { if let id = sender.representedObject as? String, let t = transfers.first(where: { $0.id == id }) { decide(t, accept: false) } }
-    func menuWillOpen(_ menu: NSMenu) { rebuildMenu(); menuTracking = true }
+    func menuWillOpen(_ menu: NSMenu) { refreshFinderSharing(); rebuildMenu(); menuTracking = true }
     func menuDidClose(_ menu: NSMenu) { menuTracking = false }
     private func rebuildMenu() {
         guard !menuTracking, let menu = item?.menu else { return }
@@ -472,6 +484,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         add(receiving ? L("Discoverable as: \(displayName)", "显示名称：\(displayName)") : L("Sharing is off", "文件共享已关闭"))
         if petalRunning { add(L("Petal coexistence · Experimental", "与鸿蒙星河互联同时运行 · 实验性支持")); add(L("Repair Discovery with Petal…", "修复与鸿蒙星河互联的发现冲突…"), #selector(repairPetal)); menu.items.last?.isEnabled = !busy && !petalRepairing }
         menu.addItem(.separator()); add(L("Send Files…", "发送文件…"), #selector(pickAndSend)); menu.items.last?.isEnabled = receiving && !busy
+        if finderSharingStatus == .needsSetup {
+            add(L("Add \(applicationDisplayName) to Finder’s Share Menu…", "将 \(applicationDisplayName) 添加到访达共享菜单…"), #selector(openFinderSharingSettings))
+        }
         for t in transfers.filter(\.active) {
             menu.addItem(.separator())
             let progress = t.state == "transferring" ? t.progress.percent.map { " \($0)%" } ?? "" : ""
@@ -552,7 +567,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             if !available { clearPeers() }
         }
     }
+    private func refreshFinderSharing() {
+        let status = finderSharing?.status ?? .missing
+        if finderSharingStatus != status { finderSharingStatus = status }
+    }
+    @objc func openFinderSharingSettings() {
+        // The in-app instructions also work if macOS cannot open the settings pane.
+        if !NSWorkspace.shared.open(FinderSharing.settingsURL()) { showSettings() }
+    }
     @objc func showSettings() {
+        refreshFinderSharing()
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
@@ -1891,6 +1915,7 @@ struct SettingsView: View {
                     HStack { Button(L("Accept", "接收")) { model.decide(incoming, accept: true) }; Button(L("Decline", "拒绝")) { model.decide(incoming, accept: false) } }
                 }
             }
+            FinderSharingSettings(status: model.finderSharingStatus, openSettings: model.openFinderSharingSettings)
             VStack(alignment: .leading, spacing: 8) { Text(L("Save received files to", "接收文件保存位置")).font(.headline); HStack { Text(model.destination).font(.callout).lineLimit(1).truncationMode(.middle); Spacer(); Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy) }; Text(L("Existing files are never overwritten.", "同名文件不会被覆盖。")).font(.caption).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }))
@@ -2028,6 +2053,42 @@ struct SettingsView: View {
             .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
             .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
             .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
+    }
+}
+
+private struct FinderSharingSettings: View {
+    let status: FinderSharing.Status
+    let openSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(L("Finder Share Menu", "访达共享菜单"), systemImage: "square.and.arrow.up").font(.headline)
+                if status == .ready {
+                    Label(L("On", "已开启"), systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.green)
+                }
+                Spacer()
+                if status != .missing {
+                    Button(status == .ready ? L("Manage…", "管理…") : L("Set Up…", "设置…"), action: openSettings)
+                }
+            }
+            Text(instructions).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var instructions: String {
+        switch status {
+        case .ready:
+            L("Right-click a file in Finder and choose Share → \(applicationDisplayName).",
+              "在访达中右键点按文件，选择“共享 → \(applicationDisplayName)”。")
+        case .needsSetup:
+            L("Turn on \(applicationDisplayName) in Sharing settings. You can also right-click a file in Finder and choose Share → Edit Extensions…",
+              "请在共享设置中开启 \(applicationDisplayName)。也可以在访达中右键点按文件，选择“共享 → 编辑扩展…”。")
+        case .missing:
+            L("The Share extension is missing. Reinstall \(applicationDisplayName) or use Send Files from the menu bar.",
+              "找不到共享扩展。请重新安装 \(applicationDisplayName)，或从菜单栏选择“发送文件”。")
+        }
     }
 }
 

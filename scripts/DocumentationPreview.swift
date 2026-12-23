@@ -51,6 +51,7 @@ for language in ["zh", "en"] {
     let model = AppModel()
     model.engineReady = true
     model.notificationsAllowed = true
+    model.finderSharingStatus = .needsSetup
     model.destination = "~/Downloads"
     model.selectedFiles = [URL(fileURLWithPath: "/mock/Project.pdf")]
     let names = language == "zh" ? ["工作手机", "旅行平板", "华为手机", "小米电脑", "华为电脑", "荣耀电脑"]
