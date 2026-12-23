@@ -10,7 +10,9 @@ Connect both devices to the same IPv4 Wi-Fi network. Choose Everyone on the rece
 
 Enable Bluetooth and Wi-Fi on both devices and join the same local network. Receiving is enabled whenever anDrop is running. Quit anDrop to stop receiving.
 
-To send from the Mac, select files in Finder → Share → anDrop, choose the receiving device and approve there. If the extension is not visible, open anDrop once and enable its Share extension in macOS settings. The menu bar's Send Files action is also available.
+To send from the Mac, select files in Finder → Share → anDrop, choose the receiving device and approve there. You can also choose **Send Files** in the menu bar.
+
+If anDrop is missing from Finder’s Share menu, open anDrop, click the paper plane in the menu bar and choose **Add anDrop to Finder’s Share Menu…**. Turn on anDrop in the Sharing pane that opens. You can also right-click a file in Finder and choose **Share → Edit Extensions…**. Check the status in **anDrop Settings → Finder Share Menu**. Turning off the extension later leaves the menu bar’s **Send Files** action available.
 
 To receive, select files in the device's built-in compatible 互传 feature, choose the Mac and approve the request in anDrop's notification or menu bar. The default destination is Downloads itself. Files are not opened automatically.
 

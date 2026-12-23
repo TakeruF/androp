@@ -89,7 +89,7 @@ Change the destination folder, sharing name, language, Open at Login, receiving 
 <details>
 <summary>View Settings (mock data)</summary>
 
-<img src="docs/images/settings-en.png" alt="Mock settings showing destination, trusted devices, language, sharing name, automatic updates and license links" width="600">
+<img src="docs/images/settings-en.png" alt="Mock settings showing Finder sharing, destination, trusted devices, language, sharing name, automatic updates and license links" width="600">
 
 </details>
 
@@ -117,7 +117,7 @@ Disable automatic checks or installation in Settings → Updates, or check manua
 
 | What happened? | What to try |
 | --- | --- |
-| anDrop is missing from Finder’s Share menu | Open anDrop once and enable its Share extension in macOS settings, or send from the menu bar. |
+| anDrop is missing from Finder’s Share menu | Open anDrop, click the paper plane in the menu bar, choose **Add anDrop to Finder’s Share Menu…** and turn on anDrop in System Settings. You can also right-click a file and choose **Share → Edit Extensions…**. |
 | The Mac cannot find a device | Unlock it, reopen sharing, enable Everyone visibility and check the Wi-Fi. Visibility may have expired. |
 | A device remains listed briefly after becoming undiscoverable | It normally disappears about 10–11 seconds after its last Bluetooth advertisement. The Mac cannot read the other system’s visibility countdown. |
 | Two devices show the same person’s name | Sharing names can come from an account. Use the badge and right-click the device icon to rename or hide it locally. For identical entries, initially make only one discoverable. |
