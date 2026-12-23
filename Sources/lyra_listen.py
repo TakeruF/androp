@@ -16,7 +16,7 @@ from android_files import _publish
 from lyra_control import ProtocolError, Control, HEADER, CONVERSATION, PUSH, fields, unpack
 from lyra_discovery import LAN_RANGES
 from lyra_incoming_batch import IncomingBatch
-from lyra_receiver import Inbox, Receiver
+from lyra_receiver import Inbox, MACBOOK_TYPE, Receiver
 from lyra_session import require
 from network_routes import interfaces, lan_socket
 
@@ -37,7 +37,7 @@ async def supervise(engine, emit, t):
 
 
 def advertisement(ident, port, name):
-    data = (bytes([0, 0, 21]) + ident + bytes([1, 1, 128, 2, len(name)]) + name
+    data = (bytes([0, 0, MACBOOK_TYPE]) + ident + bytes([1, 1, 128, 2, len(name)]) + name
             + bytes([10, 3, 1]) + port.to_bytes(2, 'big'))
     rows = [b'AppData=' + base64.b64encode(data), b'MediumType=128', b'CH=0']
     return b''.join(bytes([len(row)]) + row for row in rows)
