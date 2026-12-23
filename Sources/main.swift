@@ -11,14 +11,14 @@ import CoreWLAN
 var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
 
 #if PR4_MULTI_BETA
-private let applicationDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
+let applicationDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
 private let shareURLScheme = "androp-beta"
 #else
-private let applicationDisplayName = "anDrop"
+let applicationDisplayName = "anDrop"
 private let shareURLScheme = "androp"
 #endif
 
-private var applicationDisplayVersion: String {
+var applicationDisplayVersion: String {
     #if PR4_MULTI_BETA
     return Bundle.main.object(forInfoDictionaryKey: "anDropDisplayVersion") as? String ?? applicationVersion
     #else
@@ -102,6 +102,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
+    @Published var settingsPane: SettingsPane = .general
     @Published var showingDiagnostics = false
     @Published private(set) var diagnosticText = ""
     @Published private(set) var diagnosticFile: URL?
@@ -573,12 +574,15 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     @objc func openFinderSharingSettings() {
         // The in-app instructions also work if macOS cannot open the settings pane.
-        if !NSWorkspace.shared.open(FinderSharing.settingsURL()) { showSettings() }
+        if !NSWorkspace.shared.open(FinderSharing.settingsURL()) {
+            settingsPane = .general
+            showSettings()
+        }
     }
     @objc func showSettings() {
         refreshFinderSharing()
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100)), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.windowSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView(model: self)); w.center(); window = w
         }
@@ -1805,7 +1809,7 @@ private struct RecipientProgressRing: View {
     }
 }
 
-private struct RecipientAvatar: View {
+struct RecipientAvatar: View {
     let peer: Peer
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1897,198 +1901,6 @@ struct TransferListView: View {
     private func transferProgressTitle(_ transfer: Transfer) -> String {
         if transfer.state == "transferring", let percent = transfer.progress.percent { return "\(transfer.label) \(percent)%" }
         return transfer.label
-    }
-}
-
-struct SettingsView: View {
-    @ObservedObject var model: AppModel
-    @State private var editingSharingName = false
-    @State private var managingTrustedDevices = false
-    @State private var managingHiddenDevices = false
-    var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack { Text(applicationDisplayName).font(.title2.bold()); Spacer() }
-            if let incoming = model.transfers.first(where: { $0.state == "request" }) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L("\(fileCountLabel(incoming.count)) from \(incoming.peer)", "来自 \(incoming.peer) 的 \(incoming.count) 个文件")).font(.headline)
-                    HStack { Button(L("Accept", "接收")) { model.decide(incoming, accept: true) }; Button(L("Decline", "拒绝")) { model.decide(incoming, accept: false) } }
-                }
-            }
-            FinderSharingSettings(status: model.finderSharingStatus, openSettings: model.openFinderSharingSettings)
-            VStack(alignment: .leading, spacing: 8) { Text(L("Save received files to", "接收文件保存位置")).font(.headline); HStack { Text(model.destination).font(.callout).lineLimit(1).truncationMode(.middle); Spacer(); Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy) }; Text(L("Existing files are never overwritten.", "同名文件不会被覆盖。")).font(.caption).foregroundStyle(.secondary) }
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }))
-                    .disabled(model.authorizingPhotosImport)
-                if model.authorizingPhotosImport {
-                    ProgressView(L("Requesting Photos permission…", "正在请求照片图库许可…")).controlSize(.small)
-                }
-                Text(L("Off by default. Requires permission to add to Photos. Successfully imported pictures, videos and Live Photos are kept only in Photos; their copies are removed from the save folder. Other files and unsuccessful imports stay in the save folder. Turning this off stops after the current item.", "默认关闭，需先允许添加到照片图库。成功导入的照片、视频和实况照片仅保留在“照片”，并从接收文件夹移除副本；其他文件及未成功导入的媒体仍保留。关闭后，完成当前一项即停止。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if !model.photosImportError.isEmpty {
-                    Text(model.photosImportError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(model.activePhotosImports) { transfer in
-                    if let progress = transfer.photosImport {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(transfer.historyName).font(.caption.bold()).lineLimit(1)
-                            Text(progress.label(chinese: appLanguage() == "zh")).font(.caption).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if progress.active {
-                                ProgressView(value: progress.fraction).controlSize(.small)
-                                Button(L("Stop Import", "停止导入")) { model.stopPhotosImport(transfer) }.font(.caption)
-                            }
-                        }
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: { model.changeTrustedOnly($0) })) {
-                    Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
-                    Text(L("Everyone", "所有人")).tag(false)
-                }
-                Toggle(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }))
-                Text(L("On by default in both receive modes. Turn off to approve each transfer from trusted devices. Other devices always need approval in Everyone mode.", "默认开启，适用于两种接收范围。关闭后，受信任设备的每次传输也需确认。在“所有人”模式下，其他设备始终需要确认。"))
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if model.trustedDevices.isEmpty {
-                            Text(L("No trusted devices", "尚未添加受信任的设备"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        ForEach(model.trustedDevices) { device in
-                            HStack(spacing: 8) {
-                                RecipientAvatar(peer: device.peer)
-                                    .scaleEffect(0.5).frame(width: 36, height: 36)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(model.peerTitle(device.peer))
-                                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                        .help(model.peerTitle(device.peer))
-                                    if device.peer.isAmbiguous(among: model.trustedDevices.map(\.peer), aliases: model.peerAliases, chinese: appLanguage() == "zh") {
-                                        Text(device.peer.distinguishingCode(among: model.trustedDevices.map(\.peer)))
-                                            .font(.caption.monospaced()).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button(L("Trusted Devices…", "受信任的设备…")) { managingTrustedDevices = true }
-                }
-                Text(L("Other devices can still see this Mac. In Trusted Devices Only mode, their transfer requests are rejected.", "未受信任的设备仍可发现此 Mac；选择“仅限受信任的设备”后，其传输请求会被拒绝。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text(L("To trust a Huawei device, receive a file in Everyone mode, then add it in Trusted Devices.", "添加华为设备前，请在“所有人”模式下接收一次文件，再到“受信任的设备”中添加。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(L("Hidden Devices", "已隐藏的设备")).font(.headline)
-                    Spacer()
-                    Button(L("Hidden Devices…", "已隐藏的设备…")) { managingHiddenDevices = true }
-                }
-                Text(model.hiddenDevices.devices.isEmpty
-                     ? L("No hidden devices", "尚未隐藏任何设备")
-                     : L("\(model.hiddenDevices.devices.count) hidden", "已隐藏 \(model.hiddenDevices.devices.count) 台"))
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(L("Hidden devices are left out of the recipient list on this Mac. Receiving is not affected.", "隐藏的设备不会出现在本机的发送候选列表中，不影响接收。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: { model.changeLanguage($0) })) {
-                Text(L("System Default", "跟随系统")).tag("system")
-                Text("English").tag("en")
-                Text("简体中文").tag("zh")
-            }
-            Divider()
-            if #available(macOS 13, *) {
-                Toggle(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: { model.changeLogin($0) }))
-            } else {
-                Text(L("To open anDrop at login, add it in System Preferences → Users & Groups → Login Items.",
-                       "如需登录时启动，请在「系统偏好设置 → 用户与群组 → 登录项」中点击「+」添加 anDrop。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle(L("Show progress notifications", "显示进度通知"), isOn: Binding(get: { model.showProgressNotifications }, set: { model.changeProgressNotifications($0) }))
-                Text(L("On by default. Turn off to keep only transfer requests and results. Transfer and Photos import progress remain available in anDrop.", "默认开启。关闭后仅保留接收确认和结果通知，仍可在 anDrop 中查看传输及照片导入进度。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            HStack { Text(model.notificationsAllowed ? L("Notifications: On", "通知：已开启") : L("Notifications: Off", "通知：已关闭")); Spacer(); Button(L("Notification Settings…", "通知设置…")) { if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) } } }
-            Text(L("To keep transfer progress on screen, choose Persistent for anDrop in macOS Notification Settings.", "若要让传输进度持续显示在屏幕上，请在 macOS 通知设置中将 anDrop 的提醒样式设为“持续”。"))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(model.petalRunning ? L("With Petal · Nearby name “A”", "鸿蒙星河互联运行中 · 附近设备名称“A”") : L("Discoverable as “\(model.displayName)”", "在附近设备中显示为“\(model.displayName)”"))
-                    Button { editingSharingName = true } label: { Image(systemName: "pencil") }
-                        .buttonStyle(.borderless)
-                        .help(L("Change sharing name", "更改共享名称"))
-                        .accessibilityLabel(L("Change sharing name", "更改共享名称"))
-                        .disabled(model.busy)
-                    Spacer(minLength: 0)
-                }
-                Text(L("Nearby device names: up to 15 UTF-8 bytes (15 ASCII characters or typically 5 Chinese characters). Transfer confirmations use the full sharing name. Leave the custom name blank to use the Mac name.", "附近设备名称上限：15 个 UTF-8 字节（15 个 ASCII 字符（英文、数字等），或通常 5 个汉字）。传输确认使用完整共享名称。自定义名称留空时使用系统电脑名称。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if model.petalRunning {
-                    Text(L("anDrop handles Huawei Share file transfers on its own. We recommend quitting Petal Interconnect before sharing. Coexistence is experimental and may cause discovery or transfer failures. Finish any Petal transfers before quitting it.", "anDrop 已可独立通过华为分享收发文件，建议共享前退出鸿蒙星河互联。共存仍属实验性支持，可能导致设备发现或传输失败。退出前请先完成鸿蒙星河互联中的传输。"))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if model.petalRunning {
-                Text(L("The Dock icon is shown only while Petal is running to preserve Bluetooth discovery. It hides again after Petal quits.", "仅在鸿蒙星河互联运行期间保留 Dock 图标，以维持蓝牙设备发现；退出鸿蒙星河互联后会自动隐藏。"))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if model.petalRunning { Button(model.petalRepairing ? L("Restarting Petal…", "正在重启鸿蒙星河互联…") : L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), action: model.repairPetal).disabled(model.busy || model.petalRepairing) }
-            UpdateSettingsView(updates: model.updates, chinese: appLanguage() == "zh", busy: model.busy)
-            Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
-            HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationDisplayVersion).font(.caption).foregroundStyle(.secondary) }
-            Text(L("Mutual Transfer Alliance · Huawei Share · Same Wi-Fi required.", "互传联盟 · 华为分享 · 需连接同一 Wi-Fi。")).font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 16) {
-                Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
-                Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
-                Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
-            }.font(.caption)
-        }.padding(24)
-        }.frame(width: 460, height: min(640, (NSScreen.main?.visibleFrame.height ?? 740) - 100))
-            .sheet(isPresented: $editingSharingName) {
-                SharingNameView(model: model)
-            }
-            .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
-            .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
-            .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
-    }
-}
-
-private struct FinderSharingSettings: View {
-    let status: FinderSharing.Status
-    let openSettings: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label(L("Finder Share Menu", "访达共享菜单"), systemImage: "square.and.arrow.up").font(.headline)
-                if status == .ready {
-                    Label(L("On", "已开启"), systemImage: "checkmark.circle.fill")
-                        .font(.callout).foregroundStyle(.green)
-                }
-                Spacer()
-                if status != .missing {
-                    Button(status == .ready ? L("Manage…", "管理…") : L("Set Up…", "设置…"), action: openSettings)
-                }
-            }
-            Text(instructions).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var instructions: String {
-        switch status {
-        case .ready:
-            L("Right-click a file in Finder and choose Share → \(applicationDisplayName).",
-              "在访达中右键点按文件，选择“共享 → \(applicationDisplayName)”。")
-        case .needsSetup:
-            L("Turn on \(applicationDisplayName) in Sharing settings. You can also right-click a file in Finder and choose Share → Edit Extensions…",
-              "请在共享设置中开启 \(applicationDisplayName)。也可以在访达中右键点按文件，选择“共享 → 编辑扩展…”。")
-        case .missing:
-            L("The Share extension is missing. Reinstall \(applicationDisplayName) or use Send Files from the menu bar.",
-              "找不到共享扩展。请重新安装 \(applicationDisplayName)，或从菜单栏选择“发送文件”。")
-        }
     }
 }
 

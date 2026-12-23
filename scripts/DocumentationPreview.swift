@@ -76,7 +76,11 @@ for language in ["zh", "en"] {
     try renderDocumentation(RecipientView(model: model), to: imageDirectory.appendingPathComponent("sending-\(language).png"))
     model.outgoing = []
     model.transfers = []
-    try renderDocumentation(SettingsView(model: model), to: imageDirectory.appendingPathComponent("settings-\(language).png"))
+    for pane in SettingsPane.allCases {
+        model.settingsPane = pane
+        let name = pane == .general ? "settings" : "settings-\(pane.rawValue)"
+        try renderDocumentation(SettingsView(model: model), to: imageDirectory.appendingPathComponent("\(name)-\(language).png"))
+    }
     model.transfers = [
         Transfer(id: "mock-received", direction: "receive", peer: names[0], state: "complete", deviceIdentifier: "sender:" + String(repeating: "a", count: 64), deviceKind: "phone", deviceBrand: "OPPO"),
         Transfer(id: "mock-sent", direction: "send", peer: names[1], state: "complete", deviceIdentifier: "00000000-0000-0000-0000-000000000002", deviceKind: "tablet", deviceBrand: "OPPO"),
@@ -85,4 +89,4 @@ for language in ["zh", "en"] {
     model.peers = []
     try renderDocumentation(TrustedDevicesView(model: model), to: imageDirectory.appendingPathComponent("trusted-\(language).png"))
 }
-print("Rendered eight mock documentation images.")
+print("Rendered fourteen mock documentation images.")
