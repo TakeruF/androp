@@ -20,6 +20,8 @@ from lyra_session import Agreement, EVERYONE, Session, require
 
 MAX_BUSINESS = 1024**2
 MAX_FILES = 256
+# Xiaomi NetBus device type for the Mac receiving a share, in both Bonjour and sync.
+MACBOOK_TYPE = 14
 
 
 class Receiver(Session):
@@ -59,7 +61,7 @@ class Receiver(Session):
         info = fields(physical.get(3))
         medium = info.get(3)
         require(medium in (128, 256), 'medium')
-        device = message((2, ident.hex().upper().encode()), (5, 21), (6, name))
+        device = message((2, ident.hex().upper().encode()), (5, MACBOOK_TYPE), (6, name))
         reply = message((1, time.time_ns() // 1000000), (2, device), (3, medium))
         await self.control.write(envelope(9, message((1, 0x170001), (2, 2), (4, reply))))
         stage('negotiation')

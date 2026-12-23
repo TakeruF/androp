@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 import asyncio
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -12,15 +13,56 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from lyra_control import ProtocolError, message, HEADER, CONVERSATION, PUSH
+from lyra_control import ProtocolError, envelope, fields, message, unpack, HEADER, CONVERSATION, PUSH
 from lyra_express import chunk
-from lyra_listen import allowed, eligible, publish
-from lyra_receiver import manifest, read_block
-from lyra_session import Agreement
+from lyra_listen import advertisement, allowed, eligible, publish
+from lyra_receiver import Receiver, manifest, read_block
+from lyra_session import Agreement, Session
 from network_routes import parse_interfaces
 
 
 class ReceiverTests(unittest.IsolatedAsyncioTestCase):
+    def test_mac_advertisement_keeps_guest_wlan_fields(self):
+        name = '测试 Mac'.encode()
+        txt = advertisement(bytes.fromhex('1234abcd'), 5000, name)
+        # NetBus type 14 selects the Mac icon. Keep the 1.4.0 guest layout.
+        data = bytes.fromhex('0000 0e 1234abcd 010180 02') + bytes([len(name)]) + name
+        data += bytes.fromhex('0a03011388')
+        row = b'AppData=' + base64.b64encode(data)
+        self.assertEqual(txt, bytes([len(row)]) + row + b'\x0eMediumType=128\x04CH=0')
+
+    async def test_mac_sync_and_incoming_service(self):
+        # Exercise both the Apple service selected for Mac recipients and older peers.
+        for service in (b'com.xiaomi.hyperConnect:miLyraShareTransfer',
+                        b'com.miui.mishare.connectivity:miLyraShareTransfer',
+                        b'pcmanager:miLyraShareTransfer'):
+            with self.subTest(service=service):
+                requests, replies = asyncio.Queue(), asyncio.Queue()
+                receiver = Receiver(SimpleNamespace(read=requests.get, write=replies.put))
+                stages = []
+                sync_replies = []
+
+                async def exchange(frame):
+                    await requests.put(frame)
+                    family, reply = unpack(await replies.get())
+                    if family == 9:
+                        sync_replies.append(fields(reply[4]))
+                    return family, reply
+
+                phone = Session(SimpleNamespace(exchange=exchange))
+                info = message((2, message((5, 1))), (3, 128))
+                first = envelope(9, message((2, 1), (3, info)))
+                async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+                    tasks.create_task(receiver.accept_service(bytes.fromhex('1234abcd'), b'Lab', stages.append))
+                    with patch('lyra_session.PHONE', service), patch('lyra_session.sync', return_value=first):
+                        await phone.negotiate(128, lambda _: None)
+                        await phone.open_service('local.test', bytes(32), lambda _: None)
+                    await requests.put(phone.logical(3, 4, message((1, 0))))
+                sync, = sync_replies
+                self.assertEqual(fields(sync[2]), {2: b'1234ABCD', 5: 14, 6: b'Lab'})
+                self.assertEqual(sync[3], 128)
+                self.assertEqual(stages[-1], 'express')
+
     def test_scope(self):
         engine = SimpleNamespace(lyra_name='Mac', trusted_only=True, scan_enabled=True)
         self.assertFalse(allowed(engine))
