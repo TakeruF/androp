@@ -1,8 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import Foundation
 import Testing
 @testable import anDropIdentity
 
 struct SettingsNavigationTests {
+    @Test func updateTimestampNeverReadsAsAFutureCheck() {
+        let checked = Date(timeIntervalSince1970: 1_800_000_000)
+        for offset in [-0.25, 0, 0.1, 4.9] {
+            let frame = checked.addingTimeInterval(offset)
+            #expect(updateCheckTimeLabel(checkedAt: checked, now: frame, chinese: true) == "刚刚检查过更新")
+            #expect(updateCheckTimeLabel(checkedAt: checked, now: frame, chinese: false) == "Checked just now")
+        }
+        let later = checked.addingTimeInterval(180)
+        #expect(updateCheckTimeLabel(checkedAt: checked, now: later, chinese: true).contains("前"))
+        #expect(updateCheckTimeLabel(checkedAt: checked, now: later, chinese: false).contains("ago"))
+    }
+
     @Test func navigationKeepsHistoryOnlyWhenChangingPages() {
         var nav = SettingsNavigation()
         nav.back()

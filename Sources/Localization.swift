@@ -20,3 +20,14 @@ import Foundation
 @MainActor func fileCountLabel(_ count: Int) -> String {
     L("\(count) \(count == 1 ? "file" : "files")", "\(count) 个文件")
 }
+
+func updateCheckTimeLabel(checkedAt date: Date, now: Date, chinese: Bool) -> String {
+    // Sparkle can finish just after SwiftUI takes the timestamp for this frame.
+    guard now.timeIntervalSince(date) >= 5 else {
+        return chinese ? "刚刚检查过更新" : "Checked just now"
+    }
+    let format = RelativeDateTimeFormatter()
+    format.locale = Locale(identifier: chinese ? "zh-Hans" : "en")
+    let time = format.localizedString(for: date, relativeTo: now)
+    return chinese ? "上次检查于 \(time)" : "Last checked \(time)"
+}

@@ -213,19 +213,12 @@ struct UpdateSettingsView: View {
         }
     }
 
-    private func lastChecked(_ date: Date, now: Date) -> String {
-        let format = RelativeDateTimeFormatter()
-        format.locale = Locale(identifier: appLanguage() == "zh" ? "zh-Hans" : "en")
-        let time = format.localizedString(for: date, relativeTo: now)
-        return L("Last checked \(time)", "上次检查于 \(time)")
-    }
-
     @ViewBuilder private var subtitle: some View {
         if busy {
             Text(L("Updates wait until transfers finish.", "传输完成后才能更新。"))
         } else if let date = updates.lastCheckDate {
             TimelineView(.periodic(from: .now, by: 15)) { context in
-                Text(lastChecked(date, now: context.date))
+                Text(updateCheckTimeLabel(checkedAt: date, now: context.date, chinese: appLanguage() == "zh"))
             }
         } else {
             Text(updates.checkStatus == .checking ? L("Version \(applicationDisplayVersion)", "版本 \(applicationDisplayVersion)") : L("Not checked yet", "尚未检查更新"))
