@@ -2098,7 +2098,7 @@ struct TransferListView: View {
 private struct DiagnosticPreview: View {
     let details: DiagnosticsStore.DeveloperReport
     let text: String
-    @State private var page = 0
+    @State private var page = 3 // Full attachment
 
     private var devices: [String] {
         var seen = Set<String>()
