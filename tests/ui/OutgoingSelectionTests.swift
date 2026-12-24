@@ -338,10 +338,40 @@ extension AppModel {
         precondition(lyraSends.compactMap { $0["peer"] as? String } == [medium128.id, medium128.id, medium256.id])
         precondition(lyraSends.allSatisfy { $0["paths"] as? [String] == [first.path] })
     }
+    func exerciseReceivedNames() {
+        let outgoing = Peer(id: "mta11:0123456789ab", name: "Same", brand: "OPPO", kind: .tablet)
+        let first = RememberedDevice(id: "sender:" + String(repeating: "1", count: 64), name: "Same", kind: "tablet", brand: "OPPO")
+        let other = RememberedDevice(id: "sender:" + String(repeating: "2", count: 64), name: "Same", kind: "tablet", brand: "OPPO")
+        let two = [first.peer, other.peer]
+        trustedDevices = [first, other]
+        func title(_ device: RememberedDevice, on model: AppModel) -> String {
+            device.peer.title(aliases: model.receivedAliases, chinese: true)
+        }
+        precondition(savePeerName("小平板", for: outgoing))
+        precondition(title(first, on: self) == "Same" && title(other, on: self) == "Same")
+        precondition(first.peer.isAmbiguous(among: two, aliases: receivedAliases, chinese: true))
+        precondition(!saveReceivedName("", recipientKey: "unknown", for: first.peer))
+        precondition(saveReceivedName("", recipientKey: outgoing.aliasKey, for: first.peer))
+        precondition(!saveReceivedName("", recipientKey: outgoing.aliasKey, for: other.peer))
+        precondition(!saveReceivedName(String(repeating: "字", count: 41), recipientKey: nil, for: other.peer))
+        precondition(saveReceivedName(" 大平板 ", recipientKey: nil, for: other.peer))
+        let restored = AppModel()
+        precondition(title(first, on: restored) == "小平板" && title(other, on: restored) == "大平板")
+        precondition(!first.peer.isAmbiguous(among: two, aliases: receivedAliases, chinese: true))
+        precondition(savePeerName("Tablet", for: outgoing))
+        precondition(title(first, on: self) == "Tablet" && title(other, on: self) == "大平板")
+        precondition(savePeerName("", for: outgoing))
+        precondition(title(first, on: self) == "Same")
+        precondition(saveReceivedName("", recipientKey: nil, for: other.peer))
+        precondition(title(other, on: self) == "Same")
+        precondition(trustedDevices.map(\.id) == two.map(\.id))
+        precondition(receivedDeviceNames.isEmpty)
+    }
 }
 
 let testApp = NSApplication.shared
 // The application delegate is never installed: no engine, Bluetooth or updater.
 defer { selectionTestDefaults.removePersistentDomain(forName: CommandLine.arguments[2]) }
 try AppModel().exerciseOutgoingSelection()
+AppModel().exerciseReceivedNames()
 print("Outgoing selection regression scenarios passed")

@@ -133,6 +133,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
     @Published var peers: [Peer] = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
+    @Published private(set) var receivedDeviceNames: [String: ReceivedDeviceName] = {
+        guard let data = UserDefaults.standard.data(forKey: "receivedDeviceNames") else { return [:] }
+        return (try? JSONDecoder().decode([String: ReceivedDeviceName].self, from: data)) ?? [:]
+    }()
     @Published private(set) var hiddenDevices: HiddenDevices = {
         guard let data = UserDefaults.standard.data(forKey: "hiddenRecipients") else { return HiddenDevices() }
         return (try? JSONDecoder().decode(HiddenDevices.self, from: data)) ?? HiddenDevices()
@@ -472,6 +476,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         setTrusted(device, trusted: false)
         rememberedDevices.removeAll { $0.id == device.id }
         forgottenDeviceIdentifiers.insert(device.id)
+        if receivedDeviceNames.removeValue(forKey: device.peer.aliasKey) != nil {
+            persistReceivedDeviceNames()
+        }
         UserDefaults.standard.set(Array(forgottenDeviceIdentifiers), forKey: "forgottenDeviceIdentifiers")
         if let data = try? JSONEncoder().encode(rememberedDevices) { UserDefaults.standard.set(data, forKey: "rememberedDevices") }
     }
@@ -627,6 +634,35 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         recipientPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateCompletedRecipientDismissal()
     }
+    // A user can link two different IDs for display only. Never infer this
+    // association from an account name, device kind or Bluetooth address.
+    var receivedAliases: [String: String] {
+        peerAliases.merging(receivedDeviceNames.compactMapValues { $0.resolve(using: peerAliases) }) { _, local in local }
+    }
+
+    func saveReceivedName(_ text: String, recipientKey: String?, for peer: Peer) -> Bool {
+        guard trustedDevices.contains(where: { $0.id == peer.id }) ||
+              knownDevices.contains(where: { $0.id == peer.id }) else { return false }
+        let key = peer.aliasKey
+        if let recipientKey {
+            guard peerAliases[recipientKey]?.isEmpty == false, !receivedDeviceNames.contains(where: {
+                $0.key != key && $0.value == .recipient(aliasKey: recipientKey)
+            }) else { return false }
+            receivedDeviceNames[key] = .recipient(aliasKey: recipientKey)
+        } else {
+            guard let name = Peer.normalizedAlias(text) else { return false }
+            receivedDeviceNames[key] = name.isEmpty ? nil : .custom(name)
+        }
+        persistReceivedDeviceNames()
+        return true
+    }
+
+    private func persistReceivedDeviceNames() {
+        if let data = try? JSONEncoder().encode(receivedDeviceNames) {
+            UserDefaults.standard.set(data, forKey: "receivedDeviceNames")
+        }
+    }
+
     func pickerAlias(for peer: Peer) -> String? {
         guard !peerAliases.isEmpty else { return nil }
         return peer.pickerRoutes(in: peers).lazy.compactMap { self.peerAliases[$0.aliasKey] }.first { !$0.isEmpty }
@@ -685,6 +721,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             peerAliases[route.aliasKey] = name.isEmpty ? nil : name
         }
         UserDefaults.standard.set(peerAliases, forKey: "peerAliases")
+        if name.isEmpty {
+            let retained = receivedDeviceNames.filter { _, choice in
+                if case .recipient(let key) = choice { return peerAliases[key] != nil }
+                return true
+            }
+            if retained.count != receivedDeviceNames.count {
+                receivedDeviceNames = retained
+                persistReceivedDeviceNames()
+            }
+        }
         renamingPeer = nil
         return true
     }
@@ -1980,10 +2026,11 @@ struct TrustedDevicesView: View {
             RecipientAvatar(peer: device.peer)
                 .scaleEffect(0.64).frame(width: 44, height: 44).padding(.trailing, 6)
             VStack(alignment: .leading) {
-                Text(model.peerTitle(device.peer)).lineLimit(2)
+                Text(device.peer.title(aliases: model.receivedAliases, chinese: appLanguage() == "zh")).lineLimit(2)
                 Text(ReceiveAccessPolicy.persistentID(device.id) ? String(device.id.suffix(8)) : L("Receive a file to update this entry", "需重新接收文件并添加")).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
             Spacer()
+            ReceivedDeviceNameButton(model: model, peer: device.peer)
             Button(trusted ? L("Remove", "移除") : L("Add", "添加")) { model.setTrusted(device, trusted: !trusted) }
             if !trusted { Button { model.forgetDevice(device) } label: { Image(systemName: "trash") }.help(L("Forget Device", "忘记设备")) }
         }

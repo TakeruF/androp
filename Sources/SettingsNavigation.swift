@@ -68,7 +68,7 @@ enum SettingsSection: CaseIterable {
         case .photos: ("Photos", "照片", "automatically import live photos pictures videos permissions library 自动导入 实况照片 图片 视频 权限 图库")
         case .history: ("Transfer History", "传输记录", "clear recent files 清除 历史 记录")
         case .name: ("Sharing Name", "共享名称", "rename mac discovery petal harmonyos 名字 修改 发现 鸿蒙星河互联")
-        case .trusted: ("Trusted Devices", "受信任的设备", "manage add forget remove trust 管理 添加 忘记 移除 信任")
+        case .trusted: ("Trusted Devices", "受信任的设备", "manage add forget remove trust rename alias display name 管理 添加 忘记 移除 信任 别名 重命名设备 显示名称")
         case .hidden: ("Hidden Devices", "已隐藏的设备", "manage restore recipients show 管理 恢复 显示 发送候选")
         case .compatibility: ("Device Compatibility", "设备兼容性", "table survey wi-fi compatible 兼容表 调查 问卷")
         case .version: ("About anDrop", "关于 anDrop", "version privacy policy license GPL GitHub repository 版本 隐私政策 许可证 仓库")

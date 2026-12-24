@@ -189,3 +189,17 @@ struct HiddenDevices: Codable, Equatable {
     }
     mutating func show(_ device: HiddenDevice) { devices.removeAll { $0.id == device.id } }
 }
+
+// The sender ID used on receipt and the advertised recipient ID can differ.
+// This preference only selects a local display name. It never grants trust.
+enum ReceivedDeviceName: Codable, Equatable {
+    case custom(String)
+    case recipient(aliasKey: String)
+
+    func resolve(using aliases: [String: String]) -> String? {
+        switch self {
+        case .custom(let name): name
+        case .recipient(let key): aliases[key]
+        }
+    }
+}
