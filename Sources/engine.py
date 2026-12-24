@@ -4,6 +4,7 @@
 """anDrop local interoperability engine. JSON-lines IPC with its native host.
 No cloud, saved peer credentials, or USB transport. One transfer at a time.
 """
+from ble_trace import BLETrace
 import lyra_discovery
 import lyra_routes
 import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
@@ -260,6 +261,7 @@ async def stream_archive(response,archive,progress):
 
 class Engine:
     def __init__(self):
+        self.trace = BLETrace(emit)
         self.trusted_only=False;self.trusted_ids=set();self.auto_accept_trusted=True
         self.destination=str(Path.home()/'Downloads');self.name='anDrop Mac';self.keys=Keys();self.session=None
         self.lyra_task=None
@@ -639,6 +641,7 @@ class Engine:
     def discovered(self,device,ad):
         if not self.scan_enabled or not self.discovering:return
         if bu('3333') not in ad.service_data:return  # A partial advertisement is not a withdrawal.
+        self.trace.record('advertisement', device, characteristic=bu('3333'), ad=ad)
         identity=ad.service_data[bu('3333')].decode(errors='ignore')
         fields=identity.split('-')
         if len(identity)<14 or len(fields)<2 or fields[1] not in ('r','sr'):
@@ -669,15 +672,18 @@ class Engine:
                     options['backend']=LiveScannerCoreBluetooth
                 async with BleakScanner(detection_callback=found,service_uuids=[bu('3333')],**options) as scanner:
                     self.scanner=scanner
+                    self.trace.record('scanning')
                     try:
                         while self.scan_enabled and self.discovering:
                             self.publish_peers();await asyncio.sleep(1)
                     finally:
+                        self.trace.record('scan_stopped')
                         self.scan_token=None;self.scanner=None;self.clear_peers()
             except asyncio.CancelledError:
                 self.scan_token=None;self.clear_peers();raise
             except Exception as e:
                 self.scan_token=None;self.clear_peers()
+                self.trace.record('scan_error')
                 emit('scan_status',detail=t(f'Check Bluetooth: {e}',f'请检查蓝牙：{e}'));await asyncio.sleep(5)
     async def send(self,peer_id,paths,peer_label=None,request_id=None,*,preserve_originals=False):
         if request_id and uuid.UUID(request_id).hex in self.outgoing:
@@ -779,18 +785,43 @@ class Engine:
                     return response
                 app=web.Application(client_max_size=131072);app.router.add_get('/websocket',socket_handler);app.router.add_get('/download',download)
                 client=BleakClient(device,timeout=15)
-                await client.connect();self.update(s,'connecting',total=total,count=len(files))
-                reply=json.loads(await asyncio.wait_for(client.read_gatt_char(bu('9897')),5))
+                self.trace.record('connecting', device)
+                try:
+                    await client.connect()
+                except Exception:
+                    self.trace.record("connect_error", device)
+                    raise
+                self.trace.record('connected', device)
+                self.update(s,'connecting',total=total,count=len(files))
+                try:
+                    raw_reply=await asyncio.wait_for(client.read_gatt_char(bu('9897')),5)
+                except Exception:
+                    self.trace.record("read_error", device)
+                    raise
+                self.trace.record('read', device, characteristic='9897', data=raw_reply)
+                reply=json.loads(raw_reply)
                 if reply.get('state')!=0:raise TransferError(t('The other device is busy. Please try again shortly.','对方设备正忙，请稍后重试。'))
                 keys.derive(reply['key'])
-                try:await client.start_notify(bu('9898'),lambda _,value:queue.put_nowait(bytes(value)))
+                def notified(_, value):
+                    queue.put_nowait(bytes(value))
+                    self.trace.record('notification', device, characteristic='9898', data=value)
+                try:
+                    await client.start_notify(bu('9898'),notified)
+                    self.trace.record('subscribed', device, characteristic='9898')
                 except Exception as e:
                     # OPPO omits a CCC descriptor, but sends notifications. CoreBluetooth delivers them after this request.
+                    self.trace.record('subscribe_error', device, characteristic='9898')
                     if 'CBATTErrorDomain Code=10' not in str(e):raise
                 # The approval card is shown from this BLE metadata, before the
                 # receiver can see the later WebSocket sendRequest.
                 initial={'key':keys.public,'version':keys.encrypt('10014'),'pv':4,'isFast':0,'number':keys.encrypt(str(len(files))),'type':keys.encrypt(mime_type),'device_name':keys.encrypt(self.name),'random_code':keys.encrypt('')}
-                await client.write_gatt_char(bu('9896'),json.dumps(initial,separators=(',',':')).encode(),response=True)
+                packet=json.dumps(initial,separators=(',',':')).encode()
+                try:
+                    await client.write_gatt_char(bu('9896'),packet,response=True)
+                except Exception:
+                    self.trace.record("write_error", device)
+                    raise
+                self.trace.record('write', device, characteristic='9896', data=packet)
                 self.update(s,'waiting',name=files[0].name,count=len(files),total=total)
                 async with asyncio.timeout(60):
                     while True:
@@ -816,7 +847,13 @@ class Engine:
                     except BaseException:listener.close();raise
                     port=listener.getsockname()[1]
                     allowed_ip=None;confirmed_ip=None;channel_connected.clear()
-                    await client.write_gatt_char(bu('9896'),json.dumps({'wlan':'wlan','ip':keys.encrypt(local),'port':keys.encrypt(str(port))},separators=(',',':')).encode(),response=True)
+                    packet=json.dumps({'wlan':'wlan','ip':keys.encrypt(local),'port':keys.encrypt(str(port))},separators=(',',':')).encode()
+                    try:
+                        await client.write_gatt_char(bu('9896'),packet,response=True)
+                    except Exception:
+                        self.trace.record("write_error", device)
+                        raise
+                    self.trace.record('write', device, characteristic='9896', data=packet)
                     self.update(s,'connecting')
                     async with asyncio.timeout(20):
                         while True:
@@ -854,9 +891,12 @@ class Engine:
             try:
                 if client and client.is_connected:
                     if s.get('state')!='complete':
-                        try:await client.write_gatt_char(bu('9894'),b'cancel',response=True)
+                        try:
+                            await client.write_gatt_char(bu('9894'),b'cancel',response=True)
+                            self.trace.record('write', device, characteristic='9894', data=b'cancel')
                         except Exception:pass
                     await client.disconnect()
+                    self.trace.record('disconnected', device)
                 if ws is not None and not ws.closed:await ws.close()
                 if runner:await runner.cleanup()
             finally:
@@ -870,7 +910,10 @@ class Engine:
         global LANG
         try:
             command=obj.get('command')
-            if command=='configure':
+            if command=='ble_trace':
+                self.trace.start(obj.get('session'), obj.get('local') is True)
+                self.trace.record('scanning' if self.scanner and self.scan_token else 'scan_idle')
+            elif command=='configure':
                 new_name=obj.get('lyra_name') if not obj.get('trusted_only') and obj.get('destination') else None
                 if self.lyra_listener and (new_name!=self.lyra_name or obj.get('destination')!=self.destination):
                     self.lyra_listener.cancel()
