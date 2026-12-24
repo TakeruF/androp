@@ -249,3 +249,36 @@ import Testing
     #expect(restored.previewFields == nil)
     #expect(restored.previewIssue == nil)
 }
+
+@MainActor @Test func fullFailureCaptureIsScopedAndSurvivesRestart() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let trace = DeveloperTrace()
+    let environment = DiagnosticsStore.Environment(appVersion: "1.4.1 (test)", macOS: "14", architecture: "arm64",
+        bluetooth: "on", wifiPowered: true, advertising: true, engineReady: true)
+    let id = UUID().uuidString, other = UUID().uuidString, peer = UUID()
+    trace.includeLocal = true
+    trace.start()
+    for _ in 0..<160 { trace.radio(.starting) }
+    trace.gatt(.subscribe, "9895", peer)
+    trace.receivedName("Example Tablet", from: peer)
+    store.captureFailure(id, trace: trace, environment: environment)
+    trace.gatt(.unsubscribe, "9895", peer)
+    let live = try store.makeReport(transfer: id, appVersion: "test", environment: environment, trace: trace)
+    #expect(live.report.developer?.failure?.after.count == 1)
+    for _ in 0..<70 { trace.radio(.stopped) }
+    store.finishCaptures()
+    trace.stop()
+    trace.clear()
+    let reopened = DiagnosticsStore(folder: folder)
+    let report = try reopened.makeReport(transfer: id, appVersion: "test", environment: environment)
+    let window = try #require(report.report.developer?.failure)
+    #expect(window.beforeAndFailure.count == 150 && window.after.count == 50)
+    #expect(window.beforeAndFailure.last?.contains("Example Tablet") == true)
+    #expect(window.after.first?.contains(peer.uuidString) == true)
+    let standard = try reopened.makeReport(transfer: id, appVersion: "test")
+    #expect(!standard.text.contains(peer.uuidString) && !standard.text.contains("Example Tablet"))
+    let unrelated = try reopened.makeReport(transfer: other, appVersion: "test", environment: environment)
+    #expect(unrelated.report.developer?.failure == nil)
+}

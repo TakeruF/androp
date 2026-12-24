@@ -103,9 +103,66 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     let developerTrace = DeveloperTrace()
     private var traceTimeout: Task<Void, Never>?
 
+    @Published private(set) var combinedDiagnostics = false
+    @Published private(set) var reportPreview: DiagnosticsStore.Report?
+    private var latestRecordedTransfer: String?
+    private var latestRecordedFailure: String?
+
+    func enableCombinedDiagnostics(_ enabled: Bool) {
+        if enabled {
+            guard UserDefaults.standard.bool(forKey: "developerMode") else { return }
+            guard !combinedDiagnostics else { return }
+            stopDeveloperTrace()
+            combinedDiagnostics = true
+            developerTrace.includeLocal = true
+            startDeveloperTrace()
+        } else {
+            if combinedDiagnostics { developerTrace.includeLocal = false }
+            combinedDiagnostics = false
+            stopDeveloperTrace()
+        }
+    }
+
+    func clearDeveloperTrace() {
+        diagnostics.finishCaptures()
+        developerTrace.clear()
+        latestRecordedTransfer = nil
+        latestRecordedFailure = nil
+    }
+
+    private var diagnosticVersion: String {
+        applicationVersion + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")"
+    }
+
+    private var diagnosticEnvironment: DiagnosticsStore.Environment {
+        #if arch(arm64)
+        let architecture = "arm64"
+        #else
+        let architecture = "x86_64"
+        #endif
+        let radio: String
+        switch peripheral?.state {
+        case .poweredOn: radio = "on"
+        case .poweredOff: radio = "off"
+        case .unauthorized: radio = "unauthorized"
+        case .unsupported: radio = "unsupported"
+        case .resetting: radio = "resetting"
+        default: radio = "unknown"
+        }
+        return .init(appVersion: diagnosticVersion, macOS: ProcessInfo.processInfo.operatingSystemVersionString,
+                     architecture: architecture, bluetooth: radio,
+                     wifiPowered: CWWiFiClient.shared().interface()?.powerOn(),
+                     advertising: peripheral?.isAdvertising ?? false, engineReady: engineReady)
+    }
+
     func startDeveloperTrace() {
         guard UserDefaults.standard.bool(forKey: "developerMode"), developerTrace.session == nil else { return }
-        developerTrace.start()
+        clearDeveloperTrace()
+        if combinedDiagnostics {
+            developerTrace.start { [weak self] in self?.stopDeveloperTrace() }
+        } else {
+            developerTrace.start()
+        }
         developerTrace.radio(peripheral?.isAdvertising == true ? .advertising : .inactive,
                              name: advertisedName)
         developerTrace.discovered(peers)
@@ -122,6 +179,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         guard developerTrace.session != nil else { return }
         traceTimeout?.cancel()
         traceTimeout = nil
+        diagnostics.finishCaptures()
         developerTrace.stop()
         if process?.isRunning == true { command(["command": "ble_trace"]) }
     }
@@ -305,6 +363,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         stopCompletedRecipientDismissal()
         cancelOutgoingRetry()
         notificationCleanupTimer?.invalidate()
+        diagnostics.finishCaptures()
         terminating = true; huaweiLAN.stop(); peripheral?.stopAdvertising(); input?.closeFile(); process?.terminate(); saveHistory()
         fileAccess.close()
     }
@@ -914,6 +973,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let found = transfers.firstIndex(where: { $0.id == id }) { index = found }
         else { transfers.insert(Transfer(id: id), at: 0); index = 0 }
         let previous = transfers[index].state
+        let previousPeer = transfers[index].peer
         if let v = obj["direction"] as? String { transfers[index].direction = v }
         if let v = obj["peer"] as? String { transfers[index].peer = v }
         if let v = obj["state"] as? String { transfers[index].state = v }
@@ -931,13 +991,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let v = obj["device_kind"] as? String { transfers[index].deviceKind = v }
         if let v = obj["device_brand"] as? String { transfers[index].deviceBrand = v }
         let t = transfers[index]
-        if t.direction == "receive", t.state != previous, let id = t.transportIdentifier.flatMap(UUID.init(uuidString:)) {
-            developerTrace.receivedName(t.peer, from: id)
+        if t.direction == "receive", t.state != previous || t.peer != previousPeer {
+            developerTrace.receivedName(t.peer, from: t.transportIdentifier.flatMap(UUID.init(uuidString:)), transfer: t.id)
         }
         // UI-generated failures (including engine restarts) follow the same log path.
         let status = ["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state]
         developerTrace.engine(status)
         diagnostics.record(status)
+        if developerTrace.session != nil {
+            latestRecordedTransfer = t.id
+            if t.state == "failed", previous != "failed" {
+                latestRecordedFailure = t.id
+                if combinedDiagnostics {
+                    diagnostics.captureFailure(t.id, trace: developerTrace, environment: diagnosticEnvironment)
+                }
+            }
+        }
         let filenames: [String]
         if t.direction == "send", let item = outgoing.first(where: { $0.id == t.id }) { filenames = item.files.map(\.lastPathComponent) }
         else if !t.paths.isEmpty { filenames = t.paths.map { URL(fileURLWithPath: $0).lastPathComponent } }
@@ -1417,24 +1486,44 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     func showDiagnostics(for transferID: String? = nil) {
+        prepareDiagnostics(for: transferID)
+        showSettings(); showingDiagnostics = true
+    }
+    private func prepareDiagnostics(for transferID: String?) {
         diagnosticMessage = ""
-        let id = transferID ?? transfers.first(where: { $0.state == "failed" })?.id
+        let id = transferID ?? (combinedDiagnostics
+            ? latestRecordedFailure ?? latestRecordedTransfer
+            : transfers.first(where: { $0.state == "failed" })?.id)
+        reportPreview = nil
         do {
-            let report = try diagnostics.makeReport(transfer: id, appVersion: applicationVersion + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")")
+            let report = try diagnostics.makeReport(transfer: id, appVersion: diagnosticVersion,
+                environment: combinedDiagnostics ? diagnosticEnvironment : nil,
+                trace: combinedDiagnostics ? developerTrace : nil)
+            reportPreview = report.report
             diagnosticFile = report.url; diagnosticText = report.text
         } catch {
             diagnosticFile = nil; diagnosticText = ""
             diagnosticMessage = L("Could not save the diagnostic report. Check available disk space and folder access.", "无法保存诊断报告，请检查可用磁盘空间及文件夹访问权限。")
         }
-        showSettings(); showingDiagnostics = true
     }
     func revealDiagnosticLog() {
         if let diagnosticFile { NSWorkspace.shared.activateFileViewerSelecting([diagnosticFile]) }
     }
-    func reportBug() {
-        guard let file = diagnosticFile else { return }
+    func diagnosticMailItems() -> [Any]? {
+        guard let file = diagnosticFile, let content = try? Data(contentsOf: file),
+              content == Data(diagnosticText.utf8) else { return nil }
         let body = L("What happened and how to reproduce it:\n\nExpected behavior:\n\nOther device model:\nOther device OS and version (if known; e.g. Android 16 / ColorOS 16):\nWas a VPN or a device-connectivity app running? If so, which one?\n\nThe attached anDrop diagnostic report includes file types, device metadata and running Mac apps. Please review it before sending.", "遇到的问题及复现步骤：\n预期结果：\n接收端设备型号：\n接收端系统及版本（如知道请填写，例如Android 17 / ColorOS 17）：\n当时是否开启了 VPN 或手机互联类应用（例如OPPO 互联）？如有，请填写名称：\n附件为 anDrop 诊断报告，包含文件类型、设备信息及 Mac 上运行的应用列表。发送前请先检查内容，确认不含敏感信息。")
-        guard let service = NSSharingService(named: .composeEmail), service.canPerform(withItems: [body, file]) else {
+        let extra = reportPreview?.developer == nil ? "" : L(
+            "\n\nThe attachment also includes nearby device names and Bluetooth UUIDs when available, a trace, transfer stages, failure context and system information.",
+            "\n\n附件还包含可获取的附近设备名称和蓝牙 UUID、发现与传输日志、传输阶段、失败前后记录及系统环境。")
+        return [body + extra, file]
+    }
+    func reportBug() {
+        guard let items = diagnosticMailItems() else {
+            diagnosticMessage = L("The attachment changed. Reopen the report before sending.", "附件已更改，请重新打开报告后再发送。")
+            return
+        }
+        guard let service = NSSharingService(named: .composeEmail), service.canPerform(withItems: items) else {
             diagnosticMessage = L("Could not open an email draft. Use Show in Finder and attach the log to an email to support@takeruf.com.", "无法打开邮件草稿。请点击“在访达中显示”，将日志作为附件发送至 support@takeruf.com。")
             return
         }
@@ -1442,7 +1531,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         service.subject = applicationDisplayName + " " + applicationVersion + L(" — Bug report", " — 问题反馈")
         service.delegate = self; reportMailService = service
         diagnosticMessage = L("Review the draft and attachment in Mail, then send it when ready.", "请在邮件中检查草稿和附件，确认后再发送。")
-        service.perform(withItems: [body, file])
+        service.perform(withItems: items)
     }
     func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
         diagnosticMessage = L("The email draft could not be opened. Use Show in Finder and send the log to support@takeruf.com manually.", "未能打开邮件草稿。请在访达中找到日志，手动发送至 support@takeruf.com。")
@@ -1988,7 +2077,7 @@ struct TransferListView: View {
                             if transfer.photosImport?.active == true {
                                 Button(L("Stop Import", "停止导入")) { model.stopPhotosImport(transfer) }
                             }
-                            if transfer.state == "failed" {
+                            if transfer.state == "failed" || model.combinedDiagnostics {
                                 Button(L("Show Logs", "查看日志")) { model.showDiagnostics(for: transfer.id) }
                             }
                             if transfer.direction == "receive", !transfer.paths.isEmpty {
@@ -2006,20 +2095,123 @@ struct TransferListView: View {
     }
 }
 
+private struct DiagnosticPreview: View {
+    let details: DiagnosticsStore.DeveloperReport
+    let text: String
+    @State private var page = 0
+
+    private var devices: [String] {
+        var seen = Set<String>()
+        return (details.devices + (details.failure?.devices ?? [])).filter { seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("", selection: $page) {
+                Text(L("Stages", "传输阶段")).tag(0)
+                Text(L("Devices", "设备信息")).tag(1)
+                Text(L("Environment", "系统环境")).tag(2)
+                Text(L("Attachment", "完整附件")).tag(3)
+            }.labelsHidden().pickerStyle(.segmented)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 9) {
+                    switch page {
+                    case 0:
+                        if details.stages.isEmpty {
+                            Text(L("No transfer stages recorded. See the attachment for discovery events.",
+                                   "暂无传输阶段记录。设备发现事件请查看完整附件。")).foregroundStyle(.secondary)
+                        }
+                        ForEach(details.stages.indices, id: \.self) { index in
+                            stage(details.stages[index])
+                        }
+                    case 1:
+                        if devices.isEmpty {
+                            Text(L("No device identifiers recorded.", "未记录设备标识。")).foregroundStyle(.secondary)
+                        }
+                        ForEach(devices, id: \.self) { device in
+                            Text(verbatim: device).font(.system(.callout, design: .monospaced))
+                        }
+                    case 2:
+                        if let failure = details.failure {
+                            Text(L("At failure", "失败时")).font(.headline)
+                            environment(failure.environment)
+                            Divider()
+                        }
+                        Text(L("At report creation", "生成报告时")).font(.headline)
+                        environment(details.environment)
+                    default:
+                        Text(verbatim: text).font(.system(size: 11, design: .monospaced))
+                    }
+                }
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            }
+            .frame(height: 222)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            Text(L("Log entries: \(details.trace.count)  ·  Saved around failure: \(failureCount)",
+                   "日志 \(details.trace.count) 条  ·  失败前后保留 \(failureCount) 条"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var failureCount: Int {
+        guard let failure = details.failure else { return 0 }
+        return failure.beforeAndFailure.count + failure.after.count
+    }
+
+    private func stage(_ event: DiagnosticsStore.Event) -> some View {
+        let failed = event.state == "failed" || event.code?.hasSuffix("_failed") == true ||
+            event.offerKind == "lan_rejected" || event.code == "engine_stopped"
+        let stopped = event.state == "declined" || event.state == "cancelled"
+        let title = event.state.map { Transfer(id: "", direction: event.direction ?? "receive", state: $0).label }
+        let info = [event.code, event.phase, event.offerKind, event.protocolAction, event.errorType]
+            .compactMap { $0 }.joined(separator: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: failed ? "xmark.circle.fill" : stopped ? "minus.circle" :
+                    event.state == "complete" ? "checkmark.circle.fill" : "circle.fill")
+                .foregroundStyle(failed ? Color.red : stopped ? Color.orange :
+                                 event.state == "complete" ? Color.green : Color.secondary)
+                .font(.caption)
+            Text(verbatim: title ?? info).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Text(String(event.time.dropFirst(11).prefix(8)) + " UTC")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
+    private func environment(_ value: DiagnosticsStore.Environment) -> some View {
+        let on = L("On", "开启"), off = L("Off", "关闭")
+        return VStack(alignment: .leading, spacing: 5) {
+            Text("anDrop " + value.appVersion + " · " + value.architecture)
+            Text("macOS " + value.macOS)
+            Text("Bluetooth " + value.bluetooth + " · Wi-Fi " +
+                 (value.wifiPowered.map { $0 ? on : off } ?? L("Unknown", "未知")))
+            Text(L("Advertising ", "蓝牙广播 ") + (value.advertising ? on : off) + " · " +
+                 L("Engine ", "传输引擎 ") + (value.engineReady ? L("Running", "运行中") : L("Not ready", "未就绪")))
+        }
+    }
+}
+
 struct DiagnosticsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(L("Diagnostics & Bug Report", "诊断与问题反馈")).font(.headline)
-            Text(L("Review this log before emailing support@takeruf.com. It contains transfer stages, errors, file types, device information and running Mac apps. File names, file contents, device names, network addresses and credentials are excluded.", "请检查日志内容后再发送至 support@takeruf.com。日志包含传输阶段、错误、文件类型、设备信息及 Mac 上运行的应用；不包含文件名、文件内容、设备名称、网络地址或密钥。"))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(L("Older failures may have no detailed log. Reproduce the issue to collect one.", "旧版或较早的失败记录可能没有详细日志，重现问题后可生成新日志。"))
-                .font(.caption).foregroundStyle(.secondary)
-            ScrollView([.vertical, .horizontal]) {
-                Text(model.diagnosticText).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.frame(height: 220).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            if let details = model.reportPreview?.developer {
+                Text(L("Full report for support@takeruf.com. Includes recorded nearby device names, Bluetooth UUIDs, transfer logs, system information and running apps. Review the attachment before sending.",
+                       "完整报告将作为邮件附件发给 support@takeruf.com，包含已记录的附近设备名称、蓝牙 UUID、传输日志、系统环境和运行中的应用。发送前请检查附件。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                DiagnosticPreview(details: details, text: model.diagnosticText)
+            } else {
+                Text(L("Review this log before emailing support@takeruf.com. It contains transfer stages, errors, file types, device information and running Mac apps. File names, file contents, device names, network addresses and credentials are excluded.", "请检查日志内容后再发送至 support@takeruf.com。日志包含传输阶段、错误、文件类型、设备信息及 Mac 上运行的应用；不包含文件名、文件内容、设备名称、网络地址或密钥。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(L("Older failures may have no detailed log. Reproduce the issue to collect one.", "旧版或较早的失败记录可能没有详细日志，重现问题后可生成新日志。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                ScrollView([.vertical, .horizontal]) {
+                    Text(model.diagnosticText).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                }.frame(height: 220).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            }
             if let file = model.diagnosticFile {
                 Text((file.path as NSString).abbreviatingWithTildeInPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }

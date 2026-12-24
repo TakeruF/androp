@@ -3,6 +3,41 @@
 // Appended to a disposable production-host copy by test_outgoing_selection.py.
 
 extension AppModel {
+    func exerciseCombinedReport() throws {
+        let defaults = selectionTestDefaults
+        defaults.set(true, forKey: "developerMode")
+        defer { defaults.removeObject(forKey: "developerMode") }
+        let transport = UUID(), id = UUID().uuidString
+        enableCombinedDiagnostics(true)
+        precondition(combinedDiagnostics && developerTrace.includeLocal)
+        developerTrace.gatt(.subscribe, "9895", transport)
+        updateTransfer(["id": id, "direction": "receive", "state": "verifying", "peer": "Tablet Test", "transport_identifier": transport.uuidString])
+        updateTransfer(["id": id, "state": "failed", "detail": "unstructured private error"])
+        developerTrace.gatt(.unsubscribe, "9895", transport)
+        for _ in 0..<510 { developerTrace.radio(.advertising, name: "Test Mac") }
+        stopDeveloperTrace()
+        prepareDiagnostics(for: nil)
+        let items = diagnosticMailItems()!
+        precondition(items.count == 2 && items[0] is String)
+        let file = items[1] as! URL
+        let data = try Data(contentsOf: file)
+        precondition(file == diagnosticFile && data == Data(diagnosticText.utf8))
+        let report = try JSONDecoder().decode(DiagnosticsStore.Report.self, from: data)
+        let details = report.developer!
+        precondition(details.trace.count > 500)
+        precondition(details.trace.contains { $0.contains("Tablet Test") && $0.contains(transport.uuidString) })
+        precondition(details.failure!.after.contains { $0.contains("unsubscribe") })
+        precondition(details.stages.compactMap(\.state) == ["verifying", "failed"])
+        precondition(!diagnosticText.contains("unstructured private error"))
+        precondition(!developerTrace.report.contains(transport.uuidString))
+        try Data("changed".utf8).write(to: file)
+        precondition(diagnosticMailItems() == nil)
+        enableCombinedDiagnostics(false)
+        prepareDiagnostics(for: id)
+        precondition(reportPreview?.developer == nil && diagnosticMailItems() != nil)
+        precondition(!diagnosticText.contains("Tablet Test") && !diagnosticText.contains(transport.uuidString))
+    }
+
     func exerciseFailureTrace() {
         let send = UUID().uuidString, receive = UUID().uuidString
         transfers = [Transfer(id: send, direction: "send"), Transfer(id: receive, direction: "receive")]
@@ -372,4 +407,5 @@ let testApp = NSApplication.shared
 defer { selectionTestDefaults.removePersistentDomain(forName: CommandLine.arguments[2]) }
 try AppModel().exerciseOutgoingSelection()
 AppModel().exerciseFailureTrace()
+try AppModel().exerciseCombinedReport()
 print("Outgoing selection regression scenarios passed")

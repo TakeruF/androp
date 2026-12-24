@@ -537,8 +537,8 @@ struct SettingsView: View {
         group(.developerMode, heading: false) {
             Toggle(isOn: Binding(get: { developerMode }, set: { enabled in
                 if !enabled {
-                    model.stopDeveloperTrace()
-                    model.developerTrace.clear()
+                    model.enableCombinedDiagnostics(false)
+                    model.clearDeveloperTrace()
                     model.developerTrace.includeLocal = false
                 }
                 developerMode = enabled
@@ -551,6 +551,17 @@ struct SettingsView: View {
             }.toggleStyle(.switch).controlSize(.small)
             if developerMode {
                 Divider()
+                Toggle(isOn: Binding(get: { model.combinedDiagnostics }, set: model.enableCombinedDiagnostics)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("Enable All Diagnostics", "一键开启全部诊断"))
+                        hint(L("Starts a new recording. Reports include nearby device names and Bluetooth UUIDs, stages, system details and failure logs in one attachment.",
+                               "开始新记录。反馈附件会包含附近设备名称、蓝牙 UUID、传输阶段、系统环境和失败前后的日志。"))
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.toggleStyle(.switch).controlSize(.small)
+                if model.combinedDiagnostics {
+                    Button(L("Preview Report & Email…", "预览报告并反馈…")) { model.showDiagnostics() }
+                }
+                Divider()
                 DeveloperTraceView(model: model, trace: model.developerTrace)
                 Divider()
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
@@ -562,7 +573,9 @@ struct SettingsView: View {
                 statusRow(L("Failed transfers in history", "历史记录中的失败次数"),
                           String(model.transfers.filter { $0.state == "failed" }.count))
                 Divider()
-                Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+                if !model.combinedDiagnostics {
+                    Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+                }
             }
         }
     }
@@ -643,12 +656,18 @@ private struct DeveloperTraceView: View {
                     if recording { model.stopDeveloperTrace() } else { model.startDeveloperTrace() }
                 }
             }
-            Text(L("Tracks Bluetooth, LAN and transfers. Open the recipient picker for nearby devices. Recording stops after 10 minutes or when Settings closes. Only the last 500 events are kept.",
+            if model.combinedDiagnostics {
+                Text(L("Shows the latest 500 events. Up to 10,000 events go into the report. Recording stops at the limit, after 10 minutes or when Settings closes.",
+                       "显示最近 500 条，报告包含本次全部记录。满 1 万条、10 分钟后或关闭设置时停止。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L("Tracks Bluetooth, LAN and transfers. Open the recipient picker for nearby devices. Recording stops after 10 minutes or when Settings closes. Only the last 500 events are kept.",
                    "记录蓝牙、局域网和传输事件。打开接收设备选择窗口可查看附近设备。10 分钟后或关闭设置时自动停止，仅保留最近 500 条记录。"))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle(L("Show device names and Bluetooth UUIDs locally", "在本机显示设备名称和蓝牙 UUID"),
-                   isOn: $trace.includeLocal)
-                .toggleStyle(.checkbox).disabled(recording)
+                Toggle(L("Show device names and Bluetooth UUIDs locally", "在本机显示设备名称和蓝牙 UUID"),
+                       isOn: $trace.includeLocal)
+                    .toggleStyle(.checkbox).disabled(recording)
+            }
             if !trace.entries.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
@@ -666,12 +685,12 @@ private struct DeveloperTraceView: View {
                 .frame(height: 164)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                 HStack {
-                    Button(L("Clear", "清除")) { trace.clear() }
+                    Button(L("Clear", "清除"), action: model.clearDeveloperTrace)
                     Spacer()
                     Button(L("Export Redacted Log…", "导出脱敏日志…"), action: export)
                 }
-                Text(L("Exports omit names, device IDs and payloads. Hex shows protocol markers and flags only.",
-                       "导出时移除名称、设备标识和原始内容。十六进制仅显示协议标记和标志位。"))
+                Text(L("The redacted text export omits names, device IDs and payloads.",
+                       "单独导出的脱敏文本不含名称、设备标识和原始通信内容。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

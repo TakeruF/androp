@@ -9,11 +9,15 @@ final class DeveloperTrace: ObservableObject {
         let id: Int
         let line: String
         let local: String?
+        var fullLine: String { line + (local.map { "  ·  " + $0 } ?? "") }
     }
 
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var session: String?
     @Published var includeLocal = false
+    private var archive: [Entry] = []
+    private var archiveLimit: (() -> Void)?
+    var reportEntries: [Entry] { archive.isEmpty ? entries : archive }
     private var started = ProcessInfo.processInfo.systemUptime
     private var sequence = 0
     private var centrals: [UUID: Int] = [:]
@@ -23,16 +27,20 @@ final class DeveloperTrace: ObservableObject {
                                   "connecting", "connected", "read", "write", "notification", "subscribed",
                                   "subscribe_error", "disconnected", "connect_error", "read_error", "write_error"]
 
-    func start() {
+    func start(onArchiveLimit: (() -> Void)? = nil) {
         if session != nil { stop() }
         clear()
+        archiveLimit = onArchiveLimit
         started = ProcessInfo.processInfo.systemUptime
         session = UUID().uuidString
         append("START")
     }
 
     func stop() {
+        let archived = archiveLimit != nil
+        archiveLimit = nil
         append("STOP")
+        if archived, let last = entries.last { archive.append(last) }
         session = nil
         centrals.removeAll()
         transferIDs.removeAll()
@@ -42,6 +50,7 @@ final class DeveloperTrace: ObservableObject {
 
     func clear() {
         entries.removeAll()
+        archive.removeAll()
     }
 
     private func append(_ text: String, local: String? = nil) {
@@ -49,7 +58,24 @@ final class DeveloperTrace: ObservableObject {
         let elapsed = ProcessInfo.processInfo.systemUptime - started
         sequence += 1
         if entries.count >= 500 { entries.removeFirst() }
-        entries.append(Entry(id: sequence, line: String(format: "+%.3fs  ", elapsed) + text, local: includeLocal ? local : nil))
+        let entry = Entry(id: sequence, line: String(format: "+%.3fs  ", elapsed) + text, local: includeLocal ? local : nil)
+        entries.append(entry)
+        if let stop = archiveLimit {
+            archive.append(entry)
+            if archive.count == 10_000 { stop() }
+        }
+    }
+
+    // Kept separate from the redacted text export. The prefixes match the timeline.
+    static func deviceDetails(_ entries: [Entry]) -> [String] {
+        var seen = Set<String>()
+        return entries.compactMap { item in
+            guard let local = item.local else { return nil }
+            let parts = item.line.split(separator: " ").dropFirst()
+            let count = ["GATT", "BLE", "DISCOVERY"].contains(String(parts.first ?? "")) ? 2 : 1
+            let label = parts.prefix(count).joined(separator: " ") + " · " + local
+            return seen.insert(label).inserted ? label : nil
+        }
     }
 
     var report: String {
@@ -159,9 +185,13 @@ final class DeveloperTrace: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    func receivedName(_ name: String, from id: UUID) {
-        guard session != nil, includeLocal, let number = centrals[id] else { return }
-        append("GATT  C" + String(number) + "  transfer", local: identity(name, id))
+    func receivedName(_ name: String, from id: UUID?, transfer: String? = nil) {
+        guard session != nil, includeLocal else { return }
+        if let id, let number = centrals[id] {
+            append("GATT  C" + String(number) + "  transfer", local: identity(name, id))
+        } else if let transfer, let key = DiagnosticsStore.transferID(transfer), let number = transferNumber(key) {
+            append("T" + String(number) + "  receive", local: identity(name, id))
+        }
     }
 
     func consume(_ value: [String: Any]) {

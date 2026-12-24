@@ -54,6 +54,105 @@ final class DiagnosticsStore {
         var appsAtStart: [RunningApp]
         var appsAtFailure: [RunningApp]?
     }
+    struct Environment: Codable {
+        let appVersion: String
+        let macOS: String
+        let architecture: String
+        let bluetooth: String
+        let wifiPowered: Bool?
+        let advertising: Bool
+        let engineReady: Bool
+    }
+
+    struct FailureLog: Codable {
+        let capturedAt: String
+        let environment: Environment
+        let beforeAndFailure: [String]
+        var after: [String]
+        var devices: [String]
+    }
+
+    struct DeveloperReport: Codable {
+        let environment: Environment
+        let stages: [Event]
+        let failure: FailureLog?
+        let trace: [String]
+        let devices: [String]
+    }
+
+    private struct Pending {
+        let snapshot: FailureLog
+        let session: String
+        let lastEntry: Int
+        let trace: DeveloperTrace
+        let task: Task<Void, Never>
+    }
+    private var pending: [String: Pending] = [:]
+    private func traceURL(_ id: String) -> URL {
+        folder.appendingPathComponent("trace-\(id).json")
+    }
+
+    // Save the opt-in snapshot immediately. The regular report never loads this file.
+    func captureFailure(_ rawID: String, trace: DeveloperTrace, environment: Environment) {
+        guard let id = Self.transferID(rawID), let session = trace.session,
+              let last = trace.entries.last?.id, pending[id] == nil else { return }
+        if pending.count >= 20, let oldest = pending.min(by: { $0.value.lastEntry < $1.value.lastEntry })?.key {
+            finishCapture(oldest)
+        }
+        let window = Array(trace.entries.suffix(150))
+        let snapshot = FailureLog(capturedAt: Date().ISO8601Format(), environment: environment,
+                                  beforeAndFailure: window.map(\.fullLine), after: [], devices: DeveloperTrace.deviceDetails(window))
+        try? write(snapshot, to: traceURL(id))
+        prune(prefix: "trace-", keep: 20)
+        let task = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 10_000_000_000) } catch { return }
+            self?.finishCapture(id)
+        }
+        pending[id] = Pending(snapshot: snapshot, session: session, lastEntry: last, trace: trace, task: task)
+    }
+
+    private func capture(_ item: Pending) -> FailureLog {
+        var log = item.snapshot
+        if item.trace.session == item.session {
+            let tail = Array(item.trace.reportEntries.lazy.filter { $0.id > item.lastEntry }.prefix(50))
+            log.after = tail.map(\.fullLine)
+            let existing = Set(log.devices)
+            log.devices += DeveloperTrace.deviceDetails(tail).filter { !existing.contains($0) }
+        }
+        return log
+    }
+
+    private func finishCapture(_ id: String) {
+        guard let item = pending.removeValue(forKey: id) else { return }
+        item.task.cancel()
+        try? write(capture(item), to: traceURL(id))
+        prune(prefix: "trace-", keep: 20)
+    }
+
+    func finishCaptures() {
+        for id in Array(pending.keys) { finishCapture(id) }
+    }
+
+    private func failureLog(_ id: String) -> FailureLog? {
+        if let item = pending[id] { return capture(item) }
+        guard let data = try? Data(contentsOf: traceURL(id)), data.count <= 524_288 else { return nil }
+        return try? JSONDecoder().decode(FailureLog.self, from: data)
+    }
+
+    private static func stages(_ events: [Event], id: String?) -> [Event] {
+        guard let id else { return [] }
+        var previous: String?
+        return events.filter { event in
+            guard event.transfer == id else { return false }
+            if let state = event.state {
+                guard previous != state else { return false }
+                previous = state
+                return true
+            }
+            return event.code != nil || event.phase != nil || event.errorType != nil
+        }
+    }
+
     struct Report: Codable {
         var formatVersion = 1
         var created: String
@@ -64,6 +163,7 @@ final class DiagnosticsStore {
         var detailedLogAvailable: Bool
         var context: Context?
         var events: [Event]
+        var developer: DeveloperReport?
     }
     let folder: URL
     private(set) var events: [Event] = []
@@ -185,7 +285,9 @@ final class DiagnosticsStore {
         }
         for file in sorted.dropFirst(keep) { try? fileManager.removeItem(at: file) }
     }
-    func makeReport(transfer rawID: String?, appVersion: String) throws -> (url: URL, text: String) {
+    func makeReport(transfer rawID: String?, appVersion: String,
+                    environment: Environment? = nil, trace: DeveloperTrace? = nil) throws
+        -> (url: URL, text: String, report: Report) {
         let id = Self.transferID(rawID)
         let snapshot: Snapshot? = id.flatMap { id in
             guard let data = try? Data(contentsOf: failureURL(id)), data.count <= 524_288 else { return nil }
@@ -197,12 +299,17 @@ final class DiagnosticsStore {
         #else
         let architecture = "x86_64"
         #endif
+        let developer = environment.map {
+            DeveloperReport(environment: $0, stages: Self.stages(selected, id: id),
+                            failure: id.flatMap(failureLog), trace: trace?.reportEntries.map(\.fullLine) ?? [],
+                            devices: DeveloperTrace.deviceDetails(trace?.reportEntries ?? []))
+        }
         let report = Report(created: Date().ISO8601Format(), appVersion: appVersion,
             macOS: ProcessInfo.processInfo.operatingSystemVersionString, architecture: architecture,
             selectedTransfer: id, detailedLogAvailable: !selected.isEmpty,
-            context: snapshot?.context ?? id.flatMap { contexts[$0] }, events: selected)
+            context: snapshot?.context ?? id.flatMap { contexts[$0] }, events: selected, developer: developer)
         let url = folder.appendingPathComponent("anDrop-report-\(UUID().uuidString.lowercased()).json")
         try write(report, to: url); prune(prefix: "anDrop-report-", keep: 10)
-        return (url, String(decoding: try encoder.encode(report), as: UTF8.self))
+        return (url, String(decoding: try encoder.encode(report), as: UTF8.self), report)
     }
 }
