@@ -50,6 +50,8 @@ for language in ["zh", "en"] {
     ], forName: UserDefaults.argumentDomain)
     let model = AppModel()
     model.engineReady = true
+    model.updates.checkStatus = .current
+    model.updates.lastCheckDate = Date().addingTimeInterval(-180)
     model.notificationsAllowed = true
     model.finderSharingStatus = .needsSetup
     model.destination = "~/Downloads"
@@ -79,7 +81,7 @@ for language in ["zh", "en"] {
     for pane in SettingsPane.allCases {
         model.settingsPane = pane
         let name = pane == .general ? "settings" : "settings-\(pane.rawValue)"
-        try renderDocumentation(SettingsView(model: model), to: imageDirectory.appendingPathComponent("\(name)-\(language).png"))
+        try renderDocumentation(SettingsView(model: model).frame(width: SettingsView.windowSize.width, height: SettingsView.windowSize.height), to: imageDirectory.appendingPathComponent("\(name)-\(language).png"))
     }
     model.transfers = [
         Transfer(id: "mock-received", direction: "receive", peer: names[0], state: "complete", deviceIdentifier: "sender:" + String(repeating: "a", count: 64), deviceKind: "phone", deviceBrand: "OPPO"),

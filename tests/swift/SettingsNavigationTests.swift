@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Testing
+@testable import anDropIdentity
+
+struct SettingsNavigationTests {
+    @Test func navigationKeepsHistoryOnlyWhenChangingPages() {
+        var nav = SettingsNavigation()
+        nav.back()
+        nav.forward()
+        #expect(nav.pane == .general)
+        #expect(!nav.canGoBack && !nav.canGoForward)
+        nav.select(.transfers)
+        nav.select(.help)
+        nav.back()
+        nav.select(.transfers)
+        #expect(nav.canGoForward)
+        nav.forward()
+        #expect(nav.pane == .help)
+        nav.back()
+        nav.back()
+        #expect(nav.pane == .general && !nav.canGoBack)
+        nav.select(.devices)
+        #expect(!nav.canGoForward)
+        nav.forward()
+        #expect(nav.pane == .devices)
+    }
+
+    @Test func indexesBothLanguagesAndOnlyAvailableControls() {
+        #expect(SettingsSection.matches("  Finder  扩展 ", updatesAvailable: true) == [.finder])
+        #expect(SettingsSection.matches("LIVE photos", updatesAvailable: true) == [.photos])
+        #expect(SettingsSection.matches("调查", updatesAvailable: false) == [.compatibility])
+        #expect(SettingsSection.matches("通用 更新", updatesAvailable: true) == [.updates])
+        #expect(SettingsSection.updates.pane == .general)
+        #expect(SettingsSection.matches("帮助 关于", updatesAvailable: true) == [.version])
+        #expect(SettingsSection.matches("Help privacy", updatesAvailable: true) == [.version])
+        #expect(SettingsSection.matches("帮助 兼容表", updatesAvailable: true) == [.compatibility])
+        #expect(SettingsSection.matches("帮助 诊断", updatesAvailable: true) == [.support])
+        #expect(SettingsSection.matches("update", updatesAvailable: false).isEmpty)
+        #expect(SettingsSection.matches("   ", updatesAvailable: true).isEmpty)
+        #expect(SettingsSection.matches("unrelated", updatesAvailable: true).isEmpty)
+        for section in SettingsSection.allCases {
+            for title in [section.labels.en, section.labels.zh] {
+                #expect(SettingsSection.matches(title, updatesAvailable: true).contains(section))
+            }
+        }
+    }
+}

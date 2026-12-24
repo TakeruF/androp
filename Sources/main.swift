@@ -102,7 +102,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
-    @Published var settingsPane: SettingsPane = .general
+    @Published var settingsNavigation = SettingsNavigation()
+    @Published var settingsSearchRequest = 0
+    var settingsPane: SettingsPane {
+        get { settingsNavigation.pane }
+        set { settingsNavigation.select(newValue) }
+    }
     @Published var showingDiagnostics = false
     @Published private(set) var diagnosticText = ""
     @Published private(set) var diagnosticFile: URL?
@@ -319,6 +324,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let editItem = NSMenuItem(); menu.addItem(editItem); let editMenu = NSMenu(title: L("Edit", "编辑")); editItem.submenu = editMenu
         editMenu.addItem(withTitle: L("Copy", "拷贝"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(.separator())
+        let find = editMenu.addItem(withTitle: L("Search Settings", "搜索设置"), action: #selector(searchSettings), keyEquivalent: "f")
+        find.target = self
         NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item?.button?.image = NSImage(systemSymbolName: "paperplane", accessibilityDescription: applicationDisplayName)
@@ -579,12 +587,25 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             showSettings()
         }
     }
+    @objc private func searchSettings() {
+        showSettings()
+        settingsSearchRequest += 1
+    }
     @objc func showSettings() {
         refreshFinderSharing()
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.windowSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.windowSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            w.titleVisibility = .hidden
+            w.titlebarAppearsTransparent = true
+            w.isMovableByWindowBackground = true
+            w.contentMinSize = SettingsView.minimumSize
             w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: SettingsView(model: self)); w.center(); window = w
+            let host = NSHostingView(rootView: SettingsView(model: self))
+            if #available(macOS 13, *) { host.sizingOptions = [] }
+            w.contentView = host
+            w.setContentSize(SettingsView.windowSize)
+            w.center()
+            window = w
         }
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }

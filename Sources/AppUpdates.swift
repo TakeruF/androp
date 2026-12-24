@@ -17,6 +17,11 @@ final class AppUpdates: NSObject, ObservableObject {
     #endif
     @Published private(set) var automaticallyChecks = UserDefaults.standard.object(forKey: "SUEnableAutomaticChecks") as? Bool ?? true
     @Published private(set) var automaticallyDownloads = UserDefaults.standard.object(forKey: "SUAutomaticallyUpdate") as? Bool ?? true
+    enum CheckStatus: Equatable {
+        case idle, checking, current, unavailable, available(String), failed
+    }
+    @Published var checkStatus: CheckStatus = .idle
+    @Published var lastCheckDate: Date?
     @Published private(set) var canCheck = false
     @Published private(set) var readyVersion: String?
     private var hasActiveTransfers: () -> Bool = { false }
@@ -40,6 +45,7 @@ final class AppUpdates: NSObject, ObservableObject {
         controller.updater.publisher(for: \.automaticallyChecksForUpdates).receive(on: RunLoop.main).assign(to: &$automaticallyChecks)
         controller.updater.publisher(for: \.automaticallyDownloadsUpdates).receive(on: RunLoop.main).assign(to: &$automaticallyDownloads)
         controller.startUpdater()
+        lastCheckDate = controller.updater.lastUpdateCheckDate
         // Honor the user's persisted setting; do not reset defaults on launch.
         if controller.updater.automaticallyChecksForUpdates {
             controller.updater.checkForUpdatesInBackground()
@@ -128,6 +134,27 @@ extension AppUpdates: SPUUpdaterDelegate {
         if hasActiveTransfers() {
             throw NSError(domain: "org.androp.update", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Finish the current transfer before checking for updates.", "请先完成当前传输，再检查更新。")])
         }
+        checkStatus = .checking
+    }
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        checkStatus = .available(item.displayVersionString)
+        lastCheckDate = Date()
+    }
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+        // A newer build can exist but be incompatible with this Mac.
+        let number = (error as NSError).userInfo[SPUNoUpdateFoundReasonKey] as? NSNumber
+        switch number.flatMap({ SPUNoUpdateFoundReason(rawValue: $0.int32Value) }) {
+        case .onLatestVersion, .onNewerThanLatestVersion: checkStatus = .current
+        default: checkStatus = .unavailable
+        }
+        lastCheckDate = Date()
+    }
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        // Sparkle also reports "no update" as an error after the result callback.
+        if checkStatus == .checking {
+            checkStatus = error == nil ? .idle : .failed
+        }
+        lastCheckDate = updater.lastUpdateCheckDate ?? lastCheckDate
     }
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem, untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
         guard hasActiveTransfers() else { installing = true; return false }
@@ -170,24 +197,73 @@ extension AppUpdates: SPUStandardUserDriverDelegate {
 
 struct UpdateSettingsView: View {
     @ObservedObject var updates: AppUpdates
-    let chinese: Bool
     let busy: Bool
-    private func text(_ english: String, _ simplifiedChinese: String) -> String { chinese ? simplifiedChinese : english }
-    var body: some View {
-        if updates.isAvailable {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(text("Updates", "更新")).font(.headline)
-                Toggle(text("Check for updates automatically", "自动检查更新"), isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomaticallyChecks($0) }))
-                Toggle(text("Install updates automatically", "自动安装更新"), isOn: Binding(get: { updates.automaticallyDownloads }, set: { updates.setAutomaticallyDownloads($0) }))
-                    .disabled(!updates.automaticallyChecks)
-                HStack {
-                    Button(updates.readyVersion == nil ? text("Check for Updates…", "检查更新…") : text("Install Downloaded Update…", "安装已下载的更新…"), action: updates.checkForUpdates)
-                        .disabled(busy || (!updates.canCheck && updates.readyVersion == nil))
-                    if let version = updates.readyVersion { Text(text("Version \(version) ready", "版本 \(version) 已就绪")).font(.caption).foregroundStyle(.secondary) }
-                }
-                Text(busy ? text("Updates wait until transfers finish.", "传输完成后才能更新。") : (updates.automaticallyDownloads && updates.automaticallyChecks ? text("Updates are verified, then installed automatically when no transfer is running. You'll get a notification when anDrop updates.", "更新通过验证后，会在没有传输时自动安装，并通过通知告知你。") : text("You'll get a notification when a new version is available.", "有新版本时会通过通知提醒你。")))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+
+    private var title: String {
+        if let version = updates.readyVersion {
+            return L("anDrop \(version) is ready to install", "anDrop \(version) 已下载完成")
         }
+        switch updates.checkStatus {
+        case .idle: return "\(applicationDisplayName) \(applicationDisplayVersion)"
+        case .checking: return L("Checking for updates…", "正在检查更新…")
+        case .current: return L("anDrop is up to date", "anDrop 已是最新版本")
+        case .unavailable: return L("No compatible updates", "暂无适用的更新")
+        case .available(let version): return L("anDrop \(version) is available", "anDrop \(version) 可供更新")
+        case .failed: return L("Couldn’t check for updates", "无法检查更新")
+        }
+    }
+
+    private func lastChecked(_ date: Date, now: Date) -> String {
+        let format = RelativeDateTimeFormatter()
+        format.locale = Locale(identifier: appLanguage() == "zh" ? "zh-Hans" : "en")
+        let time = format.localizedString(for: date, relativeTo: now)
+        return L("Last checked \(time)", "上次检查于 \(time)")
+    }
+
+    @ViewBuilder private var subtitle: some View {
+        if busy {
+            Text(L("Updates wait until transfers finish.", "传输完成后才能更新。"))
+        } else if let date = updates.lastCheckDate {
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                Text(lastChecked(date, now: context.date))
+            }
+        } else {
+            Text(updates.checkStatus == .checking ? L("Version \(applicationDisplayVersion)", "版本 \(applicationDisplayVersion)") : L("Not checked yet", "尚未检查更新"))
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 38, height: 38)
+                .overlay(alignment: .bottomTrailing) {
+                    if updates.checkStatus == .current && updates.readyVersion == nil {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 17, weight: .semibold))
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, .green)
+                            .background(Circle().fill(.white))
+                    }
+                }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                subtitle.font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Button(updates.readyVersion == nil ? L("Check Now", "立即检查") : L("Install Update…", "安装更新…"),
+                   action: updates.checkForUpdates)
+                .disabled(busy || (!updates.canCheck && updates.readyVersion == nil))
+                .fixedSize()
+        }
+        Divider()
+        settingSwitch(L("Check for updates automatically", "自动检查更新"), isOn: Binding(
+            get: { updates.automaticallyChecks }, set: updates.setAutomaticallyChecks
+        ))
+        .help(L("Get notified when a new version is available.", "有新版本时会通过通知提醒你。"))
+        Divider()
+        settingSwitch(L("Install updates automatically", "自动安装更新"), isOn: Binding(
+            get: { updates.automaticallyDownloads }, set: updates.setAutomaticallyDownloads
+        ))
+        .disabled(!updates.automaticallyChecks)
+        .help(L("Verified updates install when no transfer is running. You’ll get a notification when anDrop updates.",
+                "更新通过验证后，会在没有传输时自动安装，并通过通知告知你。"))
     }
 }

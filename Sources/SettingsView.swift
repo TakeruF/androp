@@ -4,117 +4,286 @@
 import AppKit
 import SwiftUI
 
-enum SettingsPane: String, CaseIterable {
-    case general, transfers, devices, about
-
-    var title: String {
-        switch self {
-        case .general: L("General", "通用")
-        case .transfers: L("Transfers", "传输")
-        case .devices: L("Devices", "设备")
-        case .about: L("About", "关于")
-        }
-    }
-
+private extension SettingsPane {
+    var title: String { L(titles.en, titles.zh) }
     var symbol: String {
         switch self {
-        case .general: "gearshape"
+        case .general: "gearshape.fill"
         case .transfers: "arrow.up.arrow.down"
-        case .devices: "desktopcomputer"
-        case .about: "info.circle"
+        case .devices: "laptopcomputer.and.iphone"
+        case .help: "questionmark"
         }
     }
+    var tint: Color {
+        switch self {
+        case .general: .gray
+        case .transfers: .blue
+        case .devices: .purple
+        case .help: .teal
+        }
+    }
+
+    var icon: some View {
+        Image(systemName: symbol)
+            .font(.system(size: self == .devices ? 12 : 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(LinearGradient(colors: [tint.opacity(0.73), tint], startPoint: .top, endPoint: .bottom),
+                        in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.black.opacity(0.08)))
+            .shadow(color: .black.opacity(0.13), radius: 1, y: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+private extension SettingsSection {
+    var title: String { L(labels.en, labels.zh) }
+}
+
+private extension View {
+    @ViewBuilder func settingsButtonShape() -> some View {
+        if #available(macOS 14, *) { buttonBorderShape(.capsule) }
+        else { self }
+    }
+}
+
+func settingSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
+    Toggle(isOn: isOn) {
+        Text(title).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+    }.toggleStyle(.switch).controlSize(.small)
 }
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @FocusState private var focusedPane: SettingsPane?
+    @FocusState private var searching: Bool
+    @State private var query = ""
+    @State private var target: SettingsSection?
     @State private var editingSharingName = false
     @State private var managingTrustedDevices = false
     @State private var managingHiddenDevices = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    static let minimumSize = NSSize(width: 660, height: 396)
     static var windowSize: NSSize {
         let screen = NSScreen.main?.visibleFrame
-        return NSSize(width: min(658, (screen?.width ?? 698) - 40),
-                      height: min(492, (screen?.height ?? 592) - 100))
+        return NSSize(width: min(752, (screen?.width ?? 792) - 40),
+                      height: min(592, (screen?.height ?? 652) - 60))
     }
 
+    private var results: [SettingsSection] {
+        SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable)
+    }
+    private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
+
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 0) {
             sidebar
             Divider()
             VStack(alignment: .leading, spacing: 0) {
+                toolbar
                 if let request = model.transfers.first(where: { $0.state == "request" }) {
                     incomingRequest(request)
                     Divider()
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text(model.settingsPane.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        switch model.settingsPane {
-                        case .general: general
-                        case .transfers: transfers
-                        case .devices: devices
-                        case .about: about
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-                }
-                .id(model.settingsPane)
+                detail
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(width: Self.windowSize.width, height: Self.windowSize.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .ignoresSafeArea(.container, edges: .top)
+        .task(id: model.settingsSearchRequest) {
+            if model.settingsSearchRequest > 0 { searching = true }
+        }
         .sheet(isPresented: $editingSharingName) { SharingNameView(model: model) }
         .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
         .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
         .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
     }
 
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
-                    .accessibilityHidden(true)
-                Text(applicationDisplayName).font(.headline)
-            }
-            .padding(.horizontal, 14).padding(.top, 15).padding(.bottom, 12)
-            VStack(spacing: 3) {
-                ForEach(SettingsPane.allCases, id: \.self) { pane in
-                    let selected = model.settingsPane == pane
-                    Button { model.settingsPane = pane } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: pane.symbol)
-                                .frame(width: 18)
-                                .foregroundStyle(selected ? Color.white : Color.accentColor)
-                                .accessibilityHidden(true)
-                            Text(pane.title).fontWeight(selected ? .semibold : .regular)
-                        }
-                        .foregroundStyle(selected ? Color.white : Color.primary)
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                        .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
+    private var detail: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: model.settingsPane == .general ? 18 : 24) {
+                    switch model.settingsPane {
+                    case .general: general
+                    case .transfers: transfers
+                    case .devices: devices
+                    case .help: help
                     }
-                    .buttonStyle(.plain)
-                    .focused($focusedPane, equals: pane)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
+                .frame(maxWidth: 660, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 24)
             }
-            .padding(.horizontal, 10)
-            .onMoveCommand { direction in
-                let panes = SettingsPane.allCases
-                guard direction == .up || direction == .down,
-                      let index = panes.firstIndex(of: focusedPane ?? model.settingsPane) else { return }
-                let next = index + (direction == .up ? -1 : 1)
-                guard panes.indices.contains(next) else { return }
-                model.settingsPane = panes[next]
-                focusedPane = panes[next]
+            .settingsButtonShape()
+            .id(model.settingsPane)
+            .task(id: target) {
+                guard let target else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                reader.scrollTo(target, anchor: .center)
+                try? await Task.sleep(nanoseconds: 1_750_000_000)
+                if !Task.isCancelled { self.target = nil }
             }
+        }
+    }
+
+    private func navigate(_ pane: SettingsPane, section: SettingsSection? = nil) {
+        searching = false
+        query = ""
+        model.settingsPane = pane
+        target = section
+    }
+
+    private func history(_ back: Bool) -> some View {
+        let label = back ? L("Back", "后退") : L("Forward", "前进")
+        return Button {
+            searching = false
+            query = ""
+            target = nil
+            if back { model.settingsNavigation.back() } else { model.settingsNavigation.forward() }
+        } label: {
+            Image(systemName: back ? "chevron.backward" : "chevron.forward")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 35, height: 33).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(back ? "[" : "]", modifiers: .command)
+        .disabled(back ? !model.settingsNavigation.canGoBack : !model.settingsNavigation.canGoForward)
+        .accessibilityLabel(label).help(label)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 0) {
+                history(true)
+                Rectangle().fill(.primary.opacity(0.22)).frame(width: 1, height: 19)
+                history(false)
+            }
+            .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+            .overlay(Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.4 : 0.14)))
+            .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
+            Text(model.settingsPane.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
             Spacer()
         }
-        .frame(width: 156)
-        .background(.regularMaterial)
+        .padding(.horizontal, 12)
+        .frame(height: 54)
+    }
+
+    private var searchField: some View {
+        let label = L("Search Settings", "搜索设置")
+        return HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.body.weight(.medium)).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(label, text: $query)
+                .textFieldStyle(.plain)
+                .focused($searching)
+                .accessibilityLabel(label)
+                .onSubmit { if let hit = results.first { navigate(hit.pane, section: hit) } }
+                .onExitCommand { query = ""; searching = false }
+            if !query.isEmpty {
+                Button { query = ""; searching = true } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("Clear Search", "清除搜索"))
+            }
+        }
+        .padding(.horizontal, 10).frame(height: 28)
+        .background(selection, in: Capsule())
+        .overlay(Capsule().strokeBorder(searching ? Color.accentColor : .clear, lineWidth: 2))
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            searchField.padding(.top, 64).padding(.bottom, 12)
+            ScrollView {
+                if filtering {
+                    searchResults
+                } else {
+                    appStatus
+                    categories
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 210)
+        .background {
+            if reduceTransparency { Color(nsColor: .controlBackgroundColor) }
+            else { Rectangle().fill(.regularMaterial) }
+        }
+    }
+
+    private var appStatus: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(applicationDisplayName).fontWeight(.medium)
+                Text(model.engineReady ? L("Running", "运行中") : L("Not ready", "未就绪"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 6).padding(.bottom, 11)
+    }
+
+    private var categories: some View {
+        VStack(spacing: 3) {
+            ForEach(SettingsPane.allCases, id: \.self) { pane in
+                let selected = model.settingsPane == pane
+                Button { navigate(pane) } label: {
+                    HStack(spacing: 8) {
+                        pane.icon
+                        Text(pane.title).fontWeight(selected ? .semibold : .regular)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                    .background(selected ? selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focused($focusedPane, equals: pane)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .padding(.top, pane == .help ? 12 : 0)
+            }
+        }
+        .onMoveCommand { direction in
+            let panes = SettingsPane.allCases
+            guard direction == .up || direction == .down,
+                  let index = panes.firstIndex(of: focusedPane ?? model.settingsPane) else { return }
+            let next = index + (direction == .up ? -1 : 1)
+            guard panes.indices.contains(next) else { return }
+            navigate(panes[next])
+            focusedPane = panes[next]
+        }
+    }
+
+    private var searchResults: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if results.isEmpty {
+                hint(L("No matching settings", "未找到匹配的设置")).padding(9)
+            }
+            ForEach(results, id: \.self) { hit in
+                Button { navigate(hit.pane, section: hit) } label: {
+                    HStack(spacing: 8) {
+                        hit.pane.icon
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hit.title).fixedSize(horizontal: false, vertical: true)
+                            Text(hit.pane.title).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func incomingRequest(_ request: Transfer) -> some View {
@@ -129,12 +298,26 @@ struct SettingsView: View {
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
-    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        GroupBox {
+    private func group<Content: View>(_ section: SettingsSection, heading: Bool = true,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if heading {
+                Text(section.title).font(.headline).padding(.horizontal, 10)
+                    .accessibilityAddTraits(.isHeader)
+            }
             VStack(alignment: .leading, spacing: 9, content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(7)
+                .padding(.horizontal, 11).padding(.vertical, 10)
+                .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.045),
+                            in: RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(target == section ? Color.accentColor :
+                                      .primary.opacity(contrast == .increased ? 0.32 : 0),
+                                      lineWidth: target == section ? 2 : 1)
+                }
         }
+        .id(section)
     }
 
     private func hint(_ text: String) -> some View {
@@ -142,14 +325,16 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func settingSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
-        }.toggleStyle(.switch)
-    }
-
     @ViewBuilder private var general: some View {
-        group {
+        if model.updates.isAvailable {
+            group(.updates, heading: false) {
+                UpdateSettingsView(updates: model.updates, busy: model.busy)
+            }
+        }
+        group(.finder, heading: false) {
+            FinderSharingSettings(status: model.finderSharingStatus, openSettings: model.openFinderSharingSettings)
+        }
+        group(.startup) {
             HStack {
                 Text(L("Language", "语言"))
                 Spacer()
@@ -167,12 +352,9 @@ struct SettingsView: View {
                        "如需登录时启动，请在「系统偏好设置 → 用户与群组 → 登录项」中点击「+」添加 anDrop。"))
             }
         }
-        group {
-            FinderSharingSettings(status: model.finderSharingStatus, openSettings: model.openFinderSharingSettings)
-        }
-        group {
+        group(.notifications) {
             HStack {
-                Text(L("Notifications", "通知")).font(.headline)
+                Text(L("Allow Notifications", "允许通知"))
                 Text(model.notificationsAllowed ? L("On", "已开启") : L("Off", "已关闭")).foregroundStyle(.secondary)
                 Spacer()
                 Button(L("Notification Settings…", "通知设置…")) {
@@ -194,9 +376,9 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var transfers: some View {
-        group {
+        group(.requests) {
             HStack {
-                Text(L("Allow Requests From", "接收范围")).font(.headline)
+                Text(L("Allow Requests From", "接收范围"))
                 Spacer()
                 Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: model.changeTrustedOnly)) {
                     Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
@@ -213,22 +395,22 @@ struct SettingsView: View {
                 get: { model.autoAcceptTrusted }, set: model.changeAutoAcceptTrusted
             ))
         }
-        group {
+        group(.destination) {
             HStack {
-                Text(L("Save received files to", "接收文件保存位置")).font(.headline)
+                Label(model.destination, systemImage: "folder.fill")
+                    .lineLimit(1).truncationMode(.middle).help(model.destination)
                 Spacer()
                 Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy)
             }
-            Label(model.destination, systemImage: "folder")
-                .lineLimit(1).truncationMode(.middle).help(model.destination)
             hint(L("Existing files are never overwritten.", "同名文件不会被覆盖。"))
-            Divider()
-            photos
         }
-        HStack {
-            hint(L("Clearing history keeps your files.", "清除记录会保留已接收的文件。"))
-            Spacer()
-            Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory)
+        group(.photos) { photos }
+        group(.history, heading: false) {
+            HStack {
+                hint(L("Clearing history keeps your files.", "清除记录会保留已接收的文件。"))
+                Spacer()
+                Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory)
+            }
         }
     }
 
@@ -260,9 +442,9 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var devices: some View {
-        group {
+        group(.name, heading: false) {
             HStack(spacing: 8) {
-                Text(L("Sharing Name", "共享名称")).font(.headline)
+                Text(SettingsSection.name.title).font(.headline)
                 Spacer()
                 Text(model.petalRunning ? "A" : model.displayName).lineLimit(1).truncationMode(.middle)
                 Button { editingSharingName = true } label: { Image(systemName: "pencil") }
@@ -281,9 +463,10 @@ struct SettingsView: View {
                        "附近设备最多显示 15 个 UTF-8 字节，传输确认时显示完整名称。"))
             }
         }
-        group {
+        group(.trusted, heading: false) {
             HStack {
-                Text(L("Trusted Devices", "受信任的设备")).font(.headline)
+                Text(SettingsSection.trusted.title).font(.headline)
+                Text("\(model.trustedDevices.count)").foregroundStyle(.secondary)
                 Spacer()
                 Button(L("Manage…", "管理…")) { managingTrustedDevices = true }
                     .accessibilityLabel(L("Manage Trusted Devices", "管理受信任的设备"))
@@ -292,6 +475,7 @@ struct SettingsView: View {
                 hint(L("To add a device, first receive a file from it in Everyone mode.", "请先在“所有人”模式下接收一次文件，再添加该设备。"))
             } else {
                 ForEach(model.trustedDevices.prefix(3)) { device in
+                    Divider()
                     HStack(spacing: 8) {
                         RecipientAvatar(peer: device.peer).scaleEffect(0.5).frame(width: 36, height: 36)
                         Text(model.peerTitle(device.peer)).lineLimit(2)
@@ -309,9 +493,9 @@ struct SettingsView: View {
                 }
             }
         }
-        group {
+        group(.hidden, heading: false) {
             HStack {
-                Text(L("Hidden Devices", "已隐藏的设备")).font(.headline)
+                Text(SettingsSection.hidden.title).font(.headline)
                 Text("\(model.hiddenDevices.devices.count)").foregroundStyle(.secondary)
                 Spacer()
                 Button(L("Manage…", "管理…")) { managingHiddenDevices = true }
@@ -322,36 +506,42 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var about: some View {
-        group {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 60, height: 60)
+    @ViewBuilder private var help: some View {
+        group(.compatibility) {
+            let table = L("compatibility.en.md", "compatibility.md")
+            Link(destination: URL(string: "https://github.com/TakeruF/androp/blob/main/docs/\(table)")!) {
+                Label(L("View Device Compatibility", "查看设备兼容表"), systemImage: "list.bullet.rectangle")
+            }
+            hint(L("Connect both devices to the same Wi-Fi.", "请将两台设备连接到同一 Wi-Fi。"))
+            Divider()
+            Link(destination: URL(string: "https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa")!) {
+                Label(L("Compatibility Survey (Chinese)", "参与兼容性调查"), systemImage: "square.and.pencil")
+            }
+        }
+        group(.support) {
+            HStack {
+                hint(L("Preview the log before reporting a problem.", "提交问题前可先预览诊断日志。"))
+                Spacer()
+                Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+            }
+        }
+        group(.version) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(applicationDisplayName).font(.title3.bold())
-                    Text(L("Version \(applicationDisplayVersion)", "版本 \(applicationDisplayVersion)")).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(applicationDisplayName).font(.headline)
+                    Text(L("Version \(applicationDisplayVersion)", "版本 \(applicationDisplayVersion)"))
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            Divider()
             HStack(spacing: 16) {
-                let table = L("compatibility.en.md", "compatibility.md")
-                Link(L("View Device Compatibility", "查看设备兼容表"),
-                     destination: URL(string: "https://github.com/TakeruF/androp/blob/main/docs/\(table)")!)
-                Link(L("Compatibility Survey (Chinese)", "参与兼容性调查"),
-                     destination: URL(string: "https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa")!)
+                Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
+                Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
+                Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
             }.font(.callout)
-            hint(L("Connect both devices to the same Wi-Fi.", "请将两台设备连接到同一 Wi-Fi。"))
         }
-        if model.updates.isAvailable {
-            group {
-                UpdateSettingsView(updates: model.updates, chinese: appLanguage() == "zh", busy: model.busy)
-            }
-        }
-        Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
-        HStack(spacing: 16) {
-            Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
-            Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
-            Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
-        }.font(.callout)
     }
 }
 
@@ -359,20 +549,30 @@ private struct FinderSharingSettings: View {
     let status: FinderSharing.Status
     let openSettings: () -> Void
 
+    private static let finderIcon = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        .map { NSWorkspace.shared.icon(forFile: $0.path) }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label(L("Finder Share Menu", "访达共享菜单"), systemImage: "square.and.arrow.up").font(.headline)
-                if status == .ready {
-                    Label(L("On", "已开启"), systemImage: "checkmark.circle.fill")
-                        .font(.callout).foregroundStyle(.green)
-                }
-                Spacer()
-                if status != .missing {
-                    Button(status == .ready ? L("Manage…", "管理…") : L("Set Up…", "设置…"), action: openSettings)
-                }
+        HStack(spacing: 10) {
+            if let icon = Self.finderIcon {
+                Image(nsImage: icon).resizable().frame(width: 38, height: 38)
+                    .accessibilityHidden(true)
             }
-            Text(instructions).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(SettingsSection.finder.title).font(.headline)
+                    if status == .ready {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                            .accessibilityLabel(L("On", "已开启"))
+                    }
+                }
+                Text(instructions).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            if status != .missing {
+                Button(status == .ready ? L("Manage…", "管理…") : L("Set Up…", "设置…"), action: openSettings)
+                    .fixedSize()
+            }
         }
     }
 
