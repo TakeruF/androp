@@ -363,7 +363,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Language", "语言"))
                 Spacer()
-                Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: model.changeLanguage)) {
+                Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: { model.changeLanguage($0) })) {
                     Text(L("System Default", "跟随系统")).tag("system")
                     Text("English").tag("en")
                     Text("简体中文").tag("zh")
@@ -371,7 +371,7 @@ struct SettingsView: View {
             }
             Divider()
             if #available(macOS 13, *) {
-                settingSwitch(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: model.changeLogin))
+                settingSwitch(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: { model.changeLogin($0) }))
             } else {
                 hint(L("To open anDrop at login, add it in System Preferences → Users & Groups → Login Items.",
                        "如需登录时启动，请在「系统偏好设置 → 用户与群组 → 登录项」中点击「+」添加 anDrop。"))
@@ -390,7 +390,7 @@ struct SettingsView: View {
             }
             Divider()
             settingSwitch(L("Show progress notifications", "显示进度通知"), isOn: Binding(
-                get: { model.showProgressNotifications }, set: model.changeProgressNotifications
+                get: { model.showProgressNotifications }, set: { model.changeProgressNotifications($0) }
             ))
             hint(model.showProgressNotifications
                  ? L("Choose Persistent in macOS Notification Settings to keep progress on screen.",
@@ -405,7 +405,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Allow Requests From", "接收范围"))
                 Spacer()
-                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: model.changeTrustedOnly)) {
+                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: { model.changeTrustedOnly($0) })) {
                     Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
                     Text(L("Everyone", "所有人")).tag(false)
                 }.labelsHidden().fixedSize()
@@ -417,7 +417,7 @@ struct SettingsView: View {
                      "所有设备均可请求传输。小米互传每次都需要确认。"))
             Divider()
             settingSwitch(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(
-                get: { model.autoAcceptTrusted }, set: model.changeAutoAcceptTrusted
+                get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }
             ))
         }
         group(.destination) {
@@ -441,7 +441,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var photos: some View {
         settingSwitch(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(
-            get: { model.autoImportToPhotos }, set: model.changeAutoImportToPhotos
+            get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }
         )).disabled(model.authorizingPhotosImport)
         hint(L("Requires permission to add to Photos. After import, pictures, videos and Live Photos are removed from the save folder. Other files and unsuccessful imports stay there.",
                "需要添加到照片图库的权限。成功导入的照片、视频和实况照片会从接收文件夹移除。其他文件及未成功导入的媒体仍会保留。"))
@@ -551,7 +551,7 @@ struct SettingsView: View {
             }.toggleStyle(.switch).controlSize(.small)
             if developerMode {
                 Divider()
-                Toggle(isOn: Binding(get: { model.combinedDiagnostics }, set: model.enableCombinedDiagnostics)) {
+                Toggle(isOn: Binding(get: { model.combinedDiagnostics }, set: { model.enableCombinedDiagnostics($0) })) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("Enable All Diagnostics", "一键开启全部诊断"))
                         hint(L("Starts a new recording. Reports include nearby device names and Bluetooth UUIDs, stages, system details and failure logs in one attachment.",
