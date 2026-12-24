@@ -96,9 +96,36 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // so an unrelated transfer in progress is never interrupted.
         var entry: [String: Any] = ["event": "diagnostic", "detail": "huawei_transport_failed", "phase": phase]
         if let number { entry["error_type"] = "OSError"; entry["errno"] = number }
+        self?.developerTrace.engine(entry)
         self?.diagnostics.record(entry)
     })
     let updates = AppUpdates()
+    let developerTrace = DeveloperTrace()
+    private var traceTimeout: Task<Void, Never>?
+
+    func startDeveloperTrace() {
+        guard UserDefaults.standard.bool(forKey: "developerMode"), developerTrace.session == nil else { return }
+        developerTrace.start()
+        developerTrace.radio(peripheral?.isAdvertising == true ? .advertising : .inactive,
+                             name: advertisedName)
+        developerTrace.discovered(peers)
+        if engineReady, let session = developerTrace.session, !command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal]) {
+            developerTrace.radio(.engineStopped)
+        }
+        traceTimeout = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 600_000_000_000) } catch { return }
+            self?.stopDeveloperTrace()
+        }
+    }
+
+    func stopDeveloperTrace() {
+        guard developerTrace.session != nil else { return }
+        traceTimeout?.cancel()
+        traceTimeout = nil
+        developerTrace.stop()
+        if process?.isRunning == true { command(["command": "ble_trace"]) }
+    }
+
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
@@ -598,6 +625,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if window == nil {
             let w = SettingsView.makeWindow(model: self)
             w.center()
+            w.delegate = self
             window = w
         }
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -728,6 +756,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let resigned = notification.object as? NSWindow, resigned === recipientPanel { closeCompletedRecipients() }
     }
     func windowWillClose(_ notification: Notification) {
+        if let closed = notification.object as? NSWindow, closed === window { stopDeveloperTrace() }
         if let closed = notification.object as? NSWindow, closed === petalRecommendationAlert?.window {
             dismissPetalRecommendation()
         }
@@ -738,6 +767,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     private func clearPeers() {
+        developerTrace.discovered([])
         peers = []; lastPeerUpdate = nil
     }
     private func expirePeerUpdates() {
@@ -772,6 +802,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             let code = proc.terminationStatus
             Task { @MainActor [weak self] in
                 guard let self, !self.terminating else { return }
+                self.developerTrace.radio(.engineStopped)
+                self.stopDeveloperTrace()
                 self.engineReady = false; self.clearPeers()
                 for transfer in self.transfers.filter(\.active) {
                     self.diagnostics.record(["event": "diagnostic", "transfer_id": transfer.id, "detail": "engine_stopped", "errno": Int(code)])
@@ -819,6 +851,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         while let end = outputBuffer.firstIndex(of: 10) {
             let line = outputBuffer[..<end]; outputBuffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
+            if event == "ble_trace" { developerTrace.consume(value); continue }
+            developerTrace.engine(value)
             diagnostics.record(value)
             if ["ready", "peers", "scan_status", "error", "transfer", "diagnostic"].contains(event) {
                 let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop")
@@ -837,6 +871,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
             switch event {
             case "ready":
+                if let session = developerTrace.session, !engineReady {
+                    command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal])
+                }
                 engineReady = true
                 if destinationReady { error = "" }
                 advertise()
@@ -849,6 +886,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
                 lastPeerUpdate = .now()
                 peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
+                developerTrace.discovered(peers)
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
             case "huawei_discovery":
@@ -885,6 +923,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let v = obj["device_kind"] as? String { transfers[index].deviceKind = v }
         if let v = obj["device_brand"] as? String { transfers[index].deviceBrand = v }
         let t = transfers[index]
+        if t.direction == "receive", t.state != previous, let id = t.transportIdentifier.flatMap(UUID.init(uuidString:)) {
+            developerTrace.receivedName(t.peer, from: id)
+        }
         // UI-generated failures (including engine restarts) follow the same log path.
         diagnostics.record(["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state])
         let filenames: [String]
@@ -1117,6 +1158,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         catch {
             updateTransfer(["id": id, "state": "failed", "detail": L("Choose the files again to allow access.", "请重新选择文件，以允许访问。")]); return
         }
+        developerTrace.sending(to: peer, id: id)
         if !command(["command": "send", "request_id": id, "peer": peer.id, "peer_label": label, "paths": files.map(\.path), "bookmarks": bookmarks, "preserve_originals": preserveOriginals]) {
             updateTransfer(["id": id, "state": "failed", "detail": L("Could not connect to the sharing service.", "无法连接到共享服务。")])
         }
@@ -1255,17 +1297,22 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         flushNotifications(); rebuildMenu()
     }
     private func advertise() {
-        guard receiveSwitchIsOn else { peripheral?.stopAdvertising(); advertisedName = ""; return }
+        guard receiveSwitchIsOn else {
+            if !advertisedName.isEmpty { developerTrace.radio(.stopped) }
+            peripheral?.stopAdvertising(); advertisedName = ""; return
+        }
         guard serviceReady, engineReady else { return }
         let name = discoveryID + "B" + displayName
         guard name != advertisedName || peripheral?.isAdvertising != true else { return }
         peripheral?.stopAdvertising(); advertisedName = name
+        developerTrace.radio(.starting, name: name)
         peripheral?.startAdvertising([CBAdvertisementDataLocalNameKey: name, CBAdvertisementDataServiceUUIDsKey: [CBUUID(string: "8881")]])
     }
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         defer { refreshRadioAvailability() }
         guard peripheral.state == .poweredOn else {
             bluetooth = peripheral.state == .unauthorized ? L("Allow Bluetooth access in System Settings.", "请在系统设置中允许使用蓝牙。") : L("Turn on Bluetooth.", "请打开蓝牙。")
+            developerTrace.radio(.unavailable)
             clearPeers(); serviceReady = false; advertisedName = ""; return
         }
         bluetooth = L("Ready to share with nearby Android devices", "可以与附近的安卓设备共享文件"); peripheral.removeAllServices(); chars.removeAll()
@@ -1276,9 +1323,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         service.characteristics = Array(chars.values); peripheral.add(service)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: (any Error)?) {
-        guard error == nil else { self.error = L("Could not start Bluetooth receiving.", "无法启动蓝牙接收。"); return }; serviceReady = true; refreshEnvironment(); advertise()
+        guard error == nil else { developerTrace.radio(.serviceError); self.error = L("Could not start Bluetooth receiving.", "无法启动蓝牙接收。"); return }; serviceReady = true; refreshEnvironment(); advertise()
     }
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: (any Error)?) {
+        developerTrace.radio(error == nil ? .advertising : .advertisingError, name: advertisedName)
         if let error { self.error = L("Could not make this Mac discoverable: \(error.localizedDescription)", "无法让附近设备发现此 Mac：\(error.localizedDescription)") }
     }
     private func mayAccessReceiveControl(_ centralID: String) -> Bool {
@@ -1289,23 +1337,36 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
         guard mayAccessReceiveControl(request.central.identifier.uuidString) else {
+            developerTrace.gatt(.denied, request.characteristic.uuid.uuidString, request.central.identifier)
             peripheral.respond(to: request, withResult: .insufficientAuthorization); return
         }
         let data = request.characteristic.uuid == CBUUID(string: "9898") ? readValue : Data()
-        guard request.offset <= data.count else { peripheral.respond(to: request, withResult: .invalidOffset); return }
-        request.value = data.subdata(in: request.offset..<data.count); peripheral.respond(to: request, withResult: .success)
+        guard request.offset <= data.count else {
+            developerTrace.gatt(.invalidOffset, request.characteristic.uuid.uuidString, request.central.identifier)
+            peripheral.respond(to: request, withResult: .invalidOffset); return
+        }
+        request.value = data.subdata(in: request.offset..<data.count)
+        peripheral.respond(to: request, withResult: .success)
+        developerTrace.gatt(.readResponse, request.characteristic.uuid.uuidString, request.central.identifier, data: request.value)
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         // Reject the whole ATT batch before retaining fragments or sending commands.
         if requests.contains(where: { !mayAccessReceiveControl($0.central.identifier.uuidString) }) {
-            if let first = requests.first { peripheral.respond(to: first, withResult: .insufficientAuthorization) }
+            if let first = requests.first {
+                developerTrace.gatt(.denied, first.characteristic.uuid.uuidString, first.central.identifier)
+                peripheral.respond(to: first, withResult: .insufficientAuthorization)
+            }
             return
         }
         for request in requests {
             let central = request.central.identifier.uuidString; centrals[central] = request.central
             let key = central + request.characteristic.uuid.uuidString
             if request.offset == 0 { writes[key] = Data() }
-            guard var value = writes[key], request.offset == value.count, value.count + (request.value?.count ?? 0) <= 65536 else { continue }
+            guard var value = writes[key], request.offset == value.count, value.count + (request.value?.count ?? 0) <= 65536 else {
+                developerTrace.gatt(.invalidFragment, request.characteristic.uuid.uuidString, request.central.identifier)
+                continue
+            }
+            developerTrace.gatt(.writeReceived, request.characteristic.uuid.uuidString, request.central.identifier, data: request.value)
             value.append(request.value ?? Data()); writes[key] = value
             if (try? JSONSerialization.jsonObject(with: value)) != nil {
                 command(["command": "write", "uuid": request.characteristic.uuid.uuidString, "central": central, "data": value.base64EncodedString()]); writes[key] = nil
@@ -1316,9 +1377,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         // CoreBluetooth has no API to reject subscription itself; send no application data.
         guard mayAccessReceiveControl(central.identifier.uuidString) else { return }
+        developerTrace.gatt(.subscribe, characteristic.uuid.uuidString, central.identifier)
         centrals[central.identifier.uuidString] = central; command(["command": "subscribe", "central": central.identifier.uuidString, "uuid": characteristic.uuid.uuidString])
     }
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        developerTrace.gatt(.unsubscribe, characteristic.uuid.uuidString, central.identifier)
         centrals[central.identifier.uuidString] = nil
     }
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) { flushNotifications() }
@@ -1334,7 +1397,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 target = Array(centrals.values).filter { mayAccessReceiveControl($0.identifier.uuidString) }
                 if target.isEmpty { notifyQueue.removeFirst(); continue }
             }
-            guard peripheral.updateValue(first.0, for: char, onSubscribedCentrals: target) else { return }; notifyQueue.removeFirst()
+            guard peripheral.updateValue(first.0, for: char, onSubscribedCentrals: target) else { return }
+            if developerTrace.session != nil {
+                for central in target { developerTrace.gatt(.notificationSent, "9895", central.identifier, data: first.0) }
+            }
+            notifyQueue.removeFirst()
         }
     }
     func showDiagnostics(for transferID: String? = nil) {

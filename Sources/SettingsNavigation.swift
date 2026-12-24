@@ -75,7 +75,7 @@ enum SettingsSection: CaseIterable {
         case .compatibility: ("Device Compatibility", "设备兼容性", "table survey wi-fi compatible 兼容表 调查 问卷")
         case .version: ("About anDrop", "关于 anDrop", "version privacy policy license GPL GitHub repository 版本 隐私政策 许可证 仓库")
         case .updates: ("Updates", "更新", "check now automatically install download sparkle 自动 立即检查 检查更新 安装 下载")
-        case .developerMode: ("Developer Mode", "开发者模式", "debug build engine diagnostics failed 调试 构建 引擎 诊断 失败")
+        case .developerMode: ("Developer Mode", "开发者模式", "debug build engine diagnostics failed bluetooth BLE GATT UUID log 蓝牙 日志 调试 构建 引擎 诊断 失败")
         case .support: ("Diagnostics & Feedback", "诊断与反馈", "bug report logs troubleshooting 诊断与问题反馈 报告 日志")
         }
     }

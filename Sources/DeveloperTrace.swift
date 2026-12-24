@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+import Combine
+
+/// Keep only a bounded, relative-time trace. Display and export share the same safe projection.
+@MainActor
+final class DeveloperTrace: ObservableObject {
+    struct Entry: Identifiable {
+        let id: Int
+        let line: String
+        let local: String?
+    }
+
+    @Published private(set) var entries: [Entry] = []
+    @Published private(set) var session: String?
+    @Published var includeLocal = false
+    private var started = ProcessInfo.processInfo.systemUptime
+    private var sequence = 0
+    private var centrals: [UUID: Int] = [:]
+    private static let characteristics = ["3333", "9894", "9895", "9896", "9897", "9898", "9984", "9998"]
+    private static let keys = ["pv", "state", "version", "isFast", "wlan", "wlan_accept", "type", "number"]
+    private static let actions = ["scanning", "scan_stopped", "scan_idle", "scan_error", "advertisement",
+                                  "connecting", "connected", "read", "write", "notification", "subscribed",
+                                  "subscribe_error", "disconnected", "connect_error", "read_error", "write_error"]
+
+    func start() {
+        if session != nil { stop() }
+        clear()
+        started = ProcessInfo.processInfo.systemUptime
+        session = UUID().uuidString
+        append("START")
+    }
+
+    func stop() {
+        append("STOP")
+        session = nil
+        centrals.removeAll()
+        transferIDs.removeAll()
+        transferStates.removeAll()
+        seenPeers.removeAll()
+    }
+
+    func clear() {
+        entries.removeAll()
+    }
+
+    private func append(_ text: String, local: String? = nil) {
+        guard session != nil else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        sequence += 1
+        if entries.count >= 500 { entries.removeFirst() }
+        entries.append(Entry(id: sequence, line: String(format: "+%.3fs  ", elapsed) + text, local: includeLocal ? local : nil))
+    }
+
+    var report: String {
+        (["anDrop · relative time · redacted · P = peripheral, C = central, T = transfer"] + entries.map(\.line)).joined(separator: "\n") + "\n"
+    }
+
+    private var transferIDs: [String: Int] = [:]
+    private var transferStates: [Int: String] = [:]
+    private var seenPeers = Set<String>()
+
+    private func transferNumber(_ id: String) -> Int? {
+        if let number = transferIDs[id] { return number }
+        guard transferIDs.count < 500 else { return nil }
+        let number = transferIDs.count + 1
+        transferIDs[id] = number
+        return number
+    }
+
+    private func route(_ peer: Peer) -> String {
+        if let lyra = peer.lyra { return "Lyra/" + lyra.medium.rawValue }
+        return peer.id.hasPrefix("huawei:") ? "Huawei LAN" : "BLE"
+    }
+
+    func discovered(_ peers: [Peer]) {
+        guard session != nil else { return }
+        let current = Set(peers.prefix(128).map(\.id))
+        for peer in peers.prefix(128) where !seenPeers.contains(peer.id) {
+            append("DISCOVERY  " + route(peer) + "  " + peer.kind.rawValue,
+                   local: identity(peer.name, UUID(uuidString: peer.id)))
+        }
+        let removed = seenPeers.subtracting(current).count
+        if removed > 0 { append("DISCOVERY  removed " + String(removed)) }
+        seenPeers = current
+    }
+
+    func sending(to peer: Peer, id: String) {
+        guard session != nil, let key = DiagnosticsStore.transferID(id), let number = transferNumber(key) else { return }
+        append("T\(number)  send  " + route(peer), local: identity(peer.name, UUID(uuidString: peer.id)))
+    }
+
+    func engine(_ value: [String: Any]) {
+        guard session != nil, let event = DiagnosticsStore.sanitized(value) else { return }
+        let number = event.transfer.flatMap(transferNumber)
+        let prefix = number.map { "T\($0)" } ?? "ENGINE"
+        if event.event == "transfer", let number, let state = event.state {
+            if transferStates[number] == state { return }
+            transferStates[number] = state
+        }
+        var parts = [event.direction, event.state, event.code, event.phase, event.networkMode,
+                     event.offerKind, event.protocolAction, event.messageType, event.errorType].compactMap { $0 }
+        if let code = event.errno { parts.append("errno " + String(code)) }
+        if parts.isEmpty && event.event == "diagnostic" { return }
+        append(([prefix, event.event] + parts).joined(separator: "  "))
+    }
+
+    enum Radio: String {
+        case advertising, inactive, starting, stopped, unavailable, advertisingError, serviceError, engineStopped
+    }
+    func radio(_ state: Radio, name: String = "") {
+        guard session != nil else { return }
+        var label = "MAC  " + state.rawValue
+        if !name.isEmpty { label += "  ADV 8881 · GATT 9999 · marker B [42] · name " + String(name.utf8.count) + " B" }
+        append(label, local: identity(name, nil))
+    }
+
+    enum Operation: String {
+        case readResponse, writeReceived, subscribe, unsubscribe, notificationSent, denied, invalidOffset, invalidFragment
+    }
+
+    func gatt(_ operation: Operation, _ uuid: String, _ central: UUID, data: Data? = nil) {
+        guard session != nil, Self.characteristics.contains(uuid) else { return }
+        if centrals[central] == nil && centrals.count < 128 { centrals[central] = centrals.count + 1 }
+        var line = "GATT  C" + (centrals[central].map(String.init) ?? "?") + "  " + operation.rawValue + "  " + uuid
+        if let data {
+            line += "  \(data.count) B"
+            if data.first == 0x7b, data.count <= 65536,
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                line += Self.payload(keys: Array(object.keys), control: nil)
+            } else if data.count <= 6 {
+                line += Self.payload(keys: nil, control: String(data: data, encoding: .ascii))
+            }
+        }
+        append(line, local: central.uuidString)
+    }
+
+    private static func payload(keys: [String]?, control: String?) -> String {
+        if let control, ["ready", "cancel", "3"].contains(control) {
+            let hex = control.utf8.map { String(format: "%02X", $0) }.joined(separator: " ")
+            return "  \(control) [\(hex)]"
+        }
+        guard let keys else { return "" }
+        let safe = Self.keys.filter(keys.contains)
+        return "  JSON [7B … 7D]" + (safe.isEmpty ? "" : "  " + safe.joined(separator: ", "))
+    }
+
+    private func identity(_ name: String?, _ uuid: UUID?) -> String? {
+        guard includeLocal else { return nil }
+        let display = String((name ?? "").prefix(80).filter { !$0.isNewline && !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) })
+        let parts = [display, uuid?.uuidString ?? ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    func receivedName(_ name: String, from id: UUID) {
+        guard session != nil, includeLocal, let number = centrals[id] else { return }
+        append("GATT  C" + String(number) + "  transfer", local: identity(name, id))
+    }
+
+    func consume(_ value: [String: Any]) {
+        guard let session, value["session"] as? String == session,
+              let action = value["action"] as? String, Self.actions.contains(action) else { return }
+        var parts = ["BLE"]
+        if let peer = value["peer"] as? Int, (1...128).contains(peer) { parts.append("P\(peer)") }
+        parts.append(action)
+        if let uuid = value["uuid"] as? String, Self.characteristics.contains(uuid) { parts.append(uuid) }
+        if let size = value["size"] as? Int, (0...65536).contains(size) { parts.append("\(size) B") }
+        if let rssi = value["rssi"] as? Int, (-127...20).contains(rssi) { parts.append("\(rssi) dBm") }
+        if let flags = value["flags"] as? Int, (0...255).contains(flags) {
+            parts.append(String(format: "flags 0x%02X", flags))
+            if let brand = value["brand"] as? String, ["OPPO", "realme"].contains(brand) { parts.append(brand) }
+            if let kind = value["kind"] as? String, ["tablet", "phone"].contains(kind) { parts.append(kind) }
+        }
+        let uuid = (value["local_uuid"] as? String).flatMap(UUID.init(uuidString:))
+        let summary = Self.payload(keys: value["keys"] as? [String], control: value["control"] as? String)
+        append(parts.joined(separator: "  ") + summary, local: identity(value["local_name"] as? String, uuid))
+    }
+}

@@ -28,9 +28,17 @@ private extension SettingsPane {
         }
     }
 
+    var symbolSize: CGFloat {
+        switch self {
+        case .general: 13
+        case .devices, .developer: 11
+        case .help, .transfers: 12
+        }
+    }
+
     var icon: some View {
         Image(systemName: symbol)
-            .font(.system(size: self == .devices ? 11 : 12, weight: .semibold))
+            .font(.system(size: symbolSize, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 20, height: 20)
             .background(LinearGradient(colors: [tint.opacity(0.73), tint], startPoint: .top, endPoint: .bottom),
@@ -527,7 +535,14 @@ struct SettingsView: View {
 
     private var developer: some View {
         group(.developerMode, heading: false) {
-            Toggle(isOn: $developerMode) {
+            Toggle(isOn: Binding(get: { developerMode }, set: { enabled in
+                if !enabled {
+                    model.stopDeveloperTrace()
+                    model.developerTrace.clear()
+                    model.developerTrace.includeLocal = false
+                }
+                developerMode = enabled
+            })) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(SettingsSection.developerMode.title)
                     hint(L("Show build details, transfer status and diagnostic tools.",
@@ -535,6 +550,8 @@ struct SettingsView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.toggleStyle(.switch).controlSize(.small)
             if developerMode {
+                Divider()
+                DeveloperTraceView(model: model, trace: model.developerTrace)
                 Divider()
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                     statusRow(L("Build", "构建版本"), applicationDisplayVersion + " (" + build + ")")
@@ -593,6 +610,73 @@ struct SettingsView: View {
                 Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
                 Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
             }.font(.callout)
+        }
+    }
+}
+
+private struct DeveloperTraceView: View {
+    let model: AppModel
+    @ObservedObject var trace: DeveloperTrace
+    @State private var saveError = false
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "anDrop-Trace.txt"
+        let report = trace.report
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            do { try report.write(to: url, atomically: true, encoding: .utf8) }
+            catch { saveError = true }
+        }
+    }
+
+    var body: some View {
+        let recording = trace.session != nil
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L("Discovery & Transfer Log", "发现与传输日志")).font(.headline)
+                Spacer()
+                if recording {
+                    Label(L("Recording", "记录中"), systemImage: "record.circle").foregroundStyle(.red)
+                }
+                Button(recording ? L("Stop", "停止记录") : L("Start Recording", "开始记录")) {
+                    if recording { model.stopDeveloperTrace() } else { model.startDeveloperTrace() }
+                }
+            }
+            Text(L("Tracks Bluetooth, LAN and transfers. Open the recipient picker for nearby devices. Recording stops after 10 minutes or when Settings closes. Only the last 500 events are kept.",
+                   "记录蓝牙、局域网和传输事件。打开接收设备选择窗口可查看附近设备。10 分钟后或关闭设置时自动停止，仅保留最近 500 条记录。"))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(L("Show device names and Bluetooth UUIDs locally", "在本机显示设备名称和蓝牙 UUID"),
+                   isOn: $trace.includeLocal)
+                .toggleStyle(.checkbox).disabled(recording)
+            if !trace.entries.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 7) {
+                        ForEach(trace.entries.reversed()) { item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: item.line)
+                                if trace.includeLocal, let label = item.local {
+                                    Text(verbatim: label).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                }
+                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                .frame(height: 164)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+                HStack {
+                    Button(L("Clear", "清除")) { trace.clear() }
+                    Spacer()
+                    Button(L("Export Redacted Log…", "导出脱敏日志…"), action: export)
+                }
+                Text(L("Exports omit names, device IDs and payloads. Hex shows protocol markers and flags only.",
+                       "导出时移除名称、设备标识和原始内容。十六进制仅显示协议标记和标志位。"))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .alert(L("Could not save the log.", "无法保存日志。"), isPresented: $saveError) {
+            Button(L("OK", "好"), role: .cancel) {}
         }
     }
 }

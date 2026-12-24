@@ -83,7 +83,7 @@ class OutgoingSelectionTests(unittest.TestCase):
                 'UserDefaults.standard', 'selectionTestDefaults'))
             sources = ['AppUpdates.swift', 'FileAccess.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
-                       'Diagnostics.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
+                       'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']
             compiled = subprocess.run([
                 'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor',
