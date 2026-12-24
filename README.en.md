@@ -84,14 +84,16 @@ Sends to different devices can run concurrently. Receiving remains exclusive. Co
 
 ### Settings
 
-Click the paper plane in the menu bar and choose **Settings…**. Select a pane below to see a screenshot with sample data.
+Click the paper plane in the menu bar and choose **Settings…**. Press **⌘F** to search in English or Chinese, then select a result to jump to that setting. Use the arrows next to the page title to go back or forward.
+
+Select a pane below to see a screenshot with sample data.
 
 | Pane | Settings |
 | --- | --- |
-| [General](docs/images/settings-en.png) | Language, Open at Login, Finder Share menu and notifications |
+| [General](docs/images/settings-en.png) | Update checks and installation, Finder Share menu, language, Open at Login and notifications |
 | [Transfers](docs/images/settings-transfers-en.png) | Receive scope, automatic acceptance, save folder, Photos import and clearing history |
 | [Devices](docs/images/settings-devices-en.png) | Sharing name, trusted devices and hidden devices |
-| [About](docs/images/settings-about-en.png) | Version, [device compatibility](docs/compatibility.en.md), [compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa), updates, diagnostics, bug reports, privacy policy, license and GitHub repository |
+| [Help](docs/images/settings-help-en.png) | [Device compatibility](docs/compatibility.en.md), [compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa), diagnostics, bug reports, version, privacy policy, license and GitHub repository |
 
 **Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
@@ -113,7 +115,7 @@ Huawei devices can also be added: after updating, receive a file in Everyone mod
 
 **Automatic checks and automatic installation are enabled by default.** anDrop checks GitHub Releases at launch and periodically afterward. Once an update is downloaded and its signatures are verified, anDrop installs it and restarts automatically, and a notification tells you which version was installed. Checks and restarts wait until transfers finish. With automatic installation off, a notification tells you when a new version is available.
 
-Disable automatic checks or installation in Settings → About → Updates, or check manually from the menu bar. Updating needs access to GitHub; file sharing does not use a cloud service.
+Disable automatic checks or installation in Settings → General, or check manually from the menu bar. Updating needs access to GitHub; file sharing does not use a cloud service.
 
 ## Common questions
 
@@ -131,7 +133,7 @@ Names and privacy: local device aliases allow **40 characters** and do not renam
 
 ## Logs and bug reports
 
-After a transfer fails, choose **Show Logs** in its notification, or open **Settings → About → Diagnostics & Bug Report…**. Preview the report, reveal it in Finder, or choose **Report a Bug…** to compose an email to `support@takeruf.com` with the log attached. Add reproduction steps and the other device’s model and OS version, then review and send it yourself. anDrop does not send reports automatically. If composing mail fails, attach the log manually.
+After a transfer fails, choose **Show Logs** in its notification, or open **Settings → Help → Diagnostics & Bug Report…**. Preview the report, reveal it in Finder, or choose **Report a Bug…** to compose an email to `support@takeruf.com` with the log attached. Add reproduction steps and the other device’s model and OS version, then review and send it yourself. anDrop does not send reports automatically. If composing mail fails, attach the log manually.
 
 Reports contain transfer stages, error codes, file types and count, device manufacturer and type, Mac/anDrop versions, and names and identifiers of Mac apps running when the transfer started and failed. They exclude file names, contents, device names, network addresses and credentials. Logs stay on this Mac, retaining up to 300 recent events, 20 failure snapshots and 10 exported reports. Older failures may have no detailed log. See [diagnostic fields and limitations](docs/diagnostics.en.md) for developers.
 
