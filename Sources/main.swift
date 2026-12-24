@@ -102,7 +102,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
-    @Published var settingsNavigation = SettingsNavigation()
+    @Published var settingsNavigation = SettingsNavigation() {
+        didSet { window?.title = settingsNavigation.pane.title }
+    }
     @Published var settingsSearchRequest = 0
     var settingsPane: SettingsPane {
         get { settingsNavigation.pane }
@@ -594,16 +596,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func showSettings() {
         refreshFinderSharing()
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(origin: .zero, size: SettingsView.windowSize), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            w.titleVisibility = .hidden
-            w.titlebarAppearsTransparent = true
-            w.isMovableByWindowBackground = true
-            w.contentMinSize = SettingsView.minimumSize
-            w.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); w.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: SettingsView(model: self))
-            if #available(macOS 13, *) { host.sizingOptions = [] }
-            w.contentView = host
-            w.setContentSize(SettingsView.windowSize)
+            let w = SettingsView.makeWindow(model: self)
             w.center()
             window = w
         }
@@ -1227,8 +1220,17 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             appMenu.items.first(where: { $0.action == #selector(checkForUpdates) })?.title = L("Check for Updates…", "检查更新…")
             appMenu.items.last?.title = L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)")
         }
-        if let edit = NSApp.mainMenu?.items.last { edit.title = L("Edit", "编辑"); edit.submenu?.title = edit.title; edit.submenu?.items.first?.title = L("Copy", "拷贝"); edit.submenu?.items.last?.title = L("Paste", "粘贴") }
-        window?.title = L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"); recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
+        if let edit = NSApp.mainMenu?.items.last {
+            edit.title = L("Edit", "编辑")
+            edit.submenu?.title = edit.title
+            let items = edit.submenu?.items ?? []
+            items.first { $0.action == #selector(NSText.copy(_:)) }?.title = L("Copy", "拷贝")
+            items.first { $0.action == #selector(NSText.paste(_:)) }?.title = L("Paste", "粘贴")
+            items.first { $0.action == #selector(searchSettings) }?.title = L("Search Settings", "搜索设置")
+        }
+        window?.title = settingsPane.title
+        window?.setAccessibilityTitle(L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"))
+        recipientPanel?.title = L("Choose a Recipient", "选择接收设备")
     }
     @available(macOS 13, *)
     func changeLogin(_ value: Bool) {

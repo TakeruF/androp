@@ -4,11 +4,14 @@
 import AppKit
 import SwiftUI
 
-private extension SettingsPane {
+extension SettingsPane {
     var title: String { L(titles.en, titles.zh) }
+}
+
+private extension SettingsPane {
     var symbol: String {
         switch self {
-        case .general: "gearshape.fill"
+        case .general: "gear"
         case .transfers: "arrow.up.arrow.down"
         case .devices: "laptopcomputer.and.iphone"
         case .help: "questionmark"
@@ -64,7 +67,6 @@ struct SettingsView: View {
     @State private var managingHiddenDevices = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     static let minimumSize = NSSize(width: 660, height: 396)
     static var windowSize: NSSize {
@@ -79,29 +81,63 @@ struct SettingsView: View {
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
+    static func makeWindow(model: AppModel) -> NSWindow {
+        let host = NSHostingController(rootView: SettingsView(model: model))
+        if #available(macOS 13, *) { host.sizingOptions = [] }
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+        window.title = model.settingsPane.title
+        window.setAccessibilityTitle(L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"))
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = minimumSize
+        window.setContentSize(windowSize)
+        return window
+    }
+
+    private var navigation: AnyView {
+        if #available(macOS 14, *) {
+            return AnyView(NavigationSplitView(columnVisibility: .constant(.all)) {
+                sidebar
+                    .navigationSplitViewColumnWidth(210)
+                    .toolbar(removing: .sidebarToggle)
+            } detail: {
+                page
+            })
+        }
+        return AnyView(NavigationView {
             sidebar
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                toolbar
-                if let request = model.transfers.first(where: { $0.state == "request" }) {
-                    incomingRequest(request)
-                    Divider()
-                }
-                detail
+            page
+        })
+    }
+
+    var body: some View {
+        navigation
+            .task(id: model.settingsSearchRequest) {
+                if model.settingsSearchRequest > 0 { searching = true }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .sheet(isPresented: $editingSharingName) { SharingNameView(model: model) }
+            .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
+            .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
+            .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
+    }
+
+    private var page: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let request = model.transfers.first(where: { $0.state == "request" }) {
+                incomingRequest(request)
+                Divider()
+            }
+            detail
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .ignoresSafeArea(.container, edges: .top)
-        .task(id: model.settingsSearchRequest) {
-            if model.settingsSearchRequest > 0 { searching = true }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                history(true)
+                history(false)
+            }
         }
-        .sheet(isPresented: $editingSharingName) { SharingNameView(model: model) }
-        .sheet(isPresented: $managingTrustedDevices) { TrustedDevicesView(model: model) }
-        .sheet(isPresented: $managingHiddenDevices) { HiddenDevicesView(model: model) }
-        .sheet(isPresented: $model.showingDiagnostics) { DiagnosticsView(model: model) }
     }
 
     private var detail: some View {
@@ -147,31 +183,11 @@ struct SettingsView: View {
             target = nil
             if back { model.settingsNavigation.back() } else { model.settingsNavigation.forward() }
         } label: {
-            Image(systemName: back ? "chevron.backward" : "chevron.forward")
-                .font(.system(size: 15, weight: .medium))
-                .frame(width: 35, height: 33).contentShape(Rectangle())
+            Label(label, systemImage: back ? "chevron.backward" : "chevron.forward")
         }
-        .buttonStyle(.plain)
         .keyboardShortcut(back ? "[" : "]", modifiers: .command)
         .disabled(back ? !model.settingsNavigation.canGoBack : !model.settingsNavigation.canGoForward)
-        .accessibilityLabel(label).help(label)
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 0) {
-                history(true)
-                Rectangle().fill(.primary.opacity(0.22)).frame(width: 1, height: 19)
-                history(false)
-            }
-            .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
-            .overlay(Capsule().strokeBorder(.primary.opacity(contrast == .increased ? 0.4 : 0.14)))
-            .shadow(color: .black.opacity(0.04), radius: 3, y: 1)
-            Text(model.settingsPane.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 54)
+        .help(label)
     }
 
     private var searchField: some View {
@@ -200,7 +216,7 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            searchField.padding(.top, 64).padding(.bottom, 12)
+            searchField.padding(.top, 10).padding(.bottom, 12)
             ScrollView {
                 if filtering {
                     searchResults
@@ -211,11 +227,7 @@ struct SettingsView: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(width: 210)
-        .background {
-            if reduceTransparency { Color(nsColor: .controlBackgroundColor) }
-            else { Rectangle().fill(.regularMaterial) }
-        }
+        .frame(minWidth: 210, idealWidth: 210, maxWidth: 210)
     }
 
     private var appStatus: some View {
