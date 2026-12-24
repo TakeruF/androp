@@ -25,8 +25,8 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     def test_mac_advertisement_keeps_guest_wlan_fields(self):
         name = '测试 Mac'.encode()
         txt = advertisement(bytes.fromhex('1234abcd'), 5000, name)
-        # NetBus type 14 selects the Mac icon. Keep the 1.4.0 guest layout.
-        data = bytes.fromhex('0000 0e 1234abcd 010180 02') + bytes([len(name)]) + name
+        # Keep the NetBus type used by the working 1.4.0 guest layout.
+        data = bytes.fromhex('0000 15 1234abcd 010180 02') + bytes([len(name)]) + name
         data += bytes.fromhex('0a03011388')
         row = b'AppData=' + base64.b64encode(data)
         self.assertEqual(txt, bytes([len(row)]) + row + b'\x0eMediumType=128\x04CH=0')
@@ -59,7 +59,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                         await phone.open_service('local.test', bytes(32), lambda _: None)
                     await requests.put(phone.logical(3, 4, message((1, 0))))
                 sync, = sync_replies
-                self.assertEqual(fields(sync[2]), {2: b'1234ABCD', 5: 14, 6: b'Lab'})
+                self.assertEqual(fields(sync[2]), {2: b'1234ABCD', 5: 21, 6: b'Lab'})
                 self.assertEqual(sync[3], 128)
                 self.assertEqual(stages[-1], 'express')
 
