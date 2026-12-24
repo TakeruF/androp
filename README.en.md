@@ -94,7 +94,9 @@ Select a pane below to see a screenshot with sample data.
 | [Transfers](docs/images/settings-transfers-en.png) | Receive scope, automatic acceptance, save folder, Photos import and clearing history |
 | [Devices](docs/images/settings-devices-en.png) | Sharing name, trusted devices and hidden devices |
 | [Help](docs/images/settings-help-en.png) | [Device compatibility](docs/compatibility.en.md), [compatibility survey (Chinese)](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa), diagnostics, bug reports, version, privacy policy, license and GitHub repository |
-| [Developer](docs/images/settings-developer-en.png) | Turn on Developer Mode to view the build, engine status and transfer counts, or open a diagnostic report. Off by default. |
+| [Developer](docs/images/settings-developer-en.png) | Build, transfer engine status, discovery and transfer log, diagnostics. Off by default. |
+
+To trace a problem, enable **Developer Mode**, optionally select **Show device names and Bluetooth UUIDs locally**, then click **Start Recording**. Open the recipient picker to observe discovery, or reproduce an incoming transfer. Click **Stop** and **Export Redacted Log…** to save the timeline. The log covers events visible to anDrop. P, C and T identify peripherals, centrals and transfers within the session. Hex values show known markers and flags. They do not represent a full radio capture.
 
 **Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
