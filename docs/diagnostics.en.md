@@ -6,6 +6,12 @@ Introduced in development1.0.1/10006 and first publicly released with 1.1.0. Fai
 
 ## Fields and collection boundaries
 
+### Full diagnostics
+
+With **Enable All Diagnostics** on, the same JSON file includes a `developer` section. `trace` holds the current recording, including captured device names and Bluetooth UUIDs, with relative times. `devices` lists the observed identities. `stages` uses recorded events for the selected transfer. `environment` covers the Mac, engine, advertising, Bluetooth and Wi-Fi power state. When available, `failure` includes the environment at failure, up to 150 events through the failure and the next 50 events within 10 seconds. Stopping early or previewing immediately may shorten that window. The timeline covers application events and excludes raw packets and file contents.
+
+### Standard fields
+
 - appVersion/macOS/architecture describe the app and Mac at export.
 - events contain time, direction, state, phase, allowed error/exception types and errno, never arbitrary raw error text or protocol messages.
 - Receive network offers retain only `networkMode` (`lan` / `direct`) and the transfer identifier; connection attempts retain a bounded `attempt` (1–4). When a connection error has no numeric errno, `connectionIssue` may distinguish `local_address_family_mismatch`, `multiple_socket_errors`, `interface_unavailable` or `errno_unavailable`. These are fixed diagnostic classifications, not proof of a particular network or app causing the failure. Addresses, interface names and raw exception text are omitted. Before the initial WebSocket is established, an unclassified plain socket error wrapped in `ClientConnectorError` with no errno also receives the existing bounded retry (up to four attempts within ten seconds). Known address-family/interface errors, aggregate socket errors, permissions, TLS/certificate failures and HTTP rejection remain fatal. Established transfers are never replayed.
@@ -18,7 +24,7 @@ Introduced in development1.0.1/10006 and first publicly released with 1.1.0. Fai
 - peerBrand/peerKind are protocol-provided manufacturer and phone/tablet category, or unknown.
 - **peerOS is always not_provided_by_protocol**: current transfer traffic does not supply Android/ColorOS versions. A protocol version is not an OS version. User mail asks for receiver OS/version if known; Settings does not expose this implementation detail.
 - appsAtStart/appsAtFailure sample NSWorkspace application names and bundle IDs at first observed transfer/failure. Prohibited activation-policy background processes are excluded. This is not a full process list and contains no command lines, executable paths or window titles. Duplicate name/ID pairs are removed, maximum200. If failure is the first observation, both samples may coincide.
-- selectedTransfer is a random transfer identifier, not device identity. Reports omit trust identifiers, device names, filenames/contents, network addresses and keys. Failure snapshots may contain nearby filtered events from other transfers, without their device/app context.
+- selectedTransfer is a random transfer identifier, not device identity. Standard reports omit trust identifiers, device names, filenames/contents, network addresses and keys. Failure snapshots may contain nearby filtered events from other transfers, without their device/app context.
 
 Only newly structured diagnostics are exported, never old raw status/last-transfer/last-protocol files. Retention:300 events,20 failure snapshots,10 exports; directory0700/files0600 at anDrop/Diagnostics under user Application Support. Clearing transfer history does not clear diagnostics; manage files through the diagnostic Finder entry. Older failures may lack logs, explicitly marked detailedLogAvailable.
 

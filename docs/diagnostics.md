@@ -6,6 +6,12 @@
 
 ## 字段与采集边界
 
+### 完整诊断
+
+打开**一键开启全部诊断**后，同一个 JSON 附件将包含 `developer` 字段。`trace` 保留本次记录的事件、相对时间、设备名称和蓝牙 UUID，`devices` 汇总设备信息。`stages` 来自所选任务的实际记录，`environment` 包含 Mac、引擎、蓝牙广播、蓝牙和 Wi-Fi 开关状态。如有 `failure`，它包含失败时的环境、截至失败时最多 150 条事件及之后 10 秒内最多 50 条事件。提前停止记录或立即预览时，后续事件可能较少。记录仅涵盖应用可见的事件，不包含原始数据包或文件内容。
+
+### 常规字段
+
 - `appVersion`、`macOS`、`architecture`：生成报告时的应用版本、Mac 系统版本与架构。
 - `events`：时间、传输方向、状态、阶段、允许的错误代码／异常类型及 errno。未导出任意原始错误文本或协议消息。
 - 接收网络协商仅保留 `networkMode`（`lan`／`direct`）及本次传输标识；连接尝试保留有界的 `attempt`（1–4）。连接错误缺少数字 errno 时，`connectionIssue` 可区分 `local_address_family_mismatch`、`multiple_socket_errors`、`interface_unavailable` 或 `errno_unavailable`。这些是固定诊断分类，不代表已确认某个网络或应用导致失败；不记录地址、网络接口名称或原始异常文本。初始 WebSocket 建立前，若 `ClientConnectorError` 包装的是缺少 errno 且无法分类的普通套接字错误，也使用已有的有界重试（十秒内最多四次）。已识别的地址族／接口错误、聚合套接字错误、权限、TLS／证书错误和 HTTP 拒绝仍立即失败；不会重放已建立的传输。
@@ -18,7 +24,7 @@
 - `peerBrand`、`peerKind`：协议提供的厂商与手机／平板分类；没有数据时为 `unknown`。
 - **`peerOS` 固定为 `not_provided_by_protocol`**：当前互传通信没有提供对方 Android／ColorOS 等系统的版本。协议版本不是系统版本，不可用于推断。面向用户的邮件模板请求填写“接收端系统及版本（如知道请填写）”，不在设置说明中展示此实现限制。
 - `appsAtStart`、`appsAtFailure`：宿主首次观察到本次传输及失败时，Mac 上运行的应用名称和 bundle ID。使用 NSWorkspace 的应用列表，排除 activationPolicy 为 prohibited 的后台进程；这不是完整进程清单，不含命令行、可执行路径或窗口标题。同名同标识去重，最多 200 项。若首次观察就是失败，两个采样时点可能一致。
-- `selectedTransfer`：单次传输的随机标识，不是设备身份。报告不含信任标识、设备名称、文件名／内容、网络地址或密钥。失败快照也可能包含附近时间其他传输的已过滤事件，但不包含它们的设备信息或应用采样。
+- `selectedTransfer`：单次传输的随机标识，不是设备身份。普通报告不含信任标识、设备名称、文件名／内容、网络地址或密钥。失败快照也可能包含附近时间其他传输的已过滤事件，但不包含它们的设备信息或应用采样。
 
 应用仅导出新建的结构化诊断报告，不附加旧的 status／last-transfer／last-protocol 原始文件。保留最近 300 条事件、20 次失败快照与 10 份导出报告；目录权限 0700、报告文件权限 0600。文件位于用户 Application Support 下的 anDrop/Diagnostics。清除传输历史不会清除诊断目录；可从诊断界面的访达入口自行管理。更早或旧版本的失败可能没有日志，`detailedLogAvailable` 会明确标记。
 

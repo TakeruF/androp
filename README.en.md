@@ -98,6 +98,8 @@ Select a pane below to see a screenshot with sample data.
 
 To trace a problem, enable **Developer Mode**, optionally select **Show device names and Bluetooth UUIDs locally**, then click **Start Recording**. Open the recipient picker to observe discovery, or reproduce an incoming transfer. Click **Stop** and **Export Redacted Log…** to save the timeline. The log covers events visible to anDrop. P, C and T identify peripherals, centrals and transfers within the session. Hex values show known markers and flags. They do not represent a full radio capture.
 
+For a full report, select **Developer → Enable All Diagnostics** before reproducing the issue. This starts a new recording. **Preview Report & Email…** shows the recorded stages, devices, environment and complete JSON attachment. It includes nearby device names and Bluetooth UUIDs. Review the file before sending the draft. The separate **Export Redacted Log…** action still removes names and device IDs.
+
 **Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
 ## Receive scope and trusted devices
@@ -138,7 +140,7 @@ Names and privacy: local device aliases allow **40 characters** and do not renam
 
 After a transfer fails, choose **Show Logs** in its notification, or open **Settings → Help → Diagnostics & Bug Report…**. Preview the report, reveal it in Finder, or choose **Report a Bug…** to compose an email to `support@takeruf.com` with the log attached. Add reproduction steps and the other device’s model and OS version, then review and send it yourself. anDrop does not send reports automatically. If composing mail fails, attach the log manually.
 
-Reports contain transfer stages, error codes, file types and count, device manufacturer and type, Mac/anDrop versions, and names and identifiers of Mac apps running when the transfer started and failed. They exclude file names, contents, device names, network addresses and credentials. Logs stay on this Mac, retaining up to 300 recent events, 20 failure snapshots and 10 exported reports. Older failures may have no detailed log. See [diagnostic fields and limitations](docs/diagnostics.en.md) for developers.
+Standard reports contain transfer stages, error codes, file types and count, device manufacturer and type, Mac/anDrop versions, and names and identifiers of Mac apps running when the transfer started and failed. They exclude file names, contents, device names, network addresses and credentials. Logs stay on this Mac, retaining up to 300 recent events, 20 failure snapshots and 10 exported reports. Older failures may have no detailed log. See [diagnostic fields and limitations](docs/diagnostics.en.md) for developers.
 
 ## Which devices work?
 
