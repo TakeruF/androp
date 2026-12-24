@@ -15,6 +15,7 @@ private extension SettingsPane {
         case .transfers: "arrow.up.arrow.down"
         case .devices: "laptopcomputer.and.iphone"
         case .help: "questionmark"
+        case .developer: "hammer.fill"
         }
     }
     var tint: Color {
@@ -23,6 +24,7 @@ private extension SettingsPane {
         case .transfers: .blue
         case .devices: .purple
         case .help: .teal
+        case .developer: Color(nsColor: .systemGray)
         }
     }
 
@@ -60,6 +62,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @FocusState private var focusedPane: SettingsPane?
     @FocusState private var searching: Bool
+    @AppStorage("developerMode") private var developerMode = false
     @State private var query = ""
     @State private var target: SettingsSection?
     @State private var editingSharingName = false
@@ -150,6 +153,7 @@ struct SettingsView: View {
                     case .transfers: transfers
                     case .devices: devices
                     case .help: help
+                    case .developer: developer
                     }
                 }
                 .frame(maxWidth: 660, alignment: .leading)
@@ -263,7 +267,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focused($focusedPane, equals: pane)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .padding(.top, pane == .help ? 12 : 0)
+                .padding(.top, pane == .developer ? 12 : 0)
             }
         }
         .onMoveCommand { direction in
@@ -519,6 +523,39 @@ struct SettingsView: View {
             hint(L("Hiding a device removes it from the recipient list. Your receiving rules stay the same.",
                    "隐藏设备后，它不会出现在发送候选列表中。接收规则保持不变。"))
         }
+    }
+
+    private var developer: some View {
+        group(.developerMode, heading: false) {
+            Toggle(isOn: $developerMode) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(SettingsSection.developerMode.title)
+                    hint(L("Show build details, transfer status and diagnostic tools.",
+                           "显示构建信息、传输状态和诊断工具。"))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).controlSize(.small)
+            if developerMode {
+                Divider()
+                if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                    statusRow(L("Build", "构建版本"), applicationDisplayVersion + " (" + build + ")")
+                }
+                statusRow(L("Transfer engine", "传输引擎"),
+                          model.engineReady ? L("Running", "运行中") : L("Not ready", "未就绪"))
+                statusRow(L("Active transfers", "进行中的传输"), String(model.transfers.filter { $0.active }.count))
+                statusRow(L("Failed transfers in history", "历史记录中的失败次数"),
+                          String(model.transfers.filter { $0.state == "failed" }.count))
+                Divider()
+                Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+            }
+        }
+    }
+
+    private func statusRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value).foregroundStyle(.secondary).monospacedDigit()
+        }.accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var help: some View {

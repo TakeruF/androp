@@ -16,6 +16,14 @@ struct SettingsNavigationTests {
         #expect(updateCheckTimeLabel(checkedAt: checked, now: later, chinese: false).contains("ago"))
     }
 
+    @Test func developerPaneIsLastAndSearchable() {
+        #expect(SettingsPane.allCases.last == .developer)
+        #expect(SettingsSection.developerMode.pane == .developer)
+        for term in ["developer mode", "开发者", "调试", "engine"] {
+            #expect(SettingsSection.matches(term, updatesAvailable: false) == [.developerMode])
+        }
+    }
+
     @Test func navigationKeepsHistoryOnlyWhenChangingPages() {
         var nav = SettingsNavigation()
         nav.back()
