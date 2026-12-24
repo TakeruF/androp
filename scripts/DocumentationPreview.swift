@@ -15,6 +15,11 @@
         window.setContentSize(host.fittingSize)
         host.layoutSubtreeIfNeeded()
     }
+    try renderView(host, to: url)
+    window.contentView = nil
+}
+
+@MainActor func renderView(_ host: NSView, to url: URL) throws {
     let size = host.bounds.size
     guard size.width > 0, size.height > 0,
           let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
@@ -25,7 +30,6 @@
     bitmap.size = size
     host.displayIfNeeded()
     host.cacheDisplay(in: host.bounds, to: bitmap)
-    window.contentView = nil
     guard let png = bitmap.representation(using: .png, properties: [:]) else {
         throw CocoaError(.fileWriteUnknown)
     }
@@ -81,7 +85,13 @@ for language in ["zh", "en"] {
     for pane in SettingsPane.allCases {
         model.settingsPane = pane
         let name = pane == .general ? "settings" : "settings-\(pane.rawValue)"
-        try renderDocumentation(SettingsView(model: model).frame(width: SettingsView.windowSize.width, height: SettingsView.windowSize.height), to: imageDirectory.appendingPathComponent("\(name)-\(language).png"))
+        // The navigation controls live in the native window toolbar, outside the hosting view.
+        let window = SettingsView.makeWindow(model: model)
+        window.appearance = NSAppearance(named: .darkAqua)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        guard let frame = window.contentView?.superview else { throw CocoaError(.fileWriteUnknown) }
+        try renderView(frame, to: imageDirectory.appendingPathComponent("\(name)-\(language).png"))
+        window.close()
     }
     model.transfers = [
         Transfer(id: "mock-received", direction: "receive", peer: names[0], state: "complete", deviceIdentifier: "sender:" + String(repeating: "a", count: 64), deviceKind: "phone", deviceBrand: "OPPO"),
