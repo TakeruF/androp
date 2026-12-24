@@ -49,7 +49,7 @@ for language in ["zh", "en"] {
             RememberedDevice(id: "sender:" + String(repeating: "a", count: 64), name: language == "zh" ? "工作手机" : "Work phone", kind: "phone", brand: "OPPO"),
             RememberedDevice(id: "sender:" + String(repeating: "b", count: 64), name: language == "zh" ? "旅行平板" : "Travel tablet", kind: "tablet", brand: "OPPO"),
         ]), "rememberedDevices": Data(), "customSharingName": "", "peerAliases": [String: String](),
-        "receivedDeviceNames": Data(), "hiddenRecipients": try JSONEncoder().encode(HiddenDevices()),
+        "hiddenRecipients": try JSONEncoder().encode(HiddenDevices()),
         "destination": "~/Downloads", "enabled": true,
     ], forName: UserDefaults.argumentDomain)
     let model = AppModel()

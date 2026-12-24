@@ -105,8 +105,6 @@ Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings → 
 
 In **Settings → Devices → Trusted Devices → Manage…**, add devices from successful incoming transfers even when they are offline. New devices must first send a file to this Mac in Everyone mode. Rows show manufacturer artwork, a phone/tablet badge and a device name. Local identifier suffixes distinguish identical names. Remove trust or forget a device at any time.
 
-A device can use different IDs for sending and receiving. Click the pencil beside the device, check its code and last receipt time, then choose a saved recipient name or enter a separate name. Linked names follow future changes in the recipient picker. Naming a device leaves its trust settings unchanged.
-
 <img src="docs/images/trusted-en.png" alt="Mock trusted-device management with manufacturer artwork and add, remove and forget controls" width="600">
 
 The filter stores a hash of the protocol sender ID, so rotating Bluetooth addresses do not remove trust. Names and accounts do not authorize receipt. This is a self-reported ID, not cryptographic pairing or authenticated identity. After the control connection supplies the ID, unlisted senders are rejected before approval and before downloading files. Listed senders are accepted automatically when the setting is on; otherwise they require approval. Removing trust does not interrupt an already accepted transfer. Old UUID-only entries require one incoming transfer in Everyone mode and enrollment of the new record; matching a display name is not a safe migration.

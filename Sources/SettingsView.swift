@@ -479,8 +479,6 @@ struct SettingsView: View {
         group(.trusted, heading: false) {
             let peers = model.trustedDevices.map(\.peer)
             let visiblePeers = peers.prefix(10)
-            let aliases = model.receivedAliases
-            let chinese = appLanguage() == "zh"
             HStack {
                 Text(SettingsSection.trusted.title).font(.headline)
                 Text("\(peers.count)").foregroundStyle(.secondary)
@@ -495,14 +493,12 @@ struct SettingsView: View {
                     Divider()
                     HStack(spacing: 8) {
                         RecipientAvatar(peer: peer).scaleEffect(0.5).frame(width: 36, height: 36)
-                        let title = peer.title(aliases: aliases, chinese: chinese)
-                        Text(title).lineLimit(2).help(title)
-                        if peer.isAmbiguous(among: peers, aliases: aliases, chinese: chinese) {
+                        Text(model.peerTitle(peer)).lineLimit(2)
+                            .help(model.peerTitle(peer))
+                        if peer.isAmbiguous(among: peers, aliases: model.peerAliases, chinese: appLanguage() == "zh") {
                             Text(peer.distinguishingCode(among: peers))
                                 .font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        ReceivedDeviceNameButton(model: model, peer: peer)
                     }
                 }
                 if peers.count > visiblePeers.count {
@@ -561,126 +557,6 @@ struct SettingsView: View {
                 Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
             }.font(.callout)
         }
-    }
-}
-
-// Both the settings preview and the management sheet use the same editor.
-struct ReceivedDeviceNameButton: View {
-    @ObservedObject var model: AppModel
-    let peer: Peer
-    @State private var editing = false
-
-    var body: some View {
-        Button { editing = true } label: { Image(systemName: "pencil") }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(L("Rename Device…", "重命名设备…"))
-            .accessibilityValue(peer.title(aliases: model.receivedAliases, chinese: appLanguage() == "zh"))
-            .sheet(isPresented: $editing) {
-                ReceivedDeviceNameEditor(model: model, peer: peer)
-            }
-    }
-}
-
-private struct ReceivedDeviceNameEditor: View {
-    @ObservedObject var model: AppModel
-    let peer: Peer
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft = ""
-    @State private var sourceKey = ""
-    @State private var invalid = false
-
-    init(model: AppModel, peer: Peer) {
-        self.model = model
-        self.peer = peer
-        switch model.receivedDeviceNames[peer.aliasKey] {
-        case .recipient(let key): _sourceKey = State(initialValue: key)
-        case .custom(let name): _draft = State(initialValue: name)
-        case nil: break
-        }
-    }
-
-    private var lastReceived: Date? {
-        model.transfers.first {
-            $0.direction == "receive" && $0.state == "complete" && $0.deviceIdentifier == peer.id
-        }?.date
-    }
-
-    private var sources: [String] {
-        let used = Set(model.receivedDeviceNames.compactMap { key, value -> String? in
-            if key != peer.aliasKey, case .recipient(let source) = value { return source }
-            return nil
-        })
-        return model.peerAliases.keys.filter { !used.contains($0) }.sorted {
-            let lhs = model.peerAliases[$0] ?? "", rhs = model.peerAliases[$1] ?? ""
-            return lhs == rhs ? $0 < $1 : lhs.localizedStandardCompare(rhs) == .orderedAscending
-        }
-    }
-
-    private func label(_ key: String) -> String {
-        let name = model.peerAliases[key] ?? ""
-        if model.peerAliases.contains(where: { $0.key != key && $0.value == name }) {
-            return name + " · " + key.prefix(6).uppercased()
-        }
-        return name
-    }
-
-    private func save() {
-        if model.saveReceivedName(draft, recipientKey: sourceKey.isEmpty ? nil : sourceKey, for: peer) {
-            dismiss()
-        } else {
-            invalid = true
-        }
-    }
-
-    var body: some View {
-        let chinese = appLanguage() == "zh"
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("Name on This Mac", "在此 Mac 上的名称")).font(.headline)
-            HStack(spacing: 10) {
-                RecipientAvatar(peer: peer).scaleEffect(0.64).frame(width: 44, height: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(peer.title(aliases: [:], chinese: chinese)).lineLimit(2)
-                        Text(peer.distinguishingCode(among: model.trustedDevices.map(\.peer)))
-                            .font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                    if let date = lastReceived {
-                        let time = date.formatted(Date.FormatStyle(date: .numeric, time: .shortened)
-                            .locale(Locale(identifier: chinese ? "zh-Hans" : "en")))
-                        Text(L("Last received \(time)", "上次接收 \(time)")).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if !sources.isEmpty {
-                Picker(L("Display name", "显示名称"), selection: $sourceKey) {
-                    Text(L("Custom name", "单独命名")).tag("")
-                    Divider()
-                    ForEach(sources, id: \.self) { key in
-                        Text(L("Use recipient name “\(label(key))”", "跟随发送对象“\(label(key))”")).tag(key)
-                    }
-                }
-            }
-            if sourceKey.isEmpty {
-                TextField(peer.title(aliases: [:], chinese: chinese), text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel(L("Device name", "设备名称"))
-                    .onSubmit(save)
-            }
-            Text(sourceKey.isEmpty
-                 ? L("Up to 40 characters. Leave blank to use the original name.", "最多 40 个字符。留空可恢复原名。")
-                 : L("Renaming the recipient will also update this name. Trust settings stay the same.",
-                     "修改发送对象的名称后，这里的名称会同步更新。信任设置保持不变。"))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if invalid {
-                Text(L("Check the name or select a different recipient.", "请检查名称或重新选择发送对象。"))
-                    .font(.caption).foregroundStyle(.red)
-            }
-            HStack {
-                Spacer()
-                Button(L("Cancel", "取消")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L("Save", "保存"), action: save).keyboardShortcut(.defaultAction)
-            }
-        }.padding(20).frame(width: 388)
     }
 }
 
