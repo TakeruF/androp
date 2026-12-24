@@ -3,6 +3,29 @@
 // Appended to a disposable production-host copy by test_outgoing_selection.py.
 
 extension AppModel {
+    func exerciseFailureTrace() {
+        let send = UUID().uuidString, receive = UUID().uuidString
+        transfers = [Transfer(id: send, direction: "send"), Transfer(id: receive, direction: "receive")]
+        developerTrace.start()
+        failInterruptedTransfers(code: 15)
+        precondition(developerTrace.session == nil)
+        let lines = developerTrace.entries.map(\.line)
+        precondition(lines.filter { $0.contains("engine_stopped") }.count == 2)
+        precondition(lines.filter { $0.contains("transfer  send  failed") }.count == 1)
+        precondition(lines.filter { $0.contains("transfer  receive  failed") }.count == 1)
+        precondition(lines.last?.hasSuffix("STOP") == true)
+        developerTrace.start()
+        for direction in ["send", "receive"] {
+            for state in ["failed", "declined", "cancelled"] {
+                let id = UUID().uuidString
+                updateTransfer(["id": id, "direction": direction, "state": state, "detail": "private detail"])
+                precondition(developerTrace.entries.last?.line.hasSuffix(direction + "  " + state) == true)
+            }
+        }
+        precondition(!developerTrace.report.contains("private detail"))
+        developerTrace.stop()
+    }
+
     func exerciseOutgoingSelection() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -198,8 +221,12 @@ extension AppModel {
         // A failure to submit the command must also consume the attempted batch.
         outgoing = []; transfers = []; selectedFiles = []
         addFiles([first]); selectPeer(); input = nil
+        developerTrace.start()
         send(to: peer)
         precondition(outgoingTransfers.first?.state == "failed")
+        precondition(developerTrace.report.contains("T1  send_failed  commandDelivery"))
+        precondition(developerTrace.report.contains("T1  transfer  send  failed"))
+        developerTrace.stop()
         precondition(selectedFiles.isEmpty)
         precondition(recipientFiles == [first])
         addFiles([second])
@@ -344,4 +371,5 @@ let testApp = NSApplication.shared
 // The application delegate is never installed: no engine, Bluetooth or updater.
 defer { selectionTestDefaults.removePersistentDomain(forName: CommandLine.arguments[2]) }
 try AppModel().exerciseOutgoingSelection()
+AppModel().exerciseFailureTrace()
 print("Outgoing selection regression scenarios passed")

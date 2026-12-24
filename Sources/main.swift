@@ -773,6 +773,18 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func expirePeerUpdates() {
         if let lastPeerUpdate, DispatchTime.now() >= lastPeerUpdate + .seconds(6) { clearPeers() }
     }
+    private func failInterruptedTransfers(code: Int) {
+        developerTrace.radio(.engineStopped)
+        for transfer in transfers.filter(\.active) {
+            let failure: [String: Any] = ["event": "diagnostic", "transfer_id": transfer.id,
+                                         "detail": "engine_stopped", "errno": code]
+            developerTrace.engine(failure)
+            diagnostics.record(failure)
+            updateTransfer(["id": transfer.id, "state": "failed", "detail": L("The connection restarted. Please try again.", "连接已重新启动，请重试。")])
+        }
+        stopDeveloperTrace()
+    }
+
     private func startEngine() {
         clearPeers(); outputBuffer.removeAll()
         guard let resource = Bundle.main.resourceURL else { return }
@@ -802,13 +814,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             let code = proc.terminationStatus
             Task { @MainActor [weak self] in
                 guard let self, !self.terminating else { return }
-                self.developerTrace.radio(.engineStopped)
-                self.stopDeveloperTrace()
-                self.engineReady = false; self.clearPeers()
-                for transfer in self.transfers.filter(\.active) {
-                    self.diagnostics.record(["event": "diagnostic", "transfer_id": transfer.id, "detail": "engine_stopped", "errno": Int(code)])
-                    self.updateTransfer(["id": transfer.id, "state": "failed", "detail": L("The connection restarted. Please try again.", "连接已重新启动，请重试。")])
-                }
+                self.engineReady = false
+                self.failInterruptedTransfers(code: Int(code))
+                self.clearPeers()
                 self.error = L("Sharing service stopped (\(code))", "共享服务已停止（\(code)）")
                 self.saveHistory()
                 if self.restartCount < 2 { self.restartCount += 1; self.startEngine() }
@@ -852,7 +860,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             let line = outputBuffer[..<end]; outputBuffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
             if event == "ble_trace" { developerTrace.consume(value); continue }
-            developerTrace.engine(value)
+            if event != "transfer" { developerTrace.engine(value) }
             diagnostics.record(value)
             if ["ready", "peers", "scan_status", "error", "transfer", "diagnostic"].contains(event) {
                 let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop")
@@ -927,7 +935,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             developerTrace.receivedName(t.peer, from: id)
         }
         // UI-generated failures (including engine restarts) follow the same log path.
-        diagnostics.record(["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state])
+        let status = ["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state]
+        developerTrace.engine(status)
+        diagnostics.record(status)
         let filenames: [String]
         if t.direction == "send", let item = outgoing.first(where: { $0.id == t.id }) { filenames = item.files.map(\.lastPathComponent) }
         else if !t.paths.isEmpty { filenames = t.paths.map { URL(fileURLWithPath: $0).lastPathComponent } }
@@ -1156,10 +1166,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let bookmarks: [String]
         do { bookmarks = try files.map(FileBookmarks.encode) }
         catch {
+            developerTrace.localFailure(.fileAccess, id: id)
             updateTransfer(["id": id, "state": "failed", "detail": L("Choose the files again to allow access.", "请重新选择文件，以允许访问。")]); return
         }
         developerTrace.sending(to: peer, id: id)
         if !command(["command": "send", "request_id": id, "peer": peer.id, "peer_label": label, "paths": files.map(\.path), "bookmarks": bookmarks, "preserve_originals": preserveOriginals]) {
+            developerTrace.localFailure(.commandDelivery, id: id)
             updateTransfer(["id": id, "state": "failed", "detail": L("Could not connect to the sharing service.", "无法连接到共享服务。")])
         }
     }

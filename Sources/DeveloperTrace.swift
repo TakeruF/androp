@@ -85,6 +85,13 @@ final class DeveloperTrace: ObservableObject {
         seenPeers = current
     }
 
+    enum LocalFailure: String { case fileAccess, commandDelivery }
+
+    func localFailure(_ reason: LocalFailure, id: String) {
+        guard session != nil, let key = DiagnosticsStore.transferID(id), let number = transferNumber(key) else { return }
+        append("T\(number)  send_failed  " + reason.rawValue)
+    }
+
     func sending(to peer: Peer, id: String) {
         guard session != nil, let key = DiagnosticsStore.transferID(id), let number = transferNumber(key) else { return }
         append("T\(number)  send  " + route(peer), local: identity(peer.name, UUID(uuidString: peer.id)))
