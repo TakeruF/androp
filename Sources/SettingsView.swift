@@ -88,6 +88,7 @@ struct SettingsView: View {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.toolbarStyle = .unified
         window.titlebarSeparatorStyle = .none
+        window.titlebarAppearsTransparent = true
         window.title = model.settingsPane.title
         window.setAccessibilityTitle(L("\(applicationDisplayName) Settings", "\(applicationDisplayName) 设置"))
         window.isReleasedWhenClosed = false
@@ -103,7 +104,7 @@ struct SettingsView: View {
                     .navigationSplitViewColumnWidth(210)
                     .toolbar(removing: .sidebarToggle)
             } detail: {
-                page
+                page.toolbarBackground(.hidden, for: .windowToolbar)
             })
         }
         return AnyView(NavigationView {
@@ -183,11 +184,11 @@ struct SettingsView: View {
             target = nil
             if back { model.settingsNavigation.back() } else { model.settingsNavigation.forward() }
         } label: {
-            Label(label, systemImage: back ? "chevron.backward" : "chevron.forward")
+            Image(systemName: back ? "chevron.backward" : "chevron.forward")
+                .accessibilityLabel(label)
         }
         .keyboardShortcut(back ? "[" : "]", modifiers: .command)
         .disabled(back ? !model.settingsNavigation.canGoBack : !model.settingsNavigation.canGoForward)
-        .help(label)
     }
 
     private var searchField: some View {
