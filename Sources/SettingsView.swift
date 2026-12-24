@@ -30,7 +30,7 @@ private extension SettingsPane {
 
     var icon: some View {
         Image(systemName: symbol)
-            .font(.system(size: self == .devices ? 12 : 13, weight: .semibold))
+            .font(.system(size: self == .devices ? 11 : 12, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: 20, height: 20)
             .background(LinearGradient(colors: [tint.opacity(0.73), tint], startPoint: .top, endPoint: .bottom),
