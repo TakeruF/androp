@@ -476,30 +476,32 @@ struct SettingsView: View {
             }
         }
         group(.trusted, heading: false) {
+            let peers = model.trustedDevices.map(\.peer)
+            let visiblePeers = peers.prefix(10)
             HStack {
                 Text(SettingsSection.trusted.title).font(.headline)
-                Text("\(model.trustedDevices.count)").foregroundStyle(.secondary)
+                Text("\(peers.count)").foregroundStyle(.secondary)
                 Spacer()
                 Button(L("Manage…", "管理…")) { managingTrustedDevices = true }
                     .accessibilityLabel(L("Manage Trusted Devices", "管理受信任的设备"))
             }
-            if model.trustedDevices.isEmpty {
+            if peers.isEmpty {
                 hint(L("To add a device, first receive a file from it in Everyone mode.", "请先在“所有人”模式下接收一次文件，再添加该设备。"))
             } else {
-                ForEach(model.trustedDevices.prefix(3)) { device in
+                ForEach(visiblePeers) { peer in
                     Divider()
                     HStack(spacing: 8) {
-                        RecipientAvatar(peer: device.peer).scaleEffect(0.5).frame(width: 36, height: 36)
-                        Text(model.peerTitle(device.peer)).lineLimit(2)
-                            .help(model.peerTitle(device.peer))
-                        if device.peer.isAmbiguous(among: model.trustedDevices.map(\.peer), aliases: model.peerAliases, chinese: appLanguage() == "zh") {
-                            Text(device.peer.distinguishingCode(among: model.trustedDevices.map(\.peer)))
+                        RecipientAvatar(peer: peer).scaleEffect(0.5).frame(width: 36, height: 36)
+                        Text(model.peerTitle(peer)).lineLimit(2)
+                            .help(model.peerTitle(peer))
+                        if peer.isAmbiguous(among: peers, aliases: model.peerAliases, chinese: appLanguage() == "zh") {
+                            Text(peer.distinguishingCode(among: peers))
                                 .font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                     }
                 }
-                if model.trustedDevices.count > 3 {
-                    Button(L("View all \(model.trustedDevices.count) devices", "查看全部 \(model.trustedDevices.count) 台设备")) {
+                if peers.count > visiblePeers.count {
+                    Button(L("View all \(peers.count) devices", "查看全部 \(peers.count) 台设备")) {
                         managingTrustedDevices = true
                     }.buttonStyle(.link)
                 }
