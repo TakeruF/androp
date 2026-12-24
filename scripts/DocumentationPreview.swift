@@ -45,7 +45,7 @@ if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").fla
 let imageDirectory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 for language in ["zh", "en"] {
     UserDefaults.standard.setVolatileDomain([
-        "language": language, "trustedOnly": false, "trustedDevices": try JSONEncoder().encode([
+        "language": language, "developerMode": false, "trustedOnly": false, "trustedDevices": try JSONEncoder().encode([
             RememberedDevice(id: "sender:" + String(repeating: "a", count: 64), name: language == "zh" ? "工作手机" : "Work phone", kind: "phone", brand: "OPPO"),
             RememberedDevice(id: "sender:" + String(repeating: "b", count: 64), name: language == "zh" ? "旅行平板" : "Travel tablet", kind: "tablet", brand: "OPPO"),
         ]), "rememberedDevices": Data(), "customSharingName": "", "peerAliases": [String: String](),
@@ -101,4 +101,4 @@ for language in ["zh", "en"] {
     model.peers = []
     try renderDocumentation(TrustedDevicesView(model: model), to: imageDirectory.appendingPathComponent("trusted-\(language).png"))
 }
-print("Rendered fourteen mock documentation images.")
+print("Rendered sixteen mock documentation images.")

@@ -94,6 +94,7 @@ Finder 普通共享菜单可能在交给 anDrop 前转换 HEIC。使用普通共
 | [传输](docs/images/settings-transfers-zh.png) | 接收范围、自动接收、保存位置、导入“照片”、清除记录 |
 | [设备](docs/images/settings-devices-zh.png) | 共享名称、受信任的设备、已隐藏的设备 |
 | [帮助](docs/images/settings-help-zh.png) | [设备兼容表](docs/compatibility.md)、[兼容性调查](https://docs.qq.com/form/page/DR2VPakpsTG1uUXFa)、诊断与问题反馈、关于 anDrop（版本、隐私政策、许可证和 GitHub 仓库） |
+| [开发者](docs/images/settings-developer-zh.png) | 开发者模式默认关闭。开启后可查看构建版本、传输引擎状态和传输统计，并打开诊断报告。 |
 
 **自动将照片和视频导入“照片”**默认关闭。开启并授权后，成功导入的照片、视频和实况照片会从接收文件夹移除，仅保留在“照片”中。其他文件和未成功导入的媒体仍保存在接收文件夹。
 
