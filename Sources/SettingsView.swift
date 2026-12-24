@@ -275,7 +275,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focused($focusedPane, equals: pane)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .padding(.top, pane == .developer ? 12 : 0)
+                .padding(.top, pane == .help ? 12 : 0)
             }
         }
         .onMoveCommand { direction in
