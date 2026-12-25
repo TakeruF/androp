@@ -35,6 +35,19 @@ import AppKit
         }
         return colors
     }()
+    // Fill the transparent squircle corners from the original orange artwork
+    // in the same drawing context, then let the settings tile apply its mask.
+    static let xiaomiAccount: NSImage? = {
+        guard let logo = image(for: "Xiaomi") else { return nil }
+        let size = logo.size
+        let sample = NSRect(x: size.width / 2, y: size.height / 8, width: 1, height: 1)
+        return NSImage(size: size, flipped: false) { bounds in
+            logo.draw(in: bounds, from: sample, operation: .copy, fraction: 1)
+            logo.draw(in: bounds)
+            return true
+        }
+    }()
+
     private static func key(_ brand: String) -> String {
         // Accept different capitalizations of an explicit vendor field only.
         files.keys.first { $0.caseInsensitiveCompare(brand) == .orderedSame } ?? brand

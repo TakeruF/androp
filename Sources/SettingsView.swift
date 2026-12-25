@@ -476,18 +476,18 @@ struct SettingsView: View {
                 }.labelsHidden().fixedSize()
             }
             hint(model.trustedOnly
-                 ? L("Other devices may still see this Mac. Their requests are rejected. To receive via Xiaomi Share, choose Everyone.",
-                     "其他设备仍可能看到这台 Mac，但其请求会被拒绝。使用小米互传接收时，请选择“所有人”。")
-                 : L("Anyone can send a request. Xiaomi Share always requires approval.",
-                     "所有设备均可请求传输。小米互传每次都需要确认。"))
+                 ? L("Other devices may see this Mac, but only trusted devices can send files.",
+                     "只有受信任的设备可以发送文件。其他设备仍可能看到这台 Mac。")
+                 : L("Anyone can send a request. Guest transfers always need approval.",
+                     "任何人都可以发送请求。接收访客发来的文件时，每次都需确认。"))
             Divider()
-            settingSwitch(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(
+            settingSwitch(SettingsSection.autoAcceptTitle, isOn: Binding(
                 get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }
             ))
             if XiaomiLinkModel.isAvailable {
                 Divider()
-                XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.image(for: "Xiaomi"),
-                                   artwork: AppArtwork(size: 40))
+                XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.xiaomiAccount,
+                                   artwork: AppArtwork(size: 40), autoAcceptTrusted: model.autoAcceptTrusted)
                     .id(SettingsSection.xiaomiAccount)
                     .onAppear { model.xiaomiLink.restore() }
             }
@@ -504,7 +504,7 @@ struct SettingsView: View {
         group(.photos) { photos }
         group(.history, heading: false) {
             HStack {
-                hint(L("Clearing history keeps your files.", "清除记录会保留已接收的文件。"))
+                hint(L("Clearing history keeps your files.", "清除记录不会删除已接收的文件。"))
                 Spacer()
                 Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory)
             }
@@ -512,13 +512,13 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var photos: some View {
-        settingSwitch(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(
+        settingSwitch(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入「照片」"), isOn: Binding(
             get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }
         )).disabled(model.authorizingPhotosImport)
         hint(L("Requires permission to add to Photos. After import, pictures, videos and Live Photos are removed from the save folder. Other files and unsuccessful imports stay there.",
-               "需要添加到照片图库的权限。成功导入的照片、视频和实况照片会从接收文件夹移除。其他文件及未成功导入的媒体仍会保留。"))
+               "请允许 anDrop 向图库添加照片和视频。导入成功后，照片、实况照片和视频会从接收文件夹中移除。其他文件和导入失败的项目会保留。"))
         if model.authorizingPhotosImport {
-            ProgressView(L("Requesting Photos permission…", "正在请求照片图库许可…")).controlSize(.small)
+            ProgressView(L("Requesting Photos permission…", "正在请求图库访问权限…")).controlSize(.small)
         }
         if !model.photosImportError.isEmpty {
             Text(model.photosImportError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -534,7 +534,7 @@ struct SettingsView: View {
             }
         }
         if !model.activePhotosImports.isEmpty {
-            hint(L("Stopping lets the current item finish.", "停止后会先完成当前一项。"))
+            hint(L("Stopping lets the current item finish.", "当前项目导入完成后将停止。"))
         }
     }
 
@@ -571,7 +571,7 @@ struct SettingsView: View {
                     .accessibilityLabel(L("Manage Trusted Devices", "管理受信任的设备"))
             }
             if peers.isEmpty {
-                hint(L("To add a device, first receive a file from it in Everyone mode.", "请先在“所有人”模式下接收一次文件，再添加该设备。"))
+                hint(L("To add a device, first receive a file from it in Everyone mode.", "将接收范围设为「所有人」，收到对方发来的文件后即可添加该设备。"))
             } else {
                 ForEach(visiblePeers) { peer in
                     Divider()

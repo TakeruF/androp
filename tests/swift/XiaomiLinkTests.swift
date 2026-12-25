@@ -111,6 +111,35 @@ import Testing
         }
     }
 
+    private final class Engine: XiaomiBindingSink {
+        var trusted = true, writable = true, hold = false
+        var verification: CheckedContinuation<Void, Never>?
+        var checks = 0, binds = 0, clears = 0
+        var closed = false
+        var expected: XiaomiLinkRecord?
+        init(_ expected: XiaomiLinkRecord? = nil) { self.expected = expected }
+
+        func verifyRecipient() async -> Bool {
+            checks += 1
+            if hold { await withCheckedContinuation { verification = $0 } }
+            return trusted
+        }
+
+        func write(_ command: XiaomiBindingCommand) -> Bool {
+            #expect(!closed)
+            switch command {
+            case .bind(let value):
+                let matches = value.data == expected?.data
+                #expect(matches)
+                binds += 1
+            case .clear: clears += 1
+            }
+            return writable
+        }
+
+        func close() { closed = true }
+    }
+
     private static func square() throws -> CGImage {
         let context = CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
                                 bytesPerRow: 96, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)
@@ -129,6 +158,587 @@ import Testing
         let limit = ContinuousClock.now + .seconds(2)
         while !ready(), ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(2)) }
         try #require(ready())
+    }
+
+    @Test func onlyPrivateChannelStartupFailureAllowsAnUnboundRestart() {
+        func retry(_ code: Int32, linked: Bool = true, ready: Bool = false,
+                   reason: Process.TerminationReason = .exit) -> Bool {
+            XiaomiLinkedEngine.channelFailedAtLaunch(linked: linked, ready: ready, reason: reason, status: code)
+        }
+        #expect(retry(78))
+        #expect(!retry(78, linked: false))
+        #expect(!retry(78, ready: true))
+        #expect(!retry(78, reason: .uncaughtSignal))
+        for code: Int32 in [0, 1, 2, 77, 79] { #expect(!retry(code)) }
+    }
+
+    @Test(arguments: [false, true])
+    func otherCopyWaitsForRevocationAndCannotReviveDeletedRegistration(exit: Bool) async throws {
+        let record = try fixture(), first = Engine(record), store = Memory(record, checkingLockIn: lockDirectory)
+        let a = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        let b = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        a.engineReady(first)
+        try await waitFor { first.binds == 1 }
+        a.receiveBinding(.ready)
+        b.setReceiverConflict(true)
+        b.restore()
+        try await waitFor { !b.busy }
+        b.beginUnlink()
+        b.unlink()
+        try await Task.sleep(for: .milliseconds(25))
+        #expect(b.busy && a.canUseBinding)
+        a.setReceiverConflict(true)
+        a.receiveBinding(.ready)
+        #expect(first.clears == 1 && !a.canUseBinding)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(b.busy)
+        #expect(await store.removals == 0)
+        if exit { a.engineStopped() } else { a.receiveBinding(.off) }
+        try await waitFor { !b.busy }
+        #expect(b.state == .empty && b.failure == nil)
+        #expect(await store.removals == 1)
+        let next = Engine(record)
+        if exit { a.engineReady(next) }
+        a.setReceiverConflict(false)
+        try await waitFor { a.state == .empty }
+        a.receiveBinding(.ready)
+        #expect(!a.canUseBinding && first.binds == 1 && next.binds == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func otherCopyCannotUnlinkDuringValidationOrSignatureCheck(checkingSignature: Bool) async throws {
+        let record = try fixture(), store = Memory(record), fake = Fake(record), engine = Engine(record)
+        let a = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        let b = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory,
+                                stopTimeout: .milliseconds(50))
+        b.restore()
+        try await waitFor { !b.busy }
+        engine.hold = checkingSignature
+        fake.holdCheck = !checkingSignature
+        a.engineReady(engine)
+        try await waitFor { fake.pending != nil || engine.verification != nil }
+        b.setReceiverConflict(true)
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { !b.busy }
+        #expect(b.failure == .locked && b.state != .empty)
+        #expect(await store.removals == 0)
+        a.setReceiverConflict(true)
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { b.state == .empty }
+        fake.pending?.resume()
+        engine.verification?.resume()
+        a.setReceiverConflict(false)
+        try await waitFor { a.state == .empty }
+        #expect(engine.binds == 0 && !a.canUseBinding)
+        #expect(await store.removals == 1)
+    }
+
+    @Test func cancellingUnlinkDuringSignatureCheckRestartsFromStorage() async throws {
+        let record = try fixture(), store = Memory(record), engine = Engine(record)
+        let model = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        engine.hold = true
+        model.engineReady(engine)
+        try await waitFor { engine.verification != nil }
+        model.beginUnlink()
+        let other = try replacement(record)
+        await store.replace(with: other)
+        engine.expected = other
+        engine.hold = false
+        engine.verification?.resume()
+        model.cancel()
+        try await waitFor { engine.binds == 1 }
+        #expect(engine.checks == 2 && !model.confirmingRemoval)
+        #expect(await store.removals == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func missingOffTimesOutButRetainsLockUntilStopIsConfirmed(exit: Bool) async throws {
+        let record = try fixture(), store = Memory(record), engine = Engine(record)
+        let a = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory,
+                                stopTimeout: .milliseconds(40))
+        let b = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        a.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        a.receiveBinding(.ready)
+        a.beginUnlink()
+        a.unlink()
+        try await waitFor { !a.busy }
+        #expect(a.failure == .unavailable && !a.canUseBinding && engine.closed)
+        b.restore()
+        try await waitFor { !b.busy }
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { !b.busy }
+        #expect(b.failure == .locked)
+        #expect(await store.removals == 0)
+        if exit {
+            a.engineStopped()
+            a.engineReady(Engine(record))
+        } else {
+            a.receiveBinding(.off)
+        }
+        a.retryLockedRead()
+        #expect(await store.removals == 0)
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { !b.busy }
+        #expect(b.state == .empty && !a.canUseBinding)
+        #expect(await store.removals == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func silentBindRetainsLeaseUntilOffOrExit(exit: Bool) async throws {
+        let record = try fixture(), store = Memory(record, checkingLockIn: lockDirectory)
+        let engine = Engine(record), fake = Fake(record)
+        let a = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory,
+                                bindingTimeout: .milliseconds(40))
+        let b = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        var withdrawn = 0
+        a.onBindingLost = { withdrawn += 1 }
+        a.engineReady(engine)
+        try await waitFor { a.bindingIssue == .timedOut }
+        #expect(engine.closed && engine.clears == 1 && withdrawn == 1)
+        a.engineReady(engine)
+        a.engineReady(Engine(record)) // A new ready event is not a stop acknowledgement.
+        a.retryLockedRead()
+        a.restore()
+        try await waitFor { !a.busy }
+        for late in [XiaomiLinkModel.BindingState.ready, .invalid, .expired] { a.receiveBinding(late) }
+        #expect(a.isLinked && !a.canUseBinding && a.bindingIssue == .timedOut)
+        #expect(engine.binds == 1 && fake.links == 0 && fake.checks == 2)
+        b.restore()
+        try await waitFor { !b.busy }
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { !b.busy }
+        #expect(b.failure == .locked)
+        #expect(await store.removals == 0)
+        if exit { a.engineStopped() } else { a.receiveBinding(.off) }
+        a.receiveBinding(.ready)
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { b.state == .empty }
+        #expect(!a.canUseBinding && engine.binds == 1 && withdrawn == 1)
+        #expect(await store.removals == 1)
+    }
+
+    @Test func bindTimeoutDuringRecheckRequiresFreshEngineVerification() async throws {
+        let record = try fixture(), store = Memory(record), fake = Fake(record), first = Engine(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory,
+                                    bindingTimeout: .milliseconds(150))
+        model.engineReady(first)
+        try await waitFor { first.binds == 1 }
+        fake.holdCheck = true
+        model.restore()
+        try await waitFor { fake.pending != nil && model.bindingIssue == .timedOut }
+        fake.holdCheck = false
+        fake.pending?.resume()
+        try await waitFor { !model.busy }
+        model.receiveBinding(.ready)
+        #expect(model.bindingIssue == .timedOut && !model.canUseBinding && first.binds == 1)
+        model.engineStopped()
+        let other = try replacement(record)
+        await store.replace(with: other)
+        let next = Engine(other)
+        model.engineReady(next)
+        try await waitFor { next.binds == 1 }
+        #expect(model.bindingIssue == nil && !model.canUseBinding && next.checks == 1)
+        #expect(fake.checks == 3 && fake.links == 0)
+        model.receiveBinding(.ready)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(model.canUseBinding && !next.closed && next.clears == 0)
+        model.engineStopped()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func interruptedBindWaitsForOffAfterResume(conflict: Bool, responds: Bool) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let model = XiaomiLinkModel(storage: Memory(record), helper: fake, lockDirectory: lockDirectory,
+                                    bindingTimeout: .milliseconds(100))
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        if conflict { model.setReceiverConflict(true) } else { model.sleep() }
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(model.bindingIssue == nil && !engine.closed && engine.clears == 1)
+        if conflict { model.setReceiverConflict(false) } else { model.wake() }
+        model.receiveBinding(.ready)
+        #expect(!model.canUseBinding && engine.binds == 1)
+        if responds {
+            model.receiveBinding(.off)
+            try await waitFor { engine.binds == 2 }
+            #expect(!model.canUseBinding && engine.checks == 2 && fake.checks == 2)
+            model.receiveBinding(.ready)
+            #expect(model.canUseBinding)
+        } else {
+            // Expiry cancels preparation, but cannot cancel a pending off deadline.
+            if conflict { model.expireIfNeeded(now: record.expiresAt) }
+            try await waitFor { model.bindingIssue == .timedOut }
+            model.receiveBinding(.off)
+            model.receiveBinding(.ready)
+            #expect(!model.canUseBinding && engine.closed && engine.binds == 1 && engine.clears == 1)
+        }
+        model.engineStopped()
+    }
+
+    @Test func missingChannelSurvivesRestoreUntilRelaunch() async throws {
+        let record = try fixture(), store = Memory(record), fake = Fake(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.bindingChannelUnavailable()
+        model.restore()
+        try await waitFor { !model.busy }
+        model.receiveBinding(.ready)
+        #expect(model.isLinked && !model.canUseBinding && model.bindingIssue == .unavailable)
+        let fresh = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        let engine = Engine(record)
+        fresh.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        #expect(fresh.bindingIssue == nil && !fresh.canUseBinding && engine.checks == 1)
+        fresh.receiveBinding(.ready)
+        #expect(fresh.canUseBinding && fake.links == 0 && fake.checks == 2)
+        fresh.engineStopped()
+    }
+
+    @Test func alreadyRemovedWhilePromptIsOpenDoesNotDeleteAgain() async throws {
+        let record = try fixture(), store = Memory(record, checkingLockIn: lockDirectory)
+        let a = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        let b = XiaomiLinkModel(storage: store, helper: Fake(record), lockDirectory: lockDirectory)
+        a.restore()
+        b.restore()
+        try await waitFor { !a.busy && !b.busy }
+        a.beginUnlink()
+        b.beginUnlink()
+        b.unlink()
+        try await waitFor { b.state == .empty }
+        a.unlink()
+        try await waitFor { !a.busy }
+        #expect(a.state == .empty && !a.confirmingRemoval)
+        #expect(await store.removals == 1)
+    }
+
+    @Test func lockedFinalReadRetriesWithFreshVerificationAfterWake() async throws {
+        let record = try fixture(), store = Memory(record), engine = Engine(record), fake = Fake(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        engine.hold = true
+        model.engineReady(engine)
+        try await waitFor { engine.verification != nil }
+        await store.fail("locked")
+        engine.hold = false
+        engine.verification?.resume()
+        try await waitFor { model.failure == .keychainLocked }
+        #expect(engine.binds == 0)
+        model.sleep()
+        await store.fail(nil)
+        model.retryLockedRead()
+        #expect(engine.checks == 1 && fake.checks == 1)
+        model.wake()
+        try await waitFor { engine.binds == 1 }
+        #expect(engine.checks == 2 && fake.checks == 2)
+    }
+
+    @Test(arguments: ["locked", "denied", "load"])
+    func onlyLockedWakeRetriesOnActivation(fault: String) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record), store = Memory(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        model.receiveBinding(.ready)
+        model.sleep()
+        await store.fail(fault)
+        model.wake()
+        model.receiveBinding(.off)
+        try await waitFor { model.failure != nil }
+        #expect(model.failure == (fault == "locked" ? .keychainLocked : .keychain))
+        #expect(!model.canUseBinding)
+        let reads = await store.reads
+        await store.fail(nil)
+        model.retryLockedRead()
+        model.retryLockedRead()
+        if fault == "locked" {
+            try await waitFor { engine.binds == 2 }
+            model.receiveBinding(.ready)
+            #expect(model.canUseBinding && fake.checks == 2)
+        } else {
+            try await Task.sleep(for: .milliseconds(25))
+            #expect(!model.canUseBinding && engine.binds == 1)
+            #expect(await store.reads == reads)
+        }
+        #expect(fake.links == 0)
+    }
+
+    @Test func privateSocketFramesAndDiscardedStderr() throws {
+        // In-process mock of fd 2. No process, network or signing calls.
+        let socket = try #require(XiaomiBindingSocket())
+        defer { socket.close() }
+        let fd = socket.child.fileDescriptor
+        #expect(fcntl(fd, F_GETFD) & FD_CLOEXEC != 0)
+        let record = try fixture()
+        let bytes = record.data + Data(repeating: 32, count: 16_384 - record.data.count)
+        let padded = try XiaomiLinkRecord(validating: bytes)
+        let expected = Data("{\"command\":\"bind\",\"record\":\"\(bytes.base64EncodedString())\"}\n".utf8)
+        let clear = Data("{\"command\":\"clear\"}\n".utf8)
+        let fakeNotification = Data("{\"event\":\"xiaomi_binding\",\"state\":\"ready\"}\n".utf8)
+        try socket.child.write(contentsOf: fakeNotification)
+        try #require(socket.write(.bind(padded)))
+        try #require(socket.write(.clear))
+        var buffer = [UInt8](repeating: 0, count: 48_000)
+        let n = recv(fd, &buffer, buffer.count, MSG_DONTWAIT)
+        try #require(n == expected.count + clear.count)
+        let matches = Data(buffer.prefix(n)) == expected + clear
+        #expect(matches)
+        #expect(expected.count <= 24_000)
+        try socket.child.close()
+        #expect(!socket.write(.clear))
+    }
+
+    @Test func startupAndRestartBindOnceWithoutUserInteraction() async throws {
+        let record = try fixture(), fake = Fake(record), first = Engine(record), next = Engine(record)
+        let model = XiaomiLinkModel(storage: Memory(record), helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(first)
+        model.engineReady(first)
+        try await waitFor { first.binds == 1 }
+        #expect(!model.canUseBinding && model.isLinked && fake.links == 0 && fake.checks == 1)
+        model.receiveBinding(.ready)
+        model.cancel()
+        #expect(model.canUseBinding && first.clears == 0)
+        model.restore()
+        try await waitFor { !model.busy }
+        #expect(first.binds == 1 && first.clears == 0 && fake.checks == 2)
+        model.engineStopped()
+        model.receiveBinding(.ready)
+        #expect(first.closed && !model.canUseBinding)
+        model.engineReady(next)
+        try await waitFor { next.binds == 1 }
+        #expect(fake.checks == 3 && next.checks == 1 && !model.canUseBinding)
+        model.receiveBinding(.ready)
+        model.shutdown()
+        #expect(next.clears == 1 && next.closed && !model.canUseBinding)
+    }
+
+    @Test func emptyStartupAndQRRequireSaveAndFreshCheck() async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let store = Memory(checkingLockIn: lockDirectory)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(engine)
+        try await waitFor { model.state == .empty && !model.busy }
+        #expect(model.failure == nil && fake.links == 0 && engine.binds == 0)
+        await store.fail("save")
+        model.begin()
+        model.confirmLink()
+        try await waitFor { !model.busy }
+        #expect(engine.binds == 0 && model.failure == .keychain)
+        await store.fail(nil)
+        model.restore()
+        try await waitFor { !model.busy }
+        model.begin()
+        model.confirmLink()
+        try await waitFor { engine.binds == 1 }
+        #expect(fake.links == 2 && fake.checks == 3 && engine.checks == 1)
+        #expect(await store.value != nil)
+        #expect(!model.canUseBinding)
+    }
+
+    @Test func readyDuringRestoreAndClosingSettingsCoalesce() async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let model = XiaomiLinkModel(storage: Memory(record), helper: fake, lockDirectory: lockDirectory)
+        fake.holdCheck = true
+        model.restore()
+        try await waitFor { fake.pending != nil }
+        model.engineReady(engine)
+        model.engineReady(engine)
+        let old = fake.pending
+        fake.pending = nil
+        old?.resume()
+        try await waitFor { fake.pending != nil }
+        model.cancel()
+        #expect(fake.stops == 0 && engine.binds == 0)
+        fake.pending?.resume()
+        try await waitFor { engine.binds == 1 }
+        #expect(fake.checks == 2 && engine.checks == 1)
+    }
+
+    @Test func signatureFailureAndStaleVerificationNeverWrite() async throws {
+        let record = try fixture(), fake = Fake(record)
+        let denied = Engine(record), slow = Engine(record), live = Engine(record)
+        let model = XiaomiLinkModel(storage: Memory(record), helper: fake, lockDirectory: lockDirectory)
+        denied.trusted = false
+        model.engineReady(denied)
+        try await waitFor { model.failure == .unavailable }
+        #expect(denied.binds == 0 && !model.canUseBinding)
+        slow.hold = true
+        model.engineReady(slow)
+        try await waitFor { slow.verification != nil }
+        model.engineStopped()
+        model.engineReady(live)
+        slow.verification?.resume()
+        try await waitFor { live.binds == 1 }
+        #expect(denied.closed && slow.closed && slow.binds == 0)
+    }
+
+    @Test func unlinkedDuringVerificationIgnoresLateSuccess() async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let store = Memory(record, checkingLockIn: lockDirectory)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        engine.hold = true
+        model.engineReady(engine)
+        try await waitFor { engine.verification != nil }
+        model.beginUnlink()
+        model.unlink()
+        engine.verification?.resume()
+        try await waitFor { model.state == .empty }
+        #expect(engine.binds == 0 && !model.canUseBinding)
+        #expect(await store.removals == 1)
+    }
+
+    @Test(arguments: ["replace", "remove", "denied"])
+    func changedWhileCheckingRecipientCannotBind(change: String) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let store = Memory(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        engine.hold = true
+        model.engineReady(engine)
+        try await waitFor { engine.verification != nil }
+        if change == "denied" { await store.fail("denied") }
+        else { await store.replace(with: change == "remove" ? nil : try replacement(record)) }
+        engine.verification?.resume()
+        try await waitFor { !model.isLinked }
+        #expect(!model.canUseBinding && engine.binds == 0)
+        #expect(model.state == (change == "remove" ? .empty : .unknown))
+    }
+
+    @Test(arguments: [false, true]) func socketFailureStopsOnlyBinding(duringClear: Bool) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record), store = Memory(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        engine.writable = duringClear
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        if duringClear {
+            model.receiveBinding(.ready)
+            engine.writable = false
+            model.beginUnlink()
+            model.unlink()
+            try await waitFor { !model.busy }
+        }
+        model.receiveBinding(.ready)
+        #expect(engine.closed && !model.canUseBinding && model.failure == .unavailable)
+        #expect(model.bindingIssue == .unavailable)
+        model.sleep()
+        model.wake()
+        try await Task.sleep(for: .milliseconds(15))
+        #expect(engine.binds == 1)
+        #expect(await store.removals == 0)
+        #expect(fake.links == 0)
+    }
+
+    @Test func sleepCancelsLateCheckAndWakeUsesFreshRecord() async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record), store = Memory(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        fake.holdCheck = true
+        model.engineReady(engine)
+        try await waitFor { fake.pending != nil }
+        model.sleep()
+        let other = try replacement(record)
+        await store.replace(with: other)
+        engine.expected = other
+        fake.holdCheck = false
+        fake.pending?.resume()
+        model.wake()
+        try await waitFor { engine.binds == 1 }
+        #expect(fake.stops == 1 && fake.checks == 2 && engine.checks == 1)
+    }
+
+    @Test(arguments: ["ok", "remove", "changed"]) func unlinkStopsBeforeDeletion(outcome: String) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let store = Memory(record, checkingLockIn: lockDirectory)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        var withdrawn = 0
+        model.onBindingLost = { withdrawn += 1 }
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        model.receiveBinding(.ready)
+        model.beginUnlink()
+        if outcome == "remove" { await store.fail("remove") }
+        if outcome == "changed" { await store.replace(with: try replacement(record)) }
+        model.unlink()
+        model.cancel()
+        model.receiveBinding(.ready)
+        #expect(engine.clears == 1 && withdrawn == 1 && !model.canUseBinding && model.busy)
+        #expect(await store.removals == 0)
+        model.receiveBinding(.off)
+        try await waitFor { !model.busy }
+        #expect(await store.removals == (outcome == "changed" ? 0 : 1))
+        #expect((model.state == .empty) == (outcome == "ok"))
+        #expect(!model.canUseBinding && engine.binds == 1)
+        if outcome != "ok" {
+            model.sleep()
+            model.wake()
+            #expect(engine.binds == 1 && !model.canUseBinding)
+        }
+    }
+
+    private func replacement(_ original: XiaomiLinkRecord) throws -> XiaomiLinkRecord {
+        let bytes = String(decoding: original.data, as: UTF8.self).replacingOccurrences(of: "Qw==", with: "RA==")
+        return try XiaomiLinkRecord(validating: Data(bytes.utf8))
+    }
+
+    @Test func replacedBindingWaitsForOffAndRechecksAfterWake() async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record)
+        let store = Memory(record), other = try replacement(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        model.receiveBinding(.ready)
+        await store.replace(with: other)
+        engine.expected = other
+        model.restore()
+        try await waitFor { !model.busy }
+        model.receiveBinding(.ready)
+        #expect(engine.clears == 1 && engine.binds == 1 && !model.canUseBinding)
+        model.receiveBinding(.off)
+        try await waitFor { engine.binds == 2 }
+        model.receiveBinding(.ready)
+        #expect(model.canUseBinding)
+        model.sleep()
+        model.wake()
+        model.receiveBinding(.ready)
+        #expect(!model.canUseBinding && engine.clears == 2 && engine.binds == 2)
+        model.receiveBinding(.off)
+        try await waitFor { engine.binds == 3 }
+        #expect(fake.checks == 4 && engine.checks == 3)
+        model.receiveBinding(.ready)
+        model.expireIfNeeded(now: other.expiresAt)
+        #expect(engine.clears == 3 && !model.canUseBinding && model.state == .expired)
+    }
+
+    @Test(arguments: ["invalid", "expired", "off", "badShape", "check", "denied", "gone"])
+    func invalidationDropsBindingWithoutFallback(reason: String) async throws {
+        let record = try fixture(), fake = Fake(record), engine = Engine(record), store = Memory(record)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(engine)
+        try await waitFor { engine.binds == 1 }
+        func emit(_ text: String) throws {
+            let data = Data(text.utf8)
+            let value = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            model.receiveBinding(value, line: data)
+        }
+        try emit(#"{"event":"xiaomi_binding","state":"ready"}"#)
+        #expect(model.canUseBinding)
+        switch reason {
+        case "badShape":
+            try emit(#"{"event":"xiaomi_binding","state":"off","state":"ready"}"#)
+        case "invalid", "expired", "off":
+            try emit("{\"event\":\"xiaomi_binding\",\"state\":\"\(reason)\"}")
+        default:
+            if reason == "check" { fake.checkFailure = .invalid }
+            if reason == "denied" { await store.fail("denied") }
+            if reason == "gone" { await store.replace(with: nil) }
+            model.restore()
+            try await waitFor { !model.busy }
+        }
+        model.receiveBinding(.ready)
+        #expect(!model.canUseBinding && engine.binds == 1 && fake.links == 0)
+        if ["badShape", "check", "denied", "gone"].contains(reason) { #expect(engine.clears == 1) }
     }
 
     @Test func consentAndFreshVerification() async throws {
@@ -272,11 +882,6 @@ import Testing
         #expect(a.isLinked && b.isLinked && first.links == 1 && second.links == 0)
         let file = lockDirectory.appending(component: "registration.lock")
         #expect(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == 0)
-    }
-
-    private func replacement(_ original: XiaomiLinkRecord) throws -> XiaomiLinkRecord {
-        let bytes = String(decoding: original.data, as: UTF8.self).replacingOccurrences(of: "Qw==", with: "RA==")
-        return try XiaomiLinkRecord(validating: Data(bytes.utf8))
     }
 
     @Test func staleUnlinkCannotRemoveReplacementWithSameExpiry() async throws {

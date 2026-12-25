@@ -4,7 +4,9 @@
 
 ## Xiaomi Share
 
-Connect both devices to the same IPv4 Wi-Fi network. Choose Everyone on the receiver. On the phone, open Share → Xiaomi Share and select the Mac. To send from the Mac, leave the phone’s send screen, keep Xiaomi Share on and choose Send Files in anDrop. Approve each batch once. If the sender reports a failure during final confirmation, check what was saved before retrying. Restore your usual visibility afterwards.
+Connect both devices to the same IPv4 Wi-Fi network. For guest sharing, choose Everyone on the receiver. On the phone, open Share → Xiaomi Share and select the Mac. To send from the Mac, leave the phone’s send screen, keep Xiaomi Share on and choose Send Files in anDrop. Approve each batch once. If the sender reports a failure during final confirmation, check what was saved before retrying. Restore your usual visibility afterwards.
+
+**Testing same-account reception in build 14139.** In Settings → Transfers → Xiaomi Account, choose Link Account and scan the QR code with Xiaomi Account on your phone. After registration, anDrop checks the peer during each incoming account session. Verified phones and tablets follow the trusted-device auto-accept switch. Signing in alone does not guarantee compatibility. Mac-to-phone transfers still use guest sharing.
 
 ## Send and receive
 

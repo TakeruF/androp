@@ -81,6 +81,17 @@ enum SettingsSection: CaseIterable {
         }
     }
 
+    @MainActor static var autoAcceptTitle: String {
+        L("Automatically accept from trusted devices", "自动接收受信任设备的文件")
+    }
+
+    @MainActor static var autoAcceptPath: String {
+        let section = Self.requests
+        let pane = section.pane.titles
+        return [L(pane.en, pane.zh), L(section.labels.en, section.labels.zh), autoAcceptTitle]
+            .joined(separator: " → ")
+    }
+
     static func matches(_ query: String, updatesAvailable: Bool, xiaomiAvailable: Bool = true) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return [] }

@@ -245,6 +245,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
     let xiaomiLink = XiaomiLinkModel()
+    private var linkedEngine: XiaomiLinkedEngine?
+    private var disableBinding = false
     @Published var settingsNavigation = SettingsNavigation() {
         didSet { window?.title = settingsNavigation.pane.title }
     }
@@ -947,6 +949,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         p.environment = environment
         let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = stderr
+        let channel = XiaomiLinkModel.isAvailable && !disableBinding ? XiaomiLinkedEngine(p) : nil
+        linkedEngine = channel
         input = stdin.fileHandleForWriting
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -954,14 +958,23 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             Task { @MainActor [weak self] in self?.consume(data) }
         }
         // Keep protocol data off system logs; unexpected errors are surfaced by termination state.
-        stderr.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
+        if channel == nil {
+            stderr.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { handle.readabilityHandler = nil }
+            }
         }
         p.terminationHandler = { [weak self] proc in
             let code = proc.terminationStatus
             Task { @MainActor [weak self] in
                 guard let self, !self.terminating else { return }
+                guard self.process === proc else { return }
+                if XiaomiLinkedEngine.channelFailedAtLaunch(linked: self.linkedEngine != nil,
+                    ready: self.engineReady, reason: proc.terminationReason, status: code) {
+                    self.disableBinding = true
+                }
+                self.xiaomiLink.engineStopped()
+                self.linkedEngine = nil
                 self.engineReady = false
                 self.failInterruptedTransfers(code: Int(code))
                 self.clearPeers()
@@ -970,8 +983,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 if self.restartCount < 2 { self.restartCount += 1; self.startEngine() }
             }
         }
-        do { try p.run(); process = p; configureEngine() }
-        catch { self.error = L("Could not start sharing: \(error.localizedDescription)", "无法启动共享：\(error.localizedDescription)") }
+        do { try p.run(); channel?.didLaunch(); process = p; configureEngine() }
+        catch { channel?.close(); linkedEngine = nil; self.error = L("Could not start sharing: \(error.localizedDescription)", "无法启动共享：\(error.localizedDescription)") }
     }
     @discardableResult
     func command(_ value: [String: Any]) -> Bool {
@@ -997,6 +1010,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。")
             }
         }
+        if receiving && destinationReady && linkedEngine != nil { configuration["xiaomi_name"] = displayName }
         if receiving && destinationReady && !trustedOnly { configuration["lyra_name"] = displayName }
         if !receiveSwitchIsOn || trustedOnly {
             labMode = ""
@@ -1012,6 +1026,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         while let end = outputBuffer.firstIndex(of: 10) {
             let line = outputBuffer[..<end]; outputBuffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
+            if event == "xiaomi_binding" { xiaomiLink.receiveBinding(value, line: line); continue }
             if event == "lab" { labEvent(value); continue }
             if event == "wire_trace" {
                 if let session = developerTrace.session, value["session"] as? String == session,
@@ -1038,6 +1053,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
             switch event {
             case "ready":
+                if !engineReady, let linkedEngine { xiaomiLink.engineReady(linkedEngine) }
                 if let session = developerTrace.session, !engineReady {
                     command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal, "raw": developerTrace.detailed])
                 }

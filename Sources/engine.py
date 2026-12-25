@@ -17,6 +17,46 @@ if __name__ == '__main__' and any(arg.partition('=')[0] == '--xiaomi-account' fo
     except Exception:
         sys.exit(1)
 
+def _linked_input():
+    # This hook runs before engine imports and before any helper can be spawned.
+    # os.dup is non-inheritable. Never read from sys.stderr or write to the copy.
+    import os
+    import socket
+    fd = os.dup(2)
+    try:
+        null = os.open(os.devnull, os.O_RDWR)
+        try:
+            os.dup2(null, 2)
+        finally:
+            os.close(null)
+        channel = socket.socket(fileno=fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        if (channel.family != socket.AF_UNIX
+                or channel.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+                or channel.getsockname() not in ('', b'') or channel.getpeername() not in ('', b'')):
+            raise OSError
+        channel.setblocking(False)
+        return channel
+    except BaseException:
+        channel.close()
+        raise
+
+
+_binding_channel = None
+if __name__ == '__main__' and '--xiaomi-linked-engine' in sys.argv:
+    if sys.argv[1:] != ['--xiaomi-linked-engine'] or not getattr(sys, 'frozen', False):
+        sys.exit(2)
+    try:
+        from lyra_account_codec import bundle_id
+        if bundle_id() != 'com.takeruf.anDrop':
+            sys.exit(2)
+        _binding_channel = _linked_input()
+    except Exception:
+        sys.exit(78)
+
 from ble_trace import BLETrace
 from vendor_lab import VendorLab, environment
 import lyra_discovery
@@ -287,6 +327,9 @@ class Engine:
         # This is a process-local advertisement ID, never a trust credential.
         self.lyra_ident=secrets.token_bytes(4)
         self.lyra_name=None
+        self.xiaomi_name=None
+        self.xiaomi_binding=None
+        self.linked_listener=None
         self.lyra_peers={}
         self.lyra_successes=lyra_routes.RecentSuccesses()
         self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.brand_hints={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
@@ -342,7 +385,15 @@ class Engine:
         # The sender ID arrives in TLS sendRequest, after GATT negotiation. This
         # permits metadata only; receipt and the download endpoint stay gated.
         return self.scan_enabled and (self.may_receive(central) or any(x.startswith('sender:') for x in self.trusted_ids))
-    async def approve_receive(self,s,metadata,*,timeout=28,validated_files=(),thumbnail=None):
+    async def approve_receive(self,s,metadata,*,timeout=28,validated_files=(),thumbnail=None,account=None):
+        # Only the current, locally authenticated service can pass this object.
+        # Never take an account or a trust decision from the invitation.
+        def authorized():
+            if account is None:
+                return self.may_receive(s['central'],identity)
+            return (s.get('protocol') == 'lyra' and self.xiaomi_name
+                    and self.lyra_listener is asyncio.current_task() and account.valid(self))
+
         if s.get('protocol') in ('lyra', 'vivo_pc'):
             identity=None  # Public sharing never establishes persistent trust.
         elif s.get('protocol')=='huawei':
@@ -354,14 +405,14 @@ class Engine:
         if identity:s['device_identifier']=identity
         def enabled():
             if s.get('protocol')=='vivo_pc':return self.lab.receiving
-            if s.get('protocol')=='lyra':return bool(self.lyra_name and not self.trusted_only)
+            if s.get('protocol')=='lyra':return account is not None or bool(self.lyra_name and not self.trusted_only)
             return self.huawei_enabled if s.get('protocol')=='huawei' else self.scan_enabled
-        if not enabled() or not self.may_receive(s['central'],identity):
+        if not enabled() or not authorized():
             emit('diagnostic',detail='receive_untrusted_sender')
             return False
         # Match the transfer identity, never the display name, discovery ID or
         # legacy Bluetooth address. This applies independently of receive scope.
-        if self.auto_accept_trusted and identity and identity in self.trusted_ids:
+        if self.auto_accept_trusted and (account is not None or identity and identity in self.trusted_ids):
             return self.session is s
         request=dict(count=s['count'],name=str(metadata.get('fileName',t('Files','文件')))[:240],total=int(metadata['totalSize']))
         if (s.get('protocol') in ('lyra','vivo_pc') and 1<len(validated_files)==s['count']
@@ -373,13 +424,13 @@ class Engine:
                     image=await thumbnail()
                     if image:request['offerThumbnail']=base64.b64encode(image).decode('ascii')
             except TimeoutError:pass
-        if self.session is not s or not enabled() or not self.may_receive(s['central'],identity):return False
+        if self.session is not s or not enabled() or not authorized():return False
         future=asyncio.get_running_loop().create_future();self.decisions[s['id']]=future
         self.update(s,'request',**request)
         try:accepted=await asyncio.wait_for(future,timeout)
         except TimeoutError:accepted=False
         finally:self.decisions.pop(s['id'],None)
-        return bool(accepted and self.session is s and enabled() and self.may_receive(s['central'],identity))
+        return bool(accepted and self.session is s and enabled() and authorized())
     def may_access_control(self,central):
         if not isinstance(central,str):return False
         try:identifier=str(uuid.UUID(central)).upper()
@@ -1000,9 +1051,11 @@ class Engine:
                 await self.lab.command(obj)
             elif command=='configure':
                 new_name=obj.get('lyra_name') if not obj.get('trusted_only') and obj.get('destination') else None
-                if self.lyra_listener and (new_name!=self.lyra_name or obj.get('destination')!=self.destination):
+                linked_name=obj.get('xiaomi_name') if obj.get('destination') else None
+                if self.lyra_listener and (new_name!=self.lyra_name or linked_name!=self.xiaomi_name
+                                           or obj.get('destination')!=self.destination):
                     self.lyra_listener.cancel()
-                self.lyra_name=None
+                self.lyra_name=self.xiaomi_name=None
                 LANG=obj.get('language','en')
                 self.trusted_only=bool(obj.get('trusted_only',False))
                 if self.trusted_only:self.lab.stop()
@@ -1016,6 +1069,7 @@ class Engine:
                     if self.destination_access: self.destination_access.close()
                     self.destination_access=access
                     self.destination=obj['destination']
+                self.xiaomi_name=linked_name
                 self.lyra_name=new_name
                 self.name=obj.get('name',self.name);self.read_state()
                 self.huawei_enabled=bool(obj.get('huawei_enabled',self.scan_enabled))
@@ -1086,9 +1140,19 @@ class Engine:
             if self.session:
                 s=self.session;self.notify('cancel',s.get('central'));self.update(s,'failed',detail=transfer_error_detail(e,receiving=s.get('direction')=='receive'));await self.reset(s)
             else:emit('error',detail=str(e))
+    async def _stop_bound_lyra(self):
+        listener = self.lyra_listener
+        if listener and self.linked_listener is listener:
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
     async def run(self):
         loop=asyncio.get_running_loop();main_task=asyncio.current_task()
         loop.add_signal_handler(signal.SIGTERM,main_task.cancel)
+        if _binding_channel is not None:
+            from lyra_account_binding import XiaomiBinding
+            self.xiaomi_binding = XiaomiBinding(self, emit)
+            self.launch(self.xiaomi_binding.watch(_binding_channel))
         from lyra_listen import supervise
         self.launch(supervise(self,emit,t))
         self.read_state();self.launch(self.scanning());self.launch(self.huawei.run());emit('ready')

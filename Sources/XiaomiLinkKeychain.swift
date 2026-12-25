@@ -158,7 +158,9 @@ nonisolated struct XiaomiEngineTrust: Sendable {
         let expected = bundle.bundleURL.resolvingSymlinksInPath()
             .appendingPathComponent("Contents/Resources/Engine/anDropEngine")
         guard executable.resolvingSymlinksInPath().path.utf8.elementsEqual(expected.path.utf8) else { return nil }
-        return executable
+        // Bundle may return a URL relative to the app, while Process always
+        // returns an absolute URL. Use the same representation for both checks.
+        return executable.absoluteURL
     }
 
     fileprivate static func hardened(_ info: [String: Any]) -> Bool {

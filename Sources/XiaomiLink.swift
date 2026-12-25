@@ -17,26 +17,26 @@ nonisolated enum XiaomiLinkFailure: String, Error {
         case .invalid: L("Couldn’t verify the response or registration.", "无法验证服务响应或注册信息。")
         case .expired: L("Registration expired.", "注册已过期。")
         case .qrRequestFailed: L("Couldn’t get the Xiaomi Account sign-in QR code. Click “Link Account” to try again.",
-                                 "小米账号登录二维码请求失败。请点击“关联账号”重试。")
+                                 "无法获取登录二维码。请点「关联账号」重试。")
         case .qrLoginFailed: L("Xiaomi couldn’t complete QR sign-in (70036). Click “Link Account” for a new code and scan it in Xiaomi Account on your phone.",
-                               "小米账号扫码登录失败（70036）。请点击“关联账号”获取新二维码，用手机「小米账号」中的扫一扫重试。")
+                               "扫码登录失败（70036）。请点「关联账号」获取新二维码，再用手机上的「小米账号」扫码。")
         case .qrExpired: L("QR approval timed out. Click “Link Account” to get a new code.",
-                           "二维码授权超时。请点击“关联账号”获取新二维码。")
+                           "扫码登录超时。请点「关联账号」获取新二维码。")
         case .approvalUnknown: L("Time ran out before anDrop could confirm whether you approved on your phone.",
-                                 "等待超时，anDrop 无法确认你是否已在手机上授权。")
+                                 "等待超时，无法确认手机端是否已授权。")
         case .registrationTimeout: L("Registration timed out after approval. Xiaomi may have registered this Mac. anDrop won’t retry automatically.",
-                                     "授权后注册超时。小米可能已注册这台 Mac，anDrop 不会自动重试。")
-        case .denied: L("Xiaomi declined authorization or requires further verification.", "小米拒绝了授权或要求进一步验证。")
+                                     "注册超时。小米可能已完成注册，anDrop 不会自动重试。")
+        case .denied: L("Xiaomi declined authorization or requires further verification.", "小米未授权登录，或需要进一步验证。")
         case .network: L("Xiaomi is busy or unreachable.", "小米服务繁忙或无法连接。")
         case .timeout: L("The request timed out.", "请求超时。")
         case .unavailable: L("Account helper unavailable.", "账号服务不可用。")
         case .keychain: L("Keychain operation failed. Check the saved registration.", "钥匙串操作失败，请检查已保存的注册信息。")
-        case .keychainLocked: L("Unlock this Mac to check the registration.", "请解锁这台 Mac 以检查注册信息。")
+        case .keychainLocked: L("Unlock this Mac to check the registration.", "请解锁这台 Mac 后重试。")
         case .cancelled: L("Cancelled.", "已取消。")
         case .locked: L("Can’t change the registration right now. Close any other copy of anDrop and try again.",
                         "暂时无法更改注册信息。请关闭其他正在运行的 anDrop 后重试。")
         case .changed: L("The saved registration changed. Check Keychain again before unlinking.",
-                         "已保存的注册信息有变。请重新检查钥匙串后再解除关联。")
+                         "注册信息已更改。请先重新检查钥匙串，再解除关联。")
         }
     }
 }
@@ -291,11 +291,141 @@ enum XiaomiAccountRequest {
     }
 }
 
+enum XiaomiBindingCommand {
+    case bind(XiaomiLinkRecord)
+    case clear
+
+    var line: Data {
+        switch self {
+        case .bind(let record):
+            Data("{\"command\":\"bind\",\"record\":\"\(record.data.base64EncodedString())\"}\n".utf8)
+        case .clear:
+            Data("{\"command\":\"clear\"}\n".utf8)
+        }
+    }
+}
+
+@MainActor protocol XiaomiBindingSink: AnyObject {
+    func verifyRecipient() async -> Bool
+    func write(_ command: XiaomiBindingCommand) -> Bool
+    func close()
+}
+
+// Only Process.standardError is remapped to the child's endpoint. Both original
+// descriptors must disappear at exec, including in every other helper.
+@MainActor final class XiaomiBindingSocket {
+    let child: FileHandle
+    private let parent: FileHandle
+    private var closed = false
+
+    init?() {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { return nil }
+        var enabled: Int32 = 1, capacity: Int32 = 65_536
+        let size = socklen_t(MemoryLayout<Int32>.size)
+        guard fds.allSatisfy({ $0 > STDERR_FILENO && fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }),
+              setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, size) == 0,
+              setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &capacity, size) == 0 else {
+            for fd in fds { Darwin.close(fd) }
+            return nil
+        }
+        parent = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
+        child = FileHandle(fileDescriptor: fds[1], closeOnDealloc: true)
+        // Bootloader errors may precede the child's dup and redirection to /dev/null.
+        // Discard them unconditionally. Only ordinary stdout can report binding state.
+        parent.readabilityHandler = { handle in
+            if (try? handle.read(upToCount: 8192))?.isEmpty != false { handle.readabilityHandler = nil }
+        }
+    }
+
+    func write(_ command: XiaomiBindingCommand) -> Bool {
+        writeLine(command.line)
+    }
+
+    private func writeLine(_ line: Data) -> Bool {
+        guard !closed else { return false }
+        // Never wait on the shared engine. On backpressure close the stream so
+        // an incomplete frame cannot be joined to a subsequent bind or clear.
+        let ok = line.count <= 24_000 && line.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let n = Darwin.send(parent.fileDescriptor, bytes.baseAddress?.advanced(by: offset),
+                                    bytes.count - offset, MSG_DONTWAIT)
+                if n > 0 { offset += n }
+                else if n < 0 && errno == EINTR { continue }
+                else { return false }
+            }
+            return true
+        }
+        if !ok { close() }
+        return ok
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        _ = shutdown(parent.fileDescriptor, SHUT_WR)
+        parent.readabilityHandler = nil
+        try? parent.close()
+        try? child.close()
+    }
+
+}
+
+@MainActor final class XiaomiLinkedEngine: XiaomiBindingSink {
+    private let process: Process
+    private let socket: XiaomiBindingSocket
+    private var verifiedPID: pid_t?
+
+    // The account worker reserves 78 for failure to set up its private fd.
+    // Wrong edition/arguments (2), signals and running engines are excluded.
+    static func channelFailedAtLaunch(linked: Bool, ready: Bool, reason: Process.TerminationReason,
+                                      status: Int32) -> Bool {
+        linked && !ready && reason == .exit && status == 78
+    }
+
+    init?(_ process: Process) {
+        guard let url = XiaomiEngineTrust.bundledURL, process.executableURL == url,
+              process.arguments?.isEmpty != false, !process.isRunning,
+              let socket = XiaomiBindingSocket() else { return nil }
+        self.process = process
+        self.socket = socket
+        process.arguments = ["--xiaomi-linked-engine"]
+        process.standardError = socket.child
+    }
+
+    func didLaunch() { try? socket.child.close() }
+
+    func verifyRecipient() async -> Bool {
+        verifiedPID = nil
+        guard process.isRunning, let url = process.executableURL,
+              let trust = await XiaomiEngineTrust.sealedEngine(at: url), process.isRunning else { return false }
+        let pid = process.processIdentifier
+        guard await trust.accepts(pid: pid), !Task.isCancelled, process.isRunning else { return false }
+        verifiedPID = pid
+        return true
+    }
+
+    func write(_ command: XiaomiBindingCommand) -> Bool {
+        defer { verifiedPID = nil }
+        guard process.isRunning else { return false }
+        if case .bind(let record) = command {
+            guard verifiedPID == process.processIdentifier, record.expiresAt > Date() else { return false }
+        }
+        return socket.write(command)
+    }
+
+    func close() {
+        verifiedPID = nil
+        socket.close()
+    }
+}
+
 @MainActor final class XiaomiLinkModel: ObservableObject {
     static var isAvailable: Bool {
         Bundle.main.object(forInfoDictionaryKey: "anDropXiaomiRegistration") as? Bool == true
     }
-
+    enum BindingIssue { case timedOut, unavailable }
     enum State: Equatable {
         case unknown, empty, unverified, expired, linked(Date)
     }
@@ -309,6 +439,7 @@ enum XiaomiAccountRequest {
             }
         }
     }
+    enum BindingState: String { case ready, off, invalid, expired }
 
     @Published private(set) var state: State = .unknown
     @Published private(set) var activity: Activity = .idle
@@ -318,6 +449,10 @@ enum XiaomiAccountRequest {
     @Published private(set) var showingPairing = false
     @Published private(set) var needsConsent = false
     @Published private(set) var confirmingRemoval = false
+    @Published private(set) var bindingReady = false
+    @Published private(set) var bindingIssue: BindingIssue?
+    var canUseBinding: Bool { bindingReady && isLinked && !sleeping }
+    var onBindingLost: (() -> Void)?
     var busy: Bool { activity != .idle }
     var isLinked: Bool {
         if case .linked(let expiry) = state { return expiry > Date() }
@@ -328,51 +463,283 @@ enum XiaomiAccountRequest {
     private let helper: any XiaomiAccountRunning
     private let lockDirectory: URL
     private var operationLock: FileHandle?
+    // This lease covers verification, handoff and the child's entire use of
+    // the record. Withdrawing the UI alone does not revoke the child's copy.
+    private var bindingLock: FileHandle?
+    private let stopTimeout: Duration
     // Compare the exact displayed record without retaining credentials or exposing an ID.
     private var displayedRecord: SHA256.Digest?
     private var work: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
     private var termination: AnyCancellable?
     private var generation = 0
+    private var engine: (any XiaomiBindingSink)?
+    private var bindingWork: Task<Void, Never>?
+    private var bindingGeneration = 0
+    private var bindingRequested = false
+    private var sentRecord: SHA256.Digest?
+    private var waitingForOff = false
+    private var channelClosed: Bool { bindingIssue != nil }
+    private let bindingTimeout: Duration
+    private var bindingWait: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)? {
+        willSet { bindingWait?.task.cancel() }
+    }
     private var sleeping = false
+    private var receiverConflict = false
+    private var retryAfterUnlock = false
+    private var unlinkRequested = false
 
     convenience init() {
         self.init(storage: XiaomiLinkKeychain(), helper: XiaomiAccountProcess(),
                   lockDirectory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("com.takeruf.anDrop.xiaomi-link"))
     }
 
-    init(storage: any XiaomiLinkStorage, helper: any XiaomiAccountRunning, lockDirectory: URL) {
+    init(storage: any XiaomiLinkStorage, helper: any XiaomiAccountRunning, lockDirectory: URL,
+         stopTimeout: Duration = .seconds(5), bindingTimeout: Duration = .seconds(5)) {
         self.storage = storage
         self.helper = helper
         self.lockDirectory = lockDirectory
+        self.stopTimeout = stopTimeout
+        self.bindingTimeout = bindingTimeout
         termination = NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.shutdown() }
     }
 
+    func bindingChannelUnavailable() {
+        guard engine == nil else { return }
+        bindingIssue = .unavailable
+    }
+
+    // Called once for each normal engine's ready event, never by the QR helper.
+    func engineReady(_ channel: any XiaomiBindingSink) {
+        // A new ready event alone cannot prove the previous engine stopped using its copy.
+        guard engine !== channel, sentRecord == nil, !waitingForOff else { return }
+        engineStopped()
+        bindingIssue = nil
+        engine = channel
+        requestBinding()
+    }
+
+    func engineStopped() {
+        cancelPreparation()
+        forgetBinding()
+        engine?.close()
+        engine = nil
+        waitingForOff = false
+        releaseBindingLockIfUnused()
+    }
+
+    // A second copy must be able to unlink. Suspend participation while
+    // receivers conflict, then start from the current Keychain item.
+    func setReceiverConflict(_ conflict: Bool) {
+        guard receiverConflict != conflict else { return }
+        receiverConflict = conflict
+        if conflict {
+            cancelPreparation()
+            clearBinding()
+        } else {
+            requestBinding()
+        }
+    }
+
+    func retryLockedRead() {
+        guard retryAfterUnlock, !sleeping, !unlinkRequested, !busy else { return }
+        retryAfterUnlock = false
+        if engine != nil && !receiverConflict { requestBinding() }
+        else { restore() }
+    }
+
     func sleep() {
         sleeping = true
+        retryAfterUnlock = false
+        cancelPreparation()
+        clearBinding()
         cancel()
     }
 
     func wake() {
+        guard sleeping else { return }
         sleeping = false
         expireIfNeeded()
+        requestBinding()
     }
 
     func shutdown() {
-        sleeping = true
-        expiryTask?.cancel()
-        cancel()
-        helper.stop()
+        sleep()
+        // Closing the socket is not proof that the child has stopped.
+        engine?.close()
+    }
+
+    private func releaseBindingLockIfUnused() {
+        guard sentRecord == nil, !waitingForOff, bindingWork == nil else { return }
+        try? bindingLock?.close()
+        bindingLock = nil
+    }
+
+    private func cancelPreparation() {
+        // Wake or conflict resolution resumes a pending off wait. Unlink has its own deadline.
+        if sleeping || receiverConflict || unlinkRequested { bindingWait = nil }
+        bindingRequested = false
+        bindingGeneration += 1
+        guard let task = bindingWork else { return }
+        bindingWork = nil
+        task.cancel()
+        if activity == .checking && work == nil {
+            generation += 1
+            helper.stop()
+            activity = .idle
+        }
+        releaseBindingLockIfUnused()
+    }
+
+    private func requestBinding() {
+        guard engine != nil, !sleeping, !receiverConflict, !unlinkRequested, !channelClosed,
+              sentRecord == nil else { return }
+        bindingRequested = true
+        if waitingForOff { waitForBindingReply() }
+        prepareIfIdle()
+    }
+
+    private func prepareIfIdle() {
+        guard bindingRequested, !busy, !needsConsent, !confirmingRemoval, !sleeping,
+              !receiverConflict, !unlinkRequested, !waitingForOff, !channelClosed, bindingWork == nil,
+              let engine else { return }
+        bindingRequested = false
+        let token = bindingGeneration
+        bindingWork = Task { [weak self] in
+            guard let self, token == bindingGeneration else { return }
+            defer {
+                if token == bindingGeneration {
+                    bindingWork = nil
+                    releaseBindingLockIfUnused()
+                    prepareIfIdle()
+                }
+            }
+            do {
+                // This is also the startup restore. Re-read after a QR save or
+                // settings restore, once the registration lock has been released.
+                bindingLock = try registrationLock(exclusive: false)
+                let record = try await validatedRecord()
+                guard token == bindingGeneration, self.engine === engine else { return }
+                let digest = SHA256.hash(data: record.data)
+                guard sentRecord != digest else { return }
+                let trusted = await engine.verifyRecipient()
+                guard token == bindingGeneration, self.engine === engine, !Task.isCancelled,
+                      displayedRecord == digest, !sleeping, !unlinkRequested else { return }
+                guard trusted else { failure = .unavailable; return }
+                // Also catch a change made outside the cooperating processes.
+                let current = try await load()
+                guard token == bindingGeneration, self.engine === engine, !Task.isCancelled else { return }
+                guard let current, current.data == record.data else {
+                    displayedRecord = nil
+                    state = current == nil ? .empty : .unknown
+                    failure = current == nil ? nil : .changed
+                    return
+                }
+                expireIfNeeded()
+                guard isLinked, record.expiresAt > Date() else { return }
+                guard !waitingForOff, !confirmingRemoval else { bindingRequested = true; return }
+                guard engine.write(.bind(record)) else {
+                    bindingIssue = .unavailable
+                    engine.close()
+                    failure = .unavailable
+                    return
+                }
+                sentRecord = digest
+                waitForBindingReply()
+            } catch {
+                guard token == bindingGeneration else { return }
+                clearBinding()
+                failure = state == .empty ? nil : (error as? XiaomiLinkFailure ?? .unavailable)
+            }
+        }
+    }
+
+    private func waitForBindingReply() {
+        guard bindingWait == nil, !sleeping, !receiverConflict, !unlinkRequested, !channelClosed else { return }
+        let deadline = ContinuousClock.now + bindingTimeout
+        bindingWait = (deadline, Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.expireBindingWait()
+        })
+    }
+
+    private func expireBindingWait() {
+        guard let bindingWait, ContinuousClock.now >= bindingWait.deadline else { return }
+        self.bindingWait = nil
+        // Retire this stream. Only off or a confirmed exit can release its lease.
+        bindingIssue = .timedOut
+        clearBinding()
+        engine?.close()
+    }
+
+    private func forgetBinding() {
+        bindingWait = nil
+        let hadRegistration = sentRecord != nil
+        sentRecord = nil
+        bindingReady = false
+        if hadRegistration { onBindingLost?() }
+    }
+
+    private func clearBinding() {
+        guard sentRecord != nil, let engine else { return }
+        forgetBinding()
+        // An off acknowledgement is a barrier between generations on the
+        // same stream. An earlier ready must never authorize the next record.
+        waitingForOff = true
+        if engine.write(.clear) {
+            waitForBindingReply()
+        } else if !channelClosed {
+            bindingIssue = .unavailable
+            engine.close()
+        }
+    }
+
+    func receiveBinding(_ value: [String: Any], line: Data) {
+        guard value.count == 2, value["event"] as? String == "xiaomi_binding",
+              let raw = value["state"] as? String, let state = BindingState(rawValue: raw),
+              line.count <= 256, line.allSatisfy({ (32...126).contains($0) || $0 == 9 }),
+              line.count(where: { $0 == 58 }) == 2, line.count(where: { $0 == 44 }) == 1
+        else { clearBinding(); return }
+        receiveBinding(state)
+    }
+
+    func receiveBinding(_ state: BindingState) {
+        // A queued reply can run before the timer resumes on the main actor.
+        expireBindingWait()
+        if waitingForOff {
+            guard state == .off else { return }
+            bindingWait = nil
+            waitingForOff = false
+            releaseBindingLockIfUnused()
+            prepareIfIdle()
+            return
+        }
+        guard let sentRecord, !sleeping, !unlinkRequested else { return }
+        switch state {
+        case .ready:
+            guard displayedRecord == sentRecord, isLinked else { clearBinding(); return }
+            bindingWait = nil
+            bindingReady = true
+        case .off, .invalid, .expired:
+            forgetBinding()
+            releaseBindingLockIfUnused()
+            if state == .expired { self.state = .expired }
+            if state == .invalid { self.state = .unverified; failure = .invalid }
+        }
     }
 
     func expireIfNeeded(now: Date = Date()) {
         guard case .linked(let expiry) = state, expiry <= now else { return }
         state = .expired
+        cancelPreparation()
+        clearBinding()
     }
 
     func restore() {
-        guard !sleeping, !busy, !needsConsent, !confirmingRemoval else { return }
+        guard !sleeping, !busy, !needsConsent, !confirmingRemoval, bindingWork == nil else { return }
         start(.checking) {
             self.operationLock = try self.registrationLock(exclusive: false)
             _ = try await self.readVerified()
@@ -416,6 +783,7 @@ enum XiaomiAccountRequest {
             self.activity = .saving
             do { try await self.storage.save(value) }
             catch { self.state = .unknown; throw XiaomiLinkFailure.keychain }
+            self.unlinkRequested = false
             self.markLinked(value)
         }
     }
@@ -424,9 +792,10 @@ enum XiaomiAccountRequest {
         showingPairing = false
         needsConsent = false
         confirmingRemoval = false
-        // Never interrupt a committed Keychain save or removal.
+        // Closing settings must not cancel startup / wake verification or
+        // undo an already confirmed removal.
         guard activity.canCancelLink || (activity == .checking && work != nil)
-        else { return }
+        else { prepareIfIdle(); return }
         generation += 1
         work?.cancel()
         helper.stop()
@@ -436,13 +805,34 @@ enum XiaomiAccountRequest {
     func beginUnlink() {
         guard !busy, !needsConsent, !confirmingRemoval, displayedRecord != nil else { return }
         confirmingRemoval = true
+        // A pending signature check or final read must not replace the
+        // displayed item while the user decides. Cancel resumes from storage.
+        if bindingWork != nil {
+            cancelPreparation()
+            bindingRequested = true
+        }
     }
 
     func unlink() {
         guard confirmingRemoval, !busy, let expected = displayedRecord else { return }
         confirmingRemoval = false
+        unlinkRequested = true
+        retryAfterUnlock = false
+        cancelPreparation()
+        clearBinding()
         start(.removing) {
-            self.operationLock = try self.registrationLock(exclusive: true)
+            let deadline = ContinuousClock.now + self.stopTimeout
+            while self.waitingForOff && !self.channelClosed && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard !self.waitingForOff else {
+                if !self.channelClosed {
+                    self.bindingIssue = .timedOut
+                    self.engine?.close()
+                }
+                throw XiaomiLinkFailure.unavailable
+            }
+            self.operationLock = try await self.removalLock(until: deadline)
             if let current = try await self.load() {
                 guard SHA256.hash(data: current.data) == expected else {
                     self.displayedRecord = nil
@@ -456,18 +846,47 @@ enum XiaomiAccountRequest {
             self.expiryTask?.cancel()
             self.displayedRecord = nil
             self.state = .empty
+            self.unlinkRequested = false
+        }
+    }
+
+    // For the dedicated, authenticated endpoint only. Never publish the bytes.
+    func validatedRecord() async throws -> XiaomiLinkRecord {
+        guard !busy, !needsConsent, !confirmingRemoval, !sleeping, !unlinkRequested else {
+            throw XiaomiLinkFailure.unavailable
+        }
+        activity = .checking
+        let token = generation
+        defer { if generation == token { activity = .idle } }
+        do {
+            let readLock = try bindingLock == nil ? registrationLock(exclusive: false) : nil
+            defer { try? readLock?.close() }
+            let value = try await readVerified()
+            guard generation == token else { throw CancellationError() }
+            guard let value else { throw XiaomiLinkFailure.invalid }
+            failure = nil
+            return value
+        } catch {
+            guard generation == token, !Task.isCancelled else { throw CancellationError() }
+            let reason = error as? XiaomiLinkFailure ?? .unavailable
+            failure = state == .empty ? nil : reason
+            throw reason
         }
     }
 
     private func load() async throws -> XiaomiLinkRecord? {
         let token = generation
+        retryAfterUnlock = false
         let record: XiaomiLinkRecord?
         do { record = try await storage.load() }
         catch {
             guard token == generation, !Task.isCancelled else { throw CancellationError() }
+            clearBinding()
             displayedRecord = nil
             state = .unknown
-            if error as? XiaomiLinkKeychainError == .locked {
+            if error as? XiaomiLinkKeychainError == .locked, activity == .checking || bindingWork != nil,
+               !unlinkRequested, !sleeping {
+                retryAfterUnlock = true
                 throw XiaomiLinkFailure.keychainLocked
             }
             throw XiaomiLinkFailure.keychain
@@ -480,13 +899,16 @@ enum XiaomiAccountRequest {
     private func readVerified() async throws -> XiaomiLinkRecord? {
         let token = generation
         guard let record = try await load() else {
+            clearBinding()
             displayedRecord = nil
             state = .empty
             return nil
         }
+        if let sentRecord, sentRecord != SHA256.hash(data: record.data) { clearBinding() }
         do { try await verify(record) }
         catch {
             guard token == generation, !Task.isCancelled else { throw CancellationError() }
+            clearBinding()
             displayedRecord = SHA256.hash(data: record.data)
             state = error as? XiaomiLinkFailure == .expired ? .expired : .unverified
             throw error
@@ -520,6 +942,20 @@ enum XiaomiAccountRequest {
         }
     }
 
+    // Allow the other receiver's next conflict check and clear to complete.
+    // Never upgrade a shared flock or block the main actor.
+    private func removalLock(until deadline: ContinuousClock.Instant) async throws -> FileHandle {
+        while ContinuousClock.now < deadline {
+            do { return try registrationLock(exclusive: true) }
+            catch XiaomiLinkFailure.locked where receiverConflict {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        throw XiaomiLinkFailure.locked
+    }
+
+    // One stable, empty inode per sandbox. Never unlink it or pass the descriptor to the helper.
+    // flock is nonblocking and tied to the open file description, independent of the task's thread.
     private func registrationLock(exclusive: Bool) throws -> FileHandle {
         do {
             try FileManager.default.createDirectory(at: lockDirectory, withIntermediateDirectories: true,
@@ -575,6 +1011,11 @@ enum XiaomiAccountRequest {
             registrationMayExist = true
         }
         activity = .idle
+        if reason == nil && isLinked && sentRecord == nil { requestBinding() }
+        else {
+            if reason != nil && reason != .cancelled { bindingRequested = false }
+            prepareIfIdle()
+        }
     }
 }
 
@@ -586,9 +1027,21 @@ extension XiaomiLinkModel {
         case .registering: L("Registering this Mac…", "正在注册这台 Mac…")
         case .checking, .verifying: L("Verifying locally…", "正在本地验证…")
         case .saving: L("Saving to Keychain…", "正在保存到钥匙串…")
-        case .removing: L("Removing from this Mac…", "正在从这台 Mac 移除…")
+        case .removing: L("Removing from this Mac…", "正在解除关联…")
         case .idle: ""
         }
+    }
+}
+
+// Match the painted bounds of AppIcon.icns (35 pt inside a 40 pt frame).
+private struct XiaomiArtwork: View {
+    let logo: NSImage
+    let size: CGFloat
+
+    var body: some View {
+        Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .circular))
     }
 }
 
@@ -596,13 +1049,13 @@ struct XiaomiLinkSettings<Artwork: View>: View {
     @ObservedObject var model: XiaomiLinkModel
     let logo: NSImage?
     let artwork: Artwork
+    let autoAcceptTrusted: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if let logo {
-                    Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
-                        .frame(width: 31, height: 31)
+                    XiaomiArtwork(logo: logo, size: 31)
                         .frame(width: 38, height: 38)
                         .accessibilityHidden(true)
                 }
@@ -635,33 +1088,34 @@ struct XiaomiLinkSettings<Artwork: View>: View {
             }
             if !model.showingPairing && model.registrationMayExist && !model.busy && model.failure != .registrationTimeout {
                 Text(L("Xiaomi may already have registered this Mac. anDrop won’t retry automatically.",
-                       "小米可能已注册这台 Mac，anDrop 不会自动重试。")).font(.callout).foregroundStyle(.secondary)
+                       "小米可能已完成注册，anDrop 不会自动重试。")).font(.callout).foregroundStyle(.secondary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: Binding(get: { model.showingPairing }, set: { visible in
             if !visible && model.showingPairing { model.cancel() }
         })) {
-            XiaomiPairingSheet(model: model, logo: logo, artwork: artwork)
+            XiaomiPairingSheet(model: model, logo: logo, artwork: artwork, autoAcceptTrusted: autoAcceptTrusted)
         }
-        .alert(L("Unlink on this Mac?", "在这台 Mac 上解除关联？"),
+        .alert(L("Unlink on this Mac?", "解除小米账号关联？"),
                isPresented: Binding(get: { model.confirmingRemoval }, set: { _ in })) {
             Button(L("Cancel", "取消"), role: .cancel, action: model.cancel)
             Button(L("Unlink", "解除关联"), role: .destructive, action: model.unlink)
         } message: {
             Text(L("This removes local credentials only. The PC may remain registered with Xiaomi.",
-                   "仅删除本机凭据，不会远程注销小米账号下的电脑。"))
+                   "只会删除这台 Mac 上的凭据。小米仍可能保留这台 Mac 的注册记录。"))
         }
     }
 
     private var status: String {
         switch model.state {
-        case .empty: L("Scan with Xiaomi Account on your phone to link this Mac.",
-                       "用手机上的「小米账号」扫码关联这台 Mac。")
-        case .unknown: L("Check account status", "检查账号状态")
-        case .unverified: L("Verify this Mac again", "请重新验证这台 Mac")
-        case .linked where model.isLinked: L("Linked. Transfers still require approval.", "已关联，接收文件仍需确认。")
-        case .linked, .expired: L("Registration expired. Unlink before registering again.", "注册已过期，请先解除关联再重新注册。")
+        case .empty: L("Link this Mac using Xiaomi Account on your phone.",
+                       "用手机上的「小米账号」扫码关联。")
+        case .unknown: L("Account status unknown", "尚未确认关联状态")
+        case .unverified: L("Verification required", "需要重新验证")
+        case .linked where model.canUseBinding: L("Verified devices on this account are trusted.", "已信任该账号下通过验证的设备。")
+        case .linked where model.isLinked: L("Linked. Account verification is unavailable.", "已关联，账号验证暂不可用。")
+        case .linked, .expired: L("Registration expired. Unlink before registering again.", "注册已过期。请解除关联后重新扫码。")
         }
     }
 
@@ -688,6 +1142,7 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
     @ObservedObject var model: XiaomiLinkModel
     let logo: NSImage?
     let artwork: Artwork
+    let autoAcceptTrusted: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -698,8 +1153,8 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
                         Circle().fill(.tertiary).frame(width: 4, height: 4)
                     }
                     if let logo {
-                        Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
-                            .frame(width: 32, height: 32).frame(width: 40, height: 40)
+                        XiaomiArtwork(logo: logo, size: 35)
+                            .frame(width: 40, height: 40)
                     }
                 }
                 .accessibilityHidden(true)
@@ -730,24 +1185,47 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
         return L("Couldn’t link this Mac", "未能关联这台 Mac")
     }
 
+    private var receiveHint: some View {
+        VStack(alignment: model.needsConsent ? .leading : .center, spacing: 4) {
+            Text(autoAcceptTrusted
+                 ? L("Files from verified devices on this account are accepted automatically.",
+                     "自动接收同一账号下已验证设备发来的文件。")
+                 : L("You’ll be asked to accept files even from verified devices on this account.",
+                     "接收同一账号下已验证设备发来的文件时，仍需确认。"))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(SettingsSection.autoAcceptPath)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 3) {
+                    Image(systemName: autoAcceptTrusted ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .accessibilityHidden(true)
+                    Text(autoAcceptTrusted ? L("On", "已开启") : L("Off", "已关闭"))
+                }
+                .foregroundStyle(autoAcceptTrusted ? Color.green : Color.secondary)
+                .fixedSize()
+            }
+            .font(.callout)
+            .accessibilityElement(children: .combine)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private var content: some View {
         if model.needsConsent {
             Text(L("Use your own Xiaomi Account to register this Mac as a PC.",
-                   "使用你在手机上登录的本人小米账号，将这台 Mac 注册为电脑。"))
+                   "登录后，这台 Mac 将注册到你的小米账号。"))
             VStack(alignment: .leading, spacing: 12) {
-                Label(L("anDrop will contact Xiaomi to get a QR code. Approve sign-in on your phone.",
-                        "anDrop 将连接小米获取二维码。请在手机上扫码并确认登录。"), systemImage: "qrcode")
+                Label(L("anDrop will request a QR code from Xiaomi. Scan it and confirm sign-in on your phone.",
+                        "anDrop 会连接小米获取二维码。请用自己的小米账号扫码登录。"), systemImage: "qrcode")
                 Label(L("Credentials are saved only in this Mac’s Keychain. Xiaomi may keep the PC registration even if you cancel or unlink.",
-                        "凭据仅保存在本机钥匙串中。即使取消或解除关联，小米仍可能保留电脑注册记录。"), systemImage: "lock")
-                Label(L("File transfers still require approval.",
-                        "接收文件仍需确认。"), systemImage: "arrow.up.arrow.down")
+                        "登录凭据只保存在这台 Mac 的钥匙串中。取消或解除关联后，小米仍可能保留这台 Mac 的注册记录。"), systemImage: "lock")
+                Label { receiveHint } icon: { Image(systemName: "arrow.up.arrow.down") }
             }
             .multilineTextAlignment(.leading).labelStyle(.titleAndIcon)
             .font(.callout).padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
         } else if let image = model.qr {
             Text(L("On your phone, open Xiaomi Account, scan this code and approve sign-in.",
-                   "打开手机上的「小米账号」，用「扫一扫」扫描下方二维码并确认登录。"))
+                   "打开手机上的「小米账号」，点「扫一扫」，扫码后确认登录。"))
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
                 .frame(width: 220, height: 220).padding(12)
                 .background(.white, in: RoundedRectangle(cornerRadius: 12))
@@ -759,13 +1237,12 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
             ProgressView().controlSize(.regular).padding(12)
         } else if model.isLinked {
             Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(.green)
-            Text(L("This Mac is registered. File transfers still require approval.",
-                   "这台 Mac 已注册。接收文件仍需确认。"))
+            receiveHint
         } else {
             Text((model.failure ?? .expired).message)
             if model.registrationMayExist && model.failure != .registrationTimeout {
                 Text(L("Xiaomi may already have registered this Mac. anDrop won’t retry automatically.",
-                       "小米可能已注册这台 Mac，anDrop 不会自动重试。"))
+                       "小米可能已完成注册，anDrop 不会自动重试。"))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -774,7 +1251,7 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
     @ViewBuilder private var actions: some View {
         if model.needsConsent {
             Button(L("Cancel", "取消"), action: model.cancel).keyboardShortcut(.cancelAction)
-            Button(L("I agree · Connect to Xiaomi", "本人同意并连接小米"), action: model.confirmLink)
+            Button(L("Agree and Connect to Xiaomi", "同意并连接小米"), action: model.confirmLink)
                 .buttonStyle(.borderedProminent)
         } else if model.busy {
             Button(L("Cancel", "取消"), action: model.cancel)

@@ -28,21 +28,31 @@ def port_parameters(info, connection, inline):
 
 class Lane(Control):
     async def associate(self, session):
-        packet = await session.control.read()
-        require(len(packet) >= 50 and packet[:2] == b'\x29\x04' and packet[4:6] == b'\1\1',
-                'port_packet')
-        data = session.cipher.decrypt(packet[6:18], packet[18:], None)
-        require(len(data) >= 16 and data[:4] == b'\x10\0\2\x10' and
-                int.from_bytes(data[4:6], 'big') == len(data), 'port_request')
-        info = fields(data[16:])
-        key, request = port_parameters(info, session.connection, session.inline_port)
+        account = hasattr(session, 'read_sdk')
+        if account:
+            info = await session.read_sdk(2)
+            require(info.keys() == {1, 2, 3, 4} and info[3] == session.full, 'port_session')
+            key, request = port_parameters(info, session.full, None)
+            require(request < 2**32, 'port_request_id')
+        else:
+            packet = await session.control.read()
+            require(len(packet) >= 50 and packet[:2] == b'\x29\x04' and packet[4:6] == b'\1\1',
+                    'port_packet')
+            data = session.cipher.decrypt(packet[6:18], packet[18:], None)
+            require(len(data) >= 16 and data[:4] == b'\x10\0\2\x10' and
+                    int.from_bytes(data[4:6], 'big') == len(data), 'port_request')
+            info = fields(data[16:])
+            key, request = port_parameters(info, session.connection, session.inline_port)
         self.cipher = AESGCM(key)
         token = secrets.randbelow(0x3fffffff) + 1
         reply = message((1, request), (2, token), (3, self.sock.getsockname()[1]), (5, 1))
-        frame = struct.pack('!BBBBH10x', 16, 0, 3, 16, len(reply)+16) + reply
-        iv = secrets.token_bytes(12)
-        sealed = iv + session.cipher.encrypt(iv, frame, None)
-        await session.control.write(struct.pack('!BBHBB', 41, 4, len(sealed)+6, session.remote, 1) + sealed)
+        if account:
+            await session.write_sdk(3, reply)
+        else:
+            frame = struct.pack('!BBBBH10x', 16, 0, 3, 16, len(reply)+16) + reply
+            iv = secrets.token_bytes(12)
+            sealed = iv + session.cipher.encrypt(iv, frame, None)
+            await session.control.write(struct.pack('!BBHBB', 41, 4, len(sealed)+6, session.remote, 1) + sealed)
         peer = session.control.sock.getpeername()[0]
         loop = asyncio.get_running_loop()
         async with asyncio.timeout(6):

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Everyone-mode Bonjour registration and incoming Lyra transfer."""
+"""Guest and authenticated Bonjour registration and incoming Lyra transfer."""
 import asyncio
 import base64
 from contextlib import contextmanager
@@ -20,8 +20,40 @@ from lyra_session import require
 from network_routes import interfaces, lan_socket
 
 
+def linked(engine):
+    binding = getattr(engine, 'xiaomi_binding', None)
+    return binding if binding and binding.active and engine.xiaomi_name else None
+
+
 def allowed(engine):
-    return bool(engine.lyra_name and not engine.trusted_only)
+    return bool((engine.lyra_name and not engine.trusted_only) or linked(engine))
+
+
+async def open_service(engine, control, ident, label, stage, binding):
+    if binding:
+        from lyra_account_session import AccountReceiver
+        from lyra_account_codec import fields as decode
+        first = await control.read()
+        family, physical = unpack(first)
+        require(family == 9 and physical.get(2) == 1, 'sync_request')
+        device = decode(decode(physical[3], repeated=(6,))[2])
+        control.buffer[:0] = first
+        # Sync fields select a protocol only. Account proof failures are terminal.
+        if (device.get(3) == 1
+                and device.get(4) == binding.account().account_id[:4].encode()):
+            receiver = AccountReceiver(control, stage, binding)
+            try:
+                await receiver.accept(label)
+                require(receiver.valid(engine), 'account_unavailable')
+                return receiver, receiver
+            except BaseException:
+                receiver.release()
+                raise
+    require(engine.lyra_name and not engine.trusted_only, 'guest_disabled')
+    engine.linked_listener = None
+    receiver = Receiver(control)
+    await receiver.accept_service(ident, label, stage)
+    return receiver, None
 
 
 async def supervise(engine, emit, t):
@@ -35,18 +67,22 @@ async def supervise(engine, emit, t):
         await asyncio.sleep(1)
 
 
-def advertisement(ident, port, name):
-    data = (bytes([0, 0, MACBOOK_TYPE]) + ident + bytes([1, 1, 128, 2, len(name)]) + name
+def advertisement(ident, port, name, *, linked_pc=False):
+    data = (bytes([0, 0, 21 if linked_pc else MACBOOK_TYPE]) + ident + bytes([1, 1, 128, 2, len(name)]) + name
             + bytes([10, 3, 1]) + port.to_bytes(2, 'big'))
     rows = [b'AppData=' + base64.b64encode(data), b'MediumType=128', b'CH=0']
+    if linked_pc:
+        # Only publish our own service. No account ID, token or certificate.
+        from lyra_account_session import _APP, _OWN
+        rows.extend((b'anDropApp=' + _APP, b'anDropOS=Darwin', b'anDropSvc=' + _OWN))
     return b''.join(bytes([len(row)]) + row for row in rows)
 
 
 @contextmanager
-def announce(link, ident, port, name):
+def announce(link, ident, port, name, *, linked_pc=False):
     dns = ctypes.CDLL(None)
     ref = ctypes.c_void_p()
-    txt = advertisement(ident, port, name)
+    txt = advertisement(ident, port, name, linked_pc=linked_pc)
     register = dns.DNSServiceRegister
     register.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint32, ctypes.c_uint32,
                          *([ctypes.c_char_p]*4), ctypes.c_uint16, ctypes.c_uint16,
@@ -105,7 +141,10 @@ def publish(tmp, name, digest, folder, saved):
 
 
 async def listen(engine, emit, t):
-    active = tmp = batch = None
+    active = tmp = batch = account = None
+    binding = linked(engine)
+    if binding:
+        engine.linked_listener = asyncio.current_task()
     saved = []
     phase = 'listen'
 
@@ -117,13 +156,20 @@ async def listen(engine, emit, t):
         return allowed(engine) and engine.lyra_listener is asyncio.current_task()
 
     def check_destination():
+        require(account is None or account.valid(engine), 'account_unavailable')
         require(enabled() and engine.session is active and destination == engine.destination, 'disabled')
 
     async def approve(name, size, *, count=1):
         nonlocal active, tmp
         require(enabled() and not engine.busy, 'busy')
         device_type = sync_device_type(packet)
-        if device_type == 1:
+        if account:
+            require(account.valid(engine), 'account_unavailable')
+            if account.kind == 1:
+                kind, peer_label = 'phone', t('Xiaomi phone (same account)', '小米手机（同一账号）')
+            else:
+                kind, peer_label = 'tablet', t('Xiaomi tablet (same account)', '小米平板（同一账号）')
+        elif device_type == 1:
             kind, peer_label = 'phone', t('Xiaomi phone (unverified)', '小米手机（未经验证）')
         elif device_type == 2:
             kind, peer_label = 'tablet', t('Xiaomi tablet (unverified)', '小米平板（未经验证）')
@@ -137,7 +183,7 @@ async def listen(engine, emit, t):
         metadata = dict(fileName=name, totalSize=size)
         if count > 1:
             metadata['fileCount'] = count
-        options = {}
+        options = dict(account=account) if account else {}
         if batch and batch.offered_files:
             options['validated_files'] = batch.offered_files
         if batch and batch.thumbnail:
@@ -164,7 +210,9 @@ async def listen(engine, emit, t):
     try:
         destination = engine.destination
         folder = Path(destination).resolve(strict=True)
-        label = engine.lyra_name.encode()
+        label = (engine.xiaomi_name if binding else engine.lyra_name).encode()
+        if binding:
+            label = label[:15].decode('utf-8', 'ignore').rstrip().encode()
         require(0 < len(label) <= 15, "label")
         links = await asyncio.to_thread(interfaces)
         link = next((x for x in links if x.interface.startswith('en') and
@@ -172,9 +220,10 @@ async def listen(engine, emit, t):
         if not link or not enabled():
             await asyncio.sleep(8)
             return
-        ident = engine.lyra_ident
+        ident = bytes.fromhex(binding.account().short_id) if binding else engine.lyra_ident
         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
-            with announce(link, ident, sock.getsockname()[1], label):
+            args = dict(linked_pc=True) if binding else {}
+            with announce(link, ident, sock.getsockname()[1], label, **args):
                 emit('diagnostic', detail='lyra_listening')
                 loop = asyncio.get_running_loop()
                 while True:
@@ -190,8 +239,7 @@ async def listen(engine, emit, t):
             sock.connect(peer)
             control = Control(sock)
             await control.input(packet)
-            session = Receiver(control)
-            await session.accept_service(ident, label, stage)
+            session, account = await open_service(engine, control, ident, label, stage, binding)
             batch = IncomingBatch(folder, approve, check_destination,
                                   lambda: engine.update(active, 'confirming'), saved)
             accepted = await Inbox(session).receive(approve, save, stage,
@@ -223,6 +271,10 @@ async def listen(engine, emit, t):
             await asyncio.sleep(8)
     finally:
         try:
+            if account:
+                account.release()
+            if getattr(engine, 'linked_listener', None) is asyncio.current_task():
+                engine.linked_listener = None
             if tmp is not None:
                 tmp.close()
             if batch is not None:
