@@ -47,13 +47,13 @@ struct SettingsNavigation {
 }
 
 enum SettingsSection: CaseIterable {
-    case updates, finder, startup, notifications, requests, destination, photos, history
+    case updates, finder, startup, notifications, requests, xiaomiAccount, destination, photos, history
     case name, trusted, hidden, compatibility, support, version, developerMode
 
     var pane: SettingsPane {
         switch self {
         case .updates, .finder, .startup, .notifications: .general
-        case .requests, .destination, .photos, .history: .transfers
+        case .requests, .xiaomiAccount, .destination, .photos, .history: .transfers
         case .name, .trusted, .hidden: .devices
         case .compatibility, .support, .version: .help
         case .developerMode: .developer
@@ -62,6 +62,7 @@ enum SettingsSection: CaseIterable {
 
     var labels: (en: String, zh: String, keywords: String) {
         switch self {
+        case .xiaomiAccount: ("Xiaomi Account", "小米账号", "mi account sign in login QR link unlink 70036 registration certificate keychain 扫码 登录 二维码 关联 解除 注册 证书 钥匙串")
         case .finder: ("Finder Share Menu", "访达共享菜单", "sharing extension set up enable right click 共享扩展 右键 设置 启用")
         case .startup: ("Language & Startup", "语言与启动", "open at login english chinese system default 登录时启动 开机 自启 中文 英文 跟随系统")
         case .notifications: ("Notifications", "通知", "show progress persistent alerts banners 显示进度通知 横幅 提醒 持续")
@@ -80,11 +81,12 @@ enum SettingsSection: CaseIterable {
         }
     }
 
-    static func matches(_ query: String, updatesAvailable: Bool) -> [Self] {
+    static func matches(_ query: String, updatesAvailable: Bool, xiaomiAvailable: Bool = true) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return [] }
         return allCases.filter { section in
             if section == .updates && !updatesAvailable { return false }
+            if section == .xiaomiAccount && !xiaomiAvailable { return false }
             let (en, zh, keywords) = section.labels
             let index = [en, zh, keywords, section.pane.titles.en, section.pane.titles.zh].joined(separator: " ")
             return terms.allSatisfy { index.localizedStandardContains(String($0)) }

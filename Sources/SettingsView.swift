@@ -125,7 +125,8 @@ struct SettingsView: View {
     }
 
     private var results: [SettingsSection] {
-        SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable)
+        SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable,
+                                xiaomiAvailable: XiaomiLinkModel.isAvailable)
     }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
@@ -388,7 +389,8 @@ struct SettingsView: View {
                 Text(section.title).font(.headline).padding(.horizontal, 10)
                     .accessibilityAddTraits(.isHeader)
             }
-            settingsCard(highlighted: target == section, content: content)
+            let highlighted = target == section || (section == .requests && target == .xiaomiAccount)
+            settingsCard(highlighted: highlighted, content: content)
         }
         .id(section)
     }
@@ -445,7 +447,7 @@ struct SettingsView: View {
                 Text(L("Allow Notifications", "允许通知"))
                 Text(model.notificationsAllowed ? L("On", "已开启") : L("Off", "已关闭")).foregroundStyle(.secondary)
                 Spacer()
-                Button(L("Notification Settings…", "通知设置…")) {
+                Button(L("Notification Settings", "通知设置")) {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                         NSWorkspace.shared.open(url)
                     }
@@ -482,13 +484,20 @@ struct SettingsView: View {
             settingSwitch(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(
                 get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }
             ))
+            if XiaomiLinkModel.isAvailable {
+                Divider()
+                XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.image(for: "Xiaomi"),
+                                   artwork: AppArtwork(size: 40))
+                    .id(SettingsSection.xiaomiAccount)
+                    .onAppear { model.xiaomiLink.restore() }
+            }
         }
         group(.destination) {
             HStack {
                 Label(model.destination, systemImage: "folder.fill")
                     .lineLimit(1).truncationMode(.middle).help(model.destination)
                 Spacer()
-                Button(L("Change…", "更改…"), action: model.chooseDestination).disabled(model.busy)
+                Button(L("Change", "更改"), action: model.chooseDestination).disabled(model.busy)
             }
             hint(L("Existing files are never overwritten.", "同名文件不会被覆盖。"))
         }
@@ -558,7 +567,7 @@ struct SettingsView: View {
                 Text(SettingsSection.trusted.title).font(.headline)
                 Text("\(peers.count)").foregroundStyle(.secondary)
                 Spacer()
-                Button(L("Manage…", "管理…")) { managingTrustedDevices = true }
+                Button(L("Manage", "管理")) { managingTrustedDevices = true }
                     .accessibilityLabel(L("Manage Trusted Devices", "管理受信任的设备"))
             }
             if peers.isEmpty {
@@ -588,7 +597,7 @@ struct SettingsView: View {
                 Text(SettingsSection.hidden.title).font(.headline)
                 Text("\(model.hiddenDevices.devices.count)").foregroundStyle(.secondary)
                 Spacer()
-                Button(L("Manage…", "管理…")) { managingHiddenDevices = true }
+                Button(L("Manage", "管理")) { managingHiddenDevices = true }
                     .accessibilityLabel(L("Manage Hidden Devices", "管理已隐藏的设备"))
             }
             hint(L("Hiding a device removes it from the recipient list. Your receiving rules stay the same.",
@@ -668,7 +677,7 @@ struct SettingsView: View {
             HStack {
                 hint(L("Preview the log before reporting a problem.", "提交问题前可先预览诊断日志。"))
                 Spacer()
-                Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
+                Button(L("Diagnostics & Bug Report", "诊断与问题反馈")) { model.showDiagnostics() }
             }
         }
         group(.version) {
@@ -722,9 +731,9 @@ private struct DeveloperTraceView: View {
                 Button(recording ? L("Stop", "停止记录") : L("Start Recording", "开始记录")) {
                     if recording { model.stopDeveloperTrace() } else { model.startDeveloperTrace() }
                 }
-                Button(L("Preview Report…", "预览报告…")) { model.showDiagnostics() }
-                    .accessibilityLabel(model.combinedDiagnostics ? L("Preview Report & Email…", "预览报告并反馈…")
-                                                                 : L("Diagnostics & Bug Report…", "诊断与问题反馈…"))
+                Button(L("Preview Report", "预览报告")) { model.showDiagnostics() }
+                    .accessibilityLabel(model.combinedDiagnostics ? L("Preview Report & Email", "预览报告并反馈")
+                                                                 : L("Diagnostics & Bug Report", "诊断与问题反馈"))
             }
             if model.combinedDiagnostics {
                 Text(L("Shows the latest 500 events. Up to 10,000 events go into the report. Recording stops at the limit, after 10 minutes or when Settings closes.",
@@ -757,7 +766,7 @@ private struct DeveloperTraceView: View {
                 HStack {
                     Button(L("Clear", "清除"), action: model.clearDeveloperTrace)
                     Spacer()
-                    Button(L("Export Redacted Log…", "导出脱敏日志…"), action: export)
+                    Button(L("Export Redacted Log", "导出脱敏日志"), action: export)
                 }
                 Text(L("The redacted text export omits names, device IDs and payloads.",
                        "单独导出的脱敏文本不含名称、设备标识和原始通信内容。"))
@@ -795,7 +804,7 @@ private struct FinderSharingSettings: View {
             }
             Spacer(minLength: 0)
             if status != .missing {
-                Button(status == .ready ? L("Manage…", "管理…") : L("Set Up…", "设置…"), action: openSettings)
+                Button(status == .ready ? L("Manage", "管理") : L("Set Up", "设置"), action: openSettings)
                     .fixedSize()
             }
         }
@@ -901,7 +910,7 @@ private struct ConnectionLabView: View {
                                 HStack {
                                     Text(verbatim: peer.name + "  " + peer.address).lineLimit(1)
                                     Spacer()
-                                    Button(sending ? L("Request connection…", "请求连接…") : L("Allow once…", "允许一次…")) {
+                                    Button(sending ? L("Request connection", "请求连接") : L("Allow once", "允许一次")) {
                                         selected = peer
                                     }.disabled(!model.canTest)
                                 }

@@ -1,6 +1,6 @@
 # anDrop Privacy Policy
 
-Last updated: December 24, 2026
+Last updated: December 25, 2026
 
 anDrop is developed and provided by **TakeruF**. This policy covers the macOS app and its Finder Share extension, including the GitHub distribution and any Mac App Store distribution. Their update mechanisms differ as described below.
 
@@ -37,6 +37,8 @@ Diagnostics are not automatically sent. If you choose to report a problem, anDro
 Support information is used to respond to your request, investigate problems and improve anDrop. It is retained while needed for those purposes and deleted when no longer needed, except where retention is required by law or to resolve a dispute. You can request deletion by contacting the same address. TakeruF does not sell support information or use it for advertising.
 
 ## Internet connections and distribution channels
+
+**Optional Xiaomi registration.** After you agree to register this Mac, anDrop contacts Xiaomi to request a QR code. If you approve on your phone, anDrop uses the Xiaomi session to request a PC certificate. Xiaomi receives a generated device identifier, the device type and a certificate request containing a public key. The private key stays on this Mac. The macOS login Keychain stores the Xiaomi account ID, certificates and private key. anDrop does not save the QR code, login cookies or session token. Unlinking removes the local record. Xiaomi may retain the PC registration even after cancellation or unlinking. Transfers still use guest mode.
 
 - **GitHub version:** Sparkle checks the update feed and downloads signed updates from GitHub. Automatic checks and installation are enabled by default and can be disabled in Settings → Updates. Update requests expose ordinary connection information, such as your public IP address and HTTP client/version information, to GitHub and its delivery providers. File contents, transfer history and diagnostic reports are not attached to update requests; Sparkle system profiling is disabled.
 - **Mac App Store version:** Sparkle and its GitHub update checks are excluded. Updates are handled by Apple through the Mac App Store under Apple's privacy practices. This statement describes that distribution configuration and does not announce App Store availability.

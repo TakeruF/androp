@@ -241,7 +241,7 @@ struct UpdateSettingsView: View {
                 subtitle.font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button(updates.readyVersion == nil ? L("Check Now", "立即检查") : L("Install Update…", "安装更新…"),
+            Button(updates.readyVersion == nil ? L("Check Now", "立即检查") : L("Install Update", "安装更新"),
                    action: updates.checkForUpdates)
                 .disabled(busy || (!updates.canCheck && updates.readyVersion == nil))
                 .fixedSize()

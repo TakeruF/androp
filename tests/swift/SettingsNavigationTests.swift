@@ -24,6 +24,25 @@ struct SettingsNavigationTests {
         }
     }
 
+    @Test func registrationSearchAndHistory() {
+        for query in ["qr", "小米账号", "70036", "扫码", "xiaomi login"] {
+            #expect(SettingsSection.matches(query, updatesAvailable: true) == [.xiaomiAccount])
+        }
+        #expect(SettingsPane.allCases == [.general, .transfers, .devices, .help, .developer])
+        #expect(SettingsSection.xiaomiAccount.pane == .transfers)
+        #expect(SettingsSection.matches("传输 扫码", updatesAvailable: true) == [.xiaomiAccount])
+        #expect(SettingsSection.matches("Transfers QR", updatesAvailable: true) == [.xiaomiAccount])
+        #expect(SettingsSection.matches("QR", updatesAvailable: true, xiaomiAvailable: false).isEmpty)
+        #expect(SettingsSection.matches("小米互传", updatesAvailable: true, xiaomiAvailable: false) == [.requests])
+        var nav = SettingsNavigation()
+        nav.select(.transfers)
+        nav.select(SettingsSection.xiaomiAccount.pane)
+        nav.back()
+        #expect(nav.pane == .general)
+        nav.forward()
+        #expect(nav.pane == .transfers)
+    }
+
     @Test func navigationKeepsHistoryOnlyWhenChangingPages() {
         var nav = SettingsNavigation()
         nav.back()

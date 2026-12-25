@@ -49,6 +49,8 @@ info={'CFBundleExecutable':'anDrop','CFBundleIdentifier':BUNDLE_ID,'CFBundleName
 if PR4_MULTI_BETA:
  info['anDropDisplayVersion']=f'{VERSION} PR4 Multi Beta ({BUILD})'
  info['anDropShowSettingsOnLaunch']=True
+if not PR4_MULTI_BETA and BUNDLE_ID=='com.takeruf.anDrop' and USE_SPARKLE:
+ info['anDropXiaomiRegistration']=True
 info['NSBonjourServices']=['_lyra-mdns._udp']
 info['LSApplicationCategoryType']='public.app-category.utilities'
 service_title=f'Send Originals with {APP_NAME}'
@@ -73,7 +75,7 @@ ext=APP/'Contents/PlugIns/anDropShare.appex'
 extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','CFBundleExecutable':'anDropShare','CFBundleIdentifier':BUNDLE_ID+'.Share','CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'XPC!','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationDictionaryVersion':2,'NSExtensionActivationSupportsFileWithMaxCount':65535,'NSExtensionActivationSupportsImageWithMaxCount':65535,'NSExtensionActivationSupportsMovieWithMaxCount':65535}}}}
 (ext/'Contents/Info.plist').write_bytes(plistlib.dumps(extinfo))
 cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
-host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
+host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
 framework_flags=[]
 if USE_SPARKLE:
  (APP/'Contents/Frameworks').mkdir()
@@ -95,6 +97,8 @@ if '--ui-only' not in sys.argv:
  shutil.copytree(engine_dist/'anDropEngine',APP/'Contents/Resources/Engine',symlinks=True)
 if '--ui-only' in sys.argv:
  engine_app=Path(os.environ.get('ANDROP_ENGINE_APP',str(FINAL))).resolve()
+ if info.get('anDropXiaomiRegistration') and not plistlib.loads((engine_app/'Contents/Info.plist').read_bytes()).get('anDropXiaomiRegistration'):
+  raise SystemExit('Rebuild the engine with the Xiaomi registration helper before using --ui-only.')
  shutil.copytree(engine_app/'Contents/Resources/Engine',APP/'Contents/Resources/Engine',symlinks=True)
  # Packaging probes run outside a sandboxed parent. Strip only the staged
  # copy's inherited sandbox before probing, then restore it at final signing.

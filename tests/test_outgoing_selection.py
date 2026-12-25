@@ -84,7 +84,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             localization = stage / 'Localization.swift'
             localization.write_text((ROOT / 'Sources/Localization.swift').read_text().replace(
                 'UserDefaults.standard', 'selectionTestDefaults'))
-            sources = ['AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'Localization.swift', 'Peer.swift',
+            sources = ['AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift', 'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']

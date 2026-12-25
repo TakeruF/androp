@@ -244,6 +244,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private let fileAccess = FileAccess()
     private var destinationReady = false
     private let diagnostics = DiagnosticsStore(folder: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Diagnostics"))
+    let xiaomiLink = XiaomiLinkModel()
     @Published var settingsNavigation = SettingsNavigation() {
         didSet { window?.title = settingsNavigation.pane.title }
     }
@@ -406,6 +407,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshEnvironment() }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(xiaomiWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         if Bundle.main.object(forInfoDictionaryKey: "anDropShowSettingsOnLaunch") as? Bool == true { showSettings() }
         NSApp.servicesProvider = self
@@ -466,13 +468,18 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         addFiles(urls, preserveOriginals: true)
         showRecipients()
     }
-    @objc func woke() { clearExpiredTransferNotifications(); clearPeers(); refreshEnvironment(); advertise() }
+    @objc private func xiaomiWillSleep() { xiaomiLink.sleep() }
+    @objc func woke() {
+        xiaomiLink.wake()
+        if XiaomiLinkModel.isAvailable && settingsPane == .transfers && window?.isVisible == true { xiaomiLink.restore() }
+        clearExpiredTransferNotifications(); clearPeers(); refreshEnvironment(); advertise()
+    }
     private func setupMenus() {
         let menu = NSMenu(); let appItem = NSMenuItem(); menu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
         appMenu.addItem(withTitle: L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)"), action: #selector(about), keyEquivalent: "")
         appMenu.addItem(withTitle: L("Transfers", "传输"), action: #selector(showWindow), keyEquivalent: "")
-        if updates.isAvailable { appMenu.addItem(withTitle: L("Check for Updates…", "检查更新…"), action: #selector(checkForUpdates), keyEquivalent: "") }
+        if updates.isAvailable { appMenu.addItem(withTitle: L("Check for Updates", "检查更新"), action: #selector(checkForUpdates), keyEquivalent: "") }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), action: #selector(quit), keyEquivalent: "q")
         for entry in appMenu.items where entry.action != nil { entry.target = self }
@@ -504,7 +511,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         alert.informativeText = description
         #endif
         alert.addButton(withTitle: L("Close", "关闭"))
-        alert.addButton(withTitle: L("Licenses…", "许可证…"))
+        alert.addButton(withTitle: L("Licenses", "许可证"))
         if alert.runModal() == .alertSecondButtonReturn, let resources = Bundle.main.resourceURL {
             NSWorkspace.shared.activateFileViewerSelecting([resources.appendingPathComponent("LICENSE"), resources.appendingPathComponent("NOTICE.md"), resources.appendingPathComponent("ThirdPartyNotices")])
         }
@@ -646,16 +653,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         add(L("Trusted Devices Only", "仅限受信任的设备"), #selector(selectTrustedOnly)); menu.items.last?.state = trustedOnly ? .on : .off
         add(L("Everyone", "所有人"), #selector(selectEveryone)); menu.items.last?.state = trustedOnly ? .off : .on
         add(receiving ? L("Discoverable as: \(displayName)", "显示名称：\(displayName)") : L("Sharing is off", "文件共享已关闭"))
-        if petalRunning { add(L("Petal coexistence · Experimental", "与鸿蒙星河互联同时运行 · 实验性支持")); add(L("Repair Discovery with Petal…", "修复与鸿蒙星河互联的发现冲突…"), #selector(repairPetal)); menu.items.last?.isEnabled = !busy && !petalRepairing }
-        menu.addItem(.separator()); add(L("Send Files…", "发送文件…"), #selector(pickAndSend)); menu.items.last?.isEnabled = receiving && !busy
+        if petalRunning { add(L("Petal coexistence · Experimental", "与鸿蒙星河互联同时运行 · 实验性支持")); add(L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), #selector(repairPetal)); menu.items.last?.isEnabled = !busy && !petalRepairing }
+        menu.addItem(.separator()); add(L("Send Files", "发送文件"), #selector(pickAndSend)); menu.items.last?.isEnabled = receiving && !busy
         if finderSharingStatus == .needsSetup {
-            add(L("Add \(applicationDisplayName) to Finder’s Share Menu…", "将 \(applicationDisplayName) 添加到访达共享菜单…"), #selector(openFinderSharingSettings))
+            add(L("Add \(applicationDisplayName) to Finder’s Share Menu", "将 \(applicationDisplayName) 添加到访达共享菜单"), #selector(openFinderSharingSettings))
         }
         for t in transfers.filter(\.active) {
             menu.addItem(.separator())
             let progress = t.state == "transferring" ? t.progress.percent.map { " \($0)%" } ?? "" : ""
             add("\(t.peer) — \(t.label)\(progress)")
-            if t.direction == "send", outgoing.contains(where: { $0.id == t.id }) { add(L("Show Progress…", "查看进度…"), #selector(showSendProgress)) }
+            if t.direction == "send", outgoing.contains(where: { $0.id == t.id }) { add(L("Show Progress", "查看进度"), #selector(showSendProgress)) }
             if t.state == "request" { add(L("Accept \(fileCountLabel(t.count))", "接收 \(t.count) 个文件"), #selector(acceptMenu(_:)), id: t.id); add(L("Decline", "拒绝"), #selector(declineMenu(_:)), id: t.id) }
             else { add(L("Cancel This Transfer", "取消此次传输"), #selector(cancelMenu(_:)), id: t.id) }
         }
@@ -679,9 +686,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             menu.addItem(row)
         }
         if !error.isEmpty { menu.addItem(.separator()); add(String(error.prefix(100))) }
-        menu.addItem(.separator()); add(L("Settings…", "设置…"), #selector(showSettings))
+        menu.addItem(.separator()); add(L("Settings", "设置"), #selector(showSettings))
         if updates.isAvailable {
-            add(L("Check for Updates…", "检查更新…"), #selector(checkForUpdates))
+            add(L("Check for Updates", "检查更新"), #selector(checkForUpdates))
             menu.items.last?.isEnabled = !busy && (updates.canCheck || updates.readyVersion != nil)
         }
         add(L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)"), #selector(quit))
@@ -754,6 +761,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             w.delegate = self
             window = w
         }
+        if XiaomiLinkModel.isAvailable && settingsPane == .transfers && window?.isVisible != true { xiaomiLink.restore() }
         window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func closeRecipients() { recipientPanel?.close() }
@@ -895,7 +903,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let resigned = notification.object as? NSWindow, resigned === recipientPanel { closeCompletedRecipients() }
     }
     func windowWillClose(_ notification: Notification) {
-        if let closed = notification.object as? NSWindow, closed === window { stopDeveloperTrace() }
+        if let closed = notification.object as? NSWindow, closed === window { xiaomiLink.cancel(); stopDeveloperTrace() }
         if let closed = notification.object as? NSWindow, closed === petalRecommendationAlert?.window {
             dismissPetalRecommendation()
         }
@@ -1443,7 +1451,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let appMenu = NSApp.mainMenu?.items.first?.submenu {
             appMenu.items[0].title = L("About \(applicationDisplayName)", "关于 \(applicationDisplayName)")
             appMenu.items[1].title = L("Transfers", "传输")
-            appMenu.items.first(where: { $0.action == #selector(checkForUpdates) })?.title = L("Check for Updates…", "检查更新…")
+            appMenu.items.first(where: { $0.action == #selector(checkForUpdates) })?.title = L("Check for Updates", "检查更新")
             appMenu.items.last?.title = L("Quit \(applicationDisplayName)", "退出 \(applicationDisplayName)")
         }
         if let edit = NSApp.mainMenu?.items.last {
@@ -2044,7 +2052,7 @@ private struct RecipientTile: View {
     }
     private func send() { model.send(to: peer) }
     @ViewBuilder private var commands: some View {
-        Button(L("Rename Device…", "重命名设备…")) { model.renamePeer(peer) }.disabled(model.busy)
+        Button(L("Rename Device", "重命名设备")) { model.renamePeer(peer) }.disabled(model.busy)
         Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
     }
     private func transferPresentation(_ transfer: Transfer, selectingAgain: Bool = false) -> some View {
@@ -2494,7 +2502,7 @@ struct DiagnosticsView: View {
             HStack {
                 Button(L("Show in Finder", "在访达中显示"), action: model.revealDiagnosticLog).disabled(model.diagnosticFile == nil)
                 Spacer()
-                Button(L("Report a Bug…", "向开发者报告问题…"), action: model.reportBug).disabled(model.diagnosticFile == nil)
+                Button(L("Report a Bug", "向开发者报告问题"), action: model.reportBug).disabled(model.diagnosticFile == nil)
                 Button(L("Done", "完成")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }.padding(20).frame(width: 500)

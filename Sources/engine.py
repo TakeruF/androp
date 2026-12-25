@@ -2,13 +2,26 @@
 # Copyright (c) 2026 anDrop contributors
 
 """anDrop local interoperability engine. JSON-lines IPC with its native host.
-No cloud, saved peer credentials, or USB transport. One transfer at a time.
+One transfer at a time. Account enrollment runs separately from the transfer engine.
 """
+import sys
+
+# A registration command may never fall through to the ordinary event log,
+# guest receiver, diagnostics or transfer control channel.
+if __name__ == '__main__' and any(arg.partition('=')[0] == '--xiaomi-account' for arg in sys.argv[1:]):
+    if sys.argv[1:] != ['--xiaomi-account']:
+        sys.exit(2)
+    try:
+        import xiaomi_link
+        sys.exit(xiaomi_link.main())
+    except Exception:
+        sys.exit(1)
+
 from ble_trace import BLETrace
 from vendor_lab import VendorLab, environment
 import lyra_discovery
 import lyra_routes
-import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
+import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, tempfile, time, uuid, zipfile
 from pathlib import Path
 from peer_metadata import parse_peer_metadata, peer_identifier, union_metadata, oshare_brands, UNION_UUID
 from photo_preview import selected_thumbnail, mta_thumbnail_fields, receive_thumbnail

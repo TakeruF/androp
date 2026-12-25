@@ -12,7 +12,7 @@ Enable Bluetooth and Wi-Fi on both devices and join the same local network. Rece
 
 To send from the Mac, select files in Finder → Share → anDrop, choose the receiving device and approve there. You can also choose **Send Files** in the menu bar.
 
-If anDrop is missing from Finder’s Share menu, open anDrop, click the paper plane in the menu bar and choose **Add anDrop to Finder’s Share Menu…**. Turn on anDrop in the Sharing pane that opens. You can also right-click a file in Finder and choose **Share → Edit Extensions…**. Check the status in **anDrop Settings → General → Finder Share Menu**. Turning off the extension later leaves the menu bar’s **Send Files** action available.
+If anDrop is missing from Finder’s Share menu, open anDrop, click the paper plane in the menu bar and choose **Add anDrop to Finder’s Share Menu**. Turn on anDrop in the Sharing pane that opens. You can also right-click a file in Finder and choose **Share → Edit Extensions…**. Check the status in **anDrop Settings → General → Finder Share Menu**. Turning off the extension later leaves the menu bar’s **Send Files** action available.
 
 To receive, select files in the device's built-in compatible 互传 feature, choose the Mac and approve the request in anDrop's notification or menu bar. The default destination is Downloads itself. Files are not opened automatically.
 
@@ -34,7 +34,7 @@ Sent, received and failed transfer notifications are removed from Notification C
 
 The recipient grid uses an official brand logo in a circle with a phone/tablet badge and the sharing name below it. A sharing name can be the account holder's name and can be identical on several devices. The badge uses explicitly recognized advertisement metadata; unknown manufacturers or types remain generic. A tooltip and accessibility label also include the device category. This is not exact model identification.
 
-Use the device icon context menu → **Rename Device…** to give a device a local name such as “Work phone” or “Travel tablet”. Names may contain up to **40 characters**, including Chinese characters; the edit dialog states the limit. Leave the field empty to return to the advertised sharing name. The name stays on this Mac and does not rename the Android device or its account.
+Use the device icon context menu → **Rename Device** to give a device a local name such as “Work phone” or “Travel tablet”. Names may contain up to **40 characters**, including Chinese characters; the edit dialog states the limit. Leave the field empty to return to the advertised sharing name. The name stays on this Mac and does not rename the Android device or its account.
 
 If the sharing name and device category are both identical, a short device code appears. Make only one device discoverable initially if you need to identify which physical device to name. Devices are never merged merely because their account names match.
 
@@ -98,7 +98,7 @@ A compatible sender may label the recipient as having rejected a transfer when a
 
 If receiving still fails, keep the sender's sharing screen open and verify both devices use the same Wi-Fi, then send again. Notifications show an actionable explanation; local diagnostics identify the failing stage without putting IP addresses or internal Python objects into the notification.
 
-The name is centered below the avatar and wraps to at most two lines. The popup grows to a bounded height, then scrolls only the recipient list with fixed header/actions. The compact rename sheet has no app-icon header. Earlier pencil controls described in [validation](testing.en.md) were replaced by the icon context menu. Hide from Candidates filters only outgoing candidates; Settings → Devices → Hidden Devices → Manage… restores them, including offline records.
+The name is centered below the avatar and wraps to at most two lines. The popup grows to a bounded height, then scrolls only the recipient list with fixed header/actions. The compact rename sheet has no app-icon header. Earlier pencil controls described in [validation](testing.en.md) were replaced by the icon context menu. Hide from Candidates filters only outgoing candidates; Settings → Devices → Hidden Devices → Manage restores them, including offline records.
 
 ## Receive scope and trusted devices
 
@@ -106,7 +106,7 @@ Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings → 
 
 **Visibility is different from AirDrop Contacts Only.** Other devices can still see this Mac in their sharing picker. **Trusted Devices Only rejects transfer requests from devices that are not in the trusted list; it does not hide anDrop from them.** AirDrop Contacts Only performs contact matching before responding during discovery ([Apple Platform Security](https://support.apple.com/guide/security/airdrop-security-sec2261183f4/web)); anDrop’s current alliance discovery uses a public Bluetooth advertisement. See [discovery limits and receive filtering](trusted-discovery.en.md).
 
-Open **Settings → Devices → Trusted Devices → Manage…** to add devices from previous transfers even when they are offline. New devices need one transfer in Everyone mode first. Device rows use manufacturer artwork with a phone/tablet badge. Verify the requesting device yourself. Different local identifier suffixes distinguish devices with identical names. Remove trust or forget a remembered device at any time.
+Open **Settings → Devices → Trusted Devices → Manage** to add devices from previous transfers even when they are offline. New devices need one transfer in Everyone mode first. Device rows use manufacturer artwork with a phone/tablet badge. Verify the requesting device yourself. Different local identifier suffixes distinguish devices with identical names. Remove trust or forget a remembered device at any time.
 
 Alliance devices use a hash of the self-reported protocol sender ID. Huawei devices use a SHA-256 fingerprint of the transfer public key, checked after the peer proves possession of its private key. Neither uses account names, device names or IP addresses for authorization. To enroll Huawei after updating, receive a file in Everyone mode and add its new record; older Huawei history has no key and cannot be migrated. Receive and enroll again if the key or identifier changes. Nearby advertisements remain visible. Trusted-only mode rejects unlisted requests before showing approval or downloading files. Enrolled devices are accepted automatically when the setting is on; otherwise each transfer requires approval. Removing trust does not interrupt an already-started transfer.
 
