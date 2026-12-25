@@ -16,7 +16,7 @@ from android_files import safe_name
 from file_types import file_mime_type
 from lyra_control import Control, ProtocolError
 from lyra_session import Session
-from lyra_account_sender import account_channel, _APP
+from lyra_account_sender import account_channel
 from lyra_express import Express, MAX_BATCH_FILES
 from lyra_routes import find_link
 from network_routes import interfaces, lan_socket
@@ -224,7 +224,7 @@ async def send_selected(engine, session, target, paths, translate):
                             control = Control(sock)
                             async with account_channel(control, binding, label, candidate,
                                                        stage, check_binding) as express:
-                                await transfer(express, _APP.decode())
+                                await transfer(express, None)
                         break
                     except OSError as error:
                         # Preserve only the initial no-response case. Once the
@@ -264,8 +264,9 @@ async def send_selected(engine, session, target, paths, translate):
     except Exception as error:
         code = str(error) if isinstance(error, ProtocolError) else ''
         if code == 'account_channel_status':
-            detail = t('The device was verified, but its file channel returned an error. No invitation was sent.',
-                       '设备已通过验证，但文件通道返回错误。未发出文件邀请。')
+            status = error.status
+            detail = t(f'The device was verified, but its file channel returned error {status}. No invitation was sent.',
+                       f'设备已通过验证，但文件通道返回错误（错误码 {status}）。未发出文件邀请。')
             engine.update(session, 'failed', detail=detail, phase='lyra_file_channel')
             return
         if code == 'account_unavailable':

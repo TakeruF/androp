@@ -43,6 +43,13 @@ def business_part(serial, payload, more):
     return choice(2, number(0, serial), node(5, 1, payload), node(1, 2, bytes([more])))
 
 
+def tap_source(app_id):
+    """Optional tap-share fields. Same-account senders omit them, like Mi Clip."""
+    if app_id is None:
+        return ()
+    return (7, b'android.intent.action.SEND'), (10, app_id.encode())
+
+
 def batch_task():
     global _last_batch_ms
     _last_batch_ms = max(_last_batch_ms + 1, time.time_ns() // 1000000)
@@ -173,7 +180,7 @@ class Express:
             stage('invitation')
             info = message((1, name), (2, len(data)), (3, b'1'), (5, mime))
             invitation = message((1, 1), (2, b'anDrop Mac'), (3, task), (5, info),
-                                 (7, b'android.intent.action.SEND'), (10, app_id.encode()))
+                                 *tap_source(app_id))
             await self.post(business(1, 1, invitation))
             await self.accept_single(task)
             stage('accepted')
@@ -229,7 +236,7 @@ class Express:
             info = message((1, file.name), (2, file.size), (3, identity), (5, file.mime))
             entries.append((5, info))
         invitation = message((1, 1), (2, b'anDrop Mac'), (3, task), *entries,
-                             (7, b'android.intent.action.SEND'), (10, app_id.encode()))
+                             *tap_source(app_id))
         payload = message((1, 1), (2, invitation))
 
         stage('express')

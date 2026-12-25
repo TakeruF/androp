@@ -14,7 +14,7 @@ import socket
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from lyra_account_codec import _check, fields, pb
-from lyra_account_session import (_ANDROID, _APP, _DARWIN, _LAN, _NETWORK,
+from lyra_account_session import (_ANDROID, _DARWIN, _LAN, _NETWORK,
                                   _SHARE, _TRANSFER, _Session, _check_feature, _feature)
 from lyra_control import ProtocolError
 from lyra_discovery import DEVICE_KINDS
@@ -24,6 +24,20 @@ from network_routes import lan_socket
 
 _SERVICE = _ANDROID + b':' + _TRANSFER
 _LINK = base64.b64encode(choice(1, node(5, 0, b'')))
+# MiShare 4.0.7 to 5.5.2 answers 888 to a Darwin channel request unless its
+# application starts with this value, before showing anything to the user.
+# Same value as Mi Clip networking.rs MAC_PACKAGE. It names the protocol peer
+# in this request only. The account certificate is what proves our identity.
+_CHANNEL_APP = b'com.xiaomi.hyperConnect'
+
+
+class ChannelRejected(ProtocolError):
+    """Nonzero channel status, as the signed 32-bit number Mi Clip reports."""
+
+    def __init__(self, status):
+        super().__init__('account_channel_status')
+        status &= 0xffffffff
+        self.status = status - (1 << 32) if status >> 31 else status
 
 
 class AccountSender(_Session):
@@ -61,17 +75,17 @@ class AccountSender(_Session):
     async def media(self, lane):
         key, user_key = secrets.token_bytes(32), secrets.token_bytes(32)
         config = pb((1, 1), (4, key), (5, user_key))
-        user = pb((1, _DARWIN), (2, _APP), (4, _LINK), (10, config))
+        user = pb((1, _DARWIN), (2, _CHANNEL_APP), (4, _LINK), (10, config))
         await self.write(1, pb((1, 1), (2, _SERVICE), (3, user), (4, _SHARE),
                                (5, 10000), (6, _LAN), (7, 1)))
         reply = await self.read(2)
         status = reply.get(1, 0)
         _check(type(status) is int and reply.get(3, 1) == 1)
         if status:
-            # This is a channel response, before any file invitation. Do not
-            # infer a user's decision or expose a peer-controlled status.
+            # This is a channel response, before any file invitation. It is
+            # not the user's decision. Report the number without interpreting it.
             _check(reply.keys() <= {1, 2, 3} and isinstance(reply.get(2, b''), bytes))
-            raise ProtocolError('account_channel_status')
+            raise ChannelRejected(status)
         if reply.get(2):
             device = fields(reply[2])
             _check(device.get(2, _ANDROID) == _ANDROID and device.get(1, 1) == 1)

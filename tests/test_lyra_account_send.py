@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Synthetic Android peer over loopback. No live account or cloud requests."""
 import asyncio
+import base64
 from pathlib import Path
 import socket
 import struct
@@ -23,6 +24,14 @@ from lyra_incoming_batch import IncomingBatch
 from lyra_lane import Lane
 from lyra_receiver import Inbox
 from test_lyra_account_receive import Phone, local, material
+
+
+def mishare_accepts(user):
+    """Sender check in MiShare 5.5.2 (E0.b), run before any prompt. False is 888."""
+    platform, package = user[1], user[2]
+    return (platform == 1 and package == b'com.miui.mishare.connectivity'
+            or platform == 2
+            or platform == 5 and package.startswith(b'com.xiaomi.hyperConnect'))
 
 
 class AccountFramingTests(unittest.IsolatedAsyncioTestCase):
@@ -120,7 +129,8 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         offer = await r.read(1)
         self.assertEqual((offer[2], offer[7]), (request[4], 1))
         user = fields(offer[3])
-        self.assertEqual((user[1], user[2]), (5, ch._APP))
+        if channel_reply is None and not mishare_accepts(user):
+            channel_reply = pb((1, 888), (3, 1))
         if channel_reply is not None:
             await r.write(2, channel_reply)
             return
@@ -134,7 +144,7 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(info.pop(5)), 32)
             return info
         r.read_sdk = port
-        r.peer_application = ch._APP
+        r.peer_application = None  # No tap-share source, as in Mi Clip.
         async def save(name, block, digest):
             if block:
                 self.saved.extend(block)
@@ -277,7 +287,7 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assert_stopped_before_offer()
 
     async def test_file_channel_status_stops_before_offer(self):
-        # A synthetic nonzero status has no known vendor or user-action meaning.
+        # The status stops the send and reaches the user as a number only.
         self.sample.write_bytes(b'x' * 33)
         sdk = self.enterContext(patch('lyra_account_sender.AccountSender.write_sdk'))
         async with asyncio.timeout(8):
@@ -286,7 +296,36 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assert_stopped_before_offer()
         failure = self.engine.update.call_args.kwargs
         self.assertEqual(failure['phase'], 'lyra_file_channel')
-        self.assertNotIn('888', str(failure))
+        self.assertIn('888', failure['detail'])
+
+    async def test_channel_identity_matches_mi_clip(self):
+        # MiShare returns 888 for our bundle ID, so keep it out of this request.
+        self.assertFalse(mishare_accepts({1: 5, 2: ch._APP}))
+        requests = []
+        read = self.remote.read
+        async def record(kind):
+            result = await read(kind)
+            if kind == 1 and 3 in result:
+                requests.append(result)
+            return result
+        with patch.object(self.remote, 'read', record):
+            async with asyncio.timeout(8):
+                await asyncio.gather(self.serve(), self.send())
+        request, = requests
+        user = fields(request.pop(3))
+        self.assertEqual(request, {1: 1, 2: b'com.miui.mishare.connectivity:miLyraShareTransfer',
+                                   4: 48, 5: 10000, 6: 128, 7: 1})
+        config = fields(user.pop(10))
+        link = bytes.fromhex('0101ffff00000012000101000001000000080005000000000000')
+        self.assertEqual(user, {1: 5, 2: b'com.xiaomi.hyperConnect', 4: base64.b64encode(link)})
+        self.assertEqual((config.keys(), config[1], len(config[4]), len(config[5])), ({1, 4, 5}, 1, 32, 32))
+        self.assertEqual(self.states()[-1], 'complete')
+
+    async def test_negative_channel_status(self):
+        async with asyncio.timeout(8):
+            await asyncio.gather(self.serve(channel_reply=pb((1, 2**64-1005), (3, 1))), self.send())
+        self.assert_stopped_before_offer()
+        self.assertIn('-1005', self.engine.update.call_args.kwargs['detail'])
 
     async def test_other_file_channel_status_stops_batch(self):
         second = self.folder/'other.txt'
