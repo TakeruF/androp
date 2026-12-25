@@ -7,7 +7,6 @@ import ctypes
 import shutil
 import ipaddress
 from pathlib import Path
-import secrets
 import socket
 import tempfile
 import uuid
@@ -138,7 +137,13 @@ async def listen(engine, emit, t):
         metadata = dict(fileName=name, totalSize=size)
         if count > 1:
             metadata['fileCount'] = count
-        if not await engine.approve_receive(active, metadata):
+        options = {}
+        if batch and batch.offered_files:
+            options['validated_files'] = batch.offered_files
+        if batch and batch.thumbnail:
+            from photo_preview import clean_thumbnail
+            options['thumbnail'] = lambda: clean_thumbnail(batch.thumbnail)
+        if not await engine.approve_receive(active, metadata, **options):
             return False
         require(shutil.disk_usage(folder).free >= size + 16*1024**2, 'disk_space')
         if count == 1:
@@ -167,7 +172,7 @@ async def listen(engine, emit, t):
         if not link or not enabled():
             await asyncio.sleep(8)
             return
-        ident = secrets.token_bytes(4)
+        ident = engine.lyra_ident
         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
             with announce(link, ident, sock.getsockname()[1], label):
                 emit('diagnostic', detail='lyra_listening')

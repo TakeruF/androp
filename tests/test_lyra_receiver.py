@@ -163,6 +163,29 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
             engine.decisions['rx'].set_result(True)
             self.assertFalse(await decision)
 
+    async def test_advertisement_identity_survives_listener_restart(self):
+        import ipaddress
+        import socket
+        from engine import Engine
+        from lyra_listen import listen
+        from network_routes import LANAddress
+        engine = Engine()
+        engine.lyra_name = 'Mac'
+        engine.trusted_only = False
+        engine.lyra_listener = asyncio.current_task()
+        link = LANAddress('en0', '192.168.0.3', ipaddress.ip_network('192.168.0.0/24'))
+        with patch('lyra_listen.interfaces', return_value=[link]), patch('lyra_listen.announce') as announce:
+            for _ in range(2):
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    sock.bind(('127.0.0.1', 0))
+                    with patch('lyra_listen.lan_socket', return_value=sock):
+                        def stop_after_announcement(*args, **kwargs):
+                            raise asyncio.CancelledError
+                        with self.assertRaises(asyncio.CancelledError):
+                            await listen(engine, stop_after_announcement, None)
+            self.assertEqual(len(engine.lyra_ident), 4)
+            self.assertEqual([call.args[1] for call in announce.call_args_list], [engine.lyra_ident] * 2)
+
     async def test_scope_change_withdraws_advertisement(self):
         from engine import Engine
         from lyra_listen import supervise

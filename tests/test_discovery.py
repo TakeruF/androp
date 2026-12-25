@@ -22,6 +22,16 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patch.stopall)
         self.engine.discovered(DEVICE,advertisement())
 
+    def test_union_data_key_does_not_create_or_remove_an_endpoint(self):
+        from peer_metadata import UNION_UUID
+        ad=advertisement()
+        ad.service_uuids=[UNION_UUID]
+        self.engine.discovered(DEVICE,SimpleNamespace(service_uuids=[UNION_UUID],service_data={bu('3333'): b'123456'}))
+        self.assertIn(ID,self.engine.peers)
+        self.engine.clear_peers()
+        self.engine.discovered(DEVICE,ad)
+        self.assertEqual(self.engine.peers,{})
+
     def test_callback_matches_bleak_contract_and_cannot_cross_scan_sessions(self):
         old=object();new=object()
         callback=self.engine.discovery_callback(old)

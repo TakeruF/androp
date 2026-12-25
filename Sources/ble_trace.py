@@ -6,13 +6,17 @@ import uuid
 from peer_metadata import parse_peer_metadata
 
 
-class BLETrace:
+from wire_trace import WireTrace
+
+
+class BLETrace(WireTrace):
     def __init__(self, emit):
         self.emit = emit
         self.session = None
         self.devices = {}
 
-    def start(self, session, local=False):
+    def start(self, session, local=False, raw=False):
+        self.raw = bool(session and local and raw)
         self.local = local
         self.session = session
         self.devices.clear()
@@ -57,9 +61,13 @@ class BLETrace:
                 if 'kind' in fields:
                     fields['flags'] = int(identity.rsplit('-', 1)[1])
                 characteristic = '3333'
+                if self.raw:
+                    self.detail('ADV', peer=number, serviceData={k: bytes(v).hex() for k,v in ad.service_data.items()
+                                if k.startswith(('00003333-', '00003334-'))})
             if characteristic:
                 fields['uuid'] = characteristic
             if data is not None:
+                self.packet('GATT', action, data, characteristic=characteristic, peer=fields.get('peer'))
                 fields['size'] = len(data)
                 if data in (b'3', b'cancel', b'ready'):
                     fields['control'] = data.decode('ascii')

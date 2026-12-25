@@ -228,7 +228,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                          {'first.txt': b'abc', 'empty.bin': b''})
 
     async def test_listener_reports_real_batch_after_lost_reply(self):
-        engine = SimpleNamespace(lyra_name='Mac', trusted_only=False, destination=str(self.folder),
+        engine = SimpleNamespace(lyra_name='Mac', lyra_ident=b'ABCD', trusted_only=False, destination=str(self.folder),
                                  busy=False, lyra_listener=asyncio.current_task(), session=None,
                                  read_state=Mock(), approve_receive=AsyncMock(return_value=True),
                                  update=Mock(), complete_received_files=Mock(), reset=AsyncMock())
@@ -258,7 +258,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
              patch('lyra_incoming_batch.mark_download'):
             await listen(engine, Mock(), lambda en, _zh: en)
         engine.approve_receive.assert_awaited_once_with(engine.session,
-            {'fileName': 'first.txt', 'totalSize': 3, 'fileCount': 2})
+            {'fileName': 'first.txt', 'totalSize': 3, 'fileCount': 2}, validated_files=(('first.txt', 3), ('empty.bin', 0)))
         self.assertEqual(engine.session['count'], 2)
         engine.complete_received_files.assert_called_once()
         session, files, count, total = engine.complete_received_files.call_args.args

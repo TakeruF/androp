@@ -242,6 +242,12 @@ class Inbox:
             stage('invitation')
             offer = await self.request(1)
             multiple = isinstance(offer.get(5), tuple)
+            if batch is not None:
+                entry = offer.get(5)
+                first = fields(entry[0] if multiple else entry, limit=MAX_BUSINESS)
+                candidate = first.get(8)
+                if isinstance(candidate, bytes) and 0 < len(candidate) <= 32768:
+                    batch.thumbnail = candidate
             if multiple:
                 require(batch is not None, 'batch_unavailable')
                 files, total = batch_manifest(offer)

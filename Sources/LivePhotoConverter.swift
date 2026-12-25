@@ -339,11 +339,68 @@ private func remux(_ info: MovieInfo, to url: URL, identifier: String?, stillTim
     guard writer.status == .completed else { throw ConversionError.remux }
 }
 
+// The sender supplies the selected image's bytes. No paths, permission grants
+// or source metadata cross the preview interface. Ignore embedded thumbnails.
+private func previewImage(maxSide: Int, limit: Int, png: Bool) throws -> Data {
+    guard (1...1024).contains(maxSide), (1...262144).contains(limit) else {
+        throw ConversionError.arguments
+    }
+    let maxInput = 32 * 1024 * 1024
+    var data = Data()
+    while let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
+        guard data.count <= maxInput - chunk.count else { throw ConversionError.size }
+        data.append(chunk)
+    }
+    guard !data.isEmpty,
+          let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+          let kind = CGImageSourceGetType(source) as String?,
+          ["public.jpeg", "public.png", "public.heic", "public.heif", "public.avif", "org.webmproject.webp"].contains(kind),
+          CGImageSourceGetStatus(source) == .statusComplete,
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let w = props[kCGImagePropertyPixelWidth] as? Int,
+          let h = props[kCGImagePropertyPixelHeight] as? Int,
+          (1...32768).contains(w), (1...32768).contains(h), w * h <= 64_000_000
+    else { throw ConversionError.image }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: min(maxSide, max(w, h)),
+    ]
+    guard let scaled = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+          max(scaled.width, scaled.height) <= maxSide,
+          let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(data: nil, width: scaled.width, height: scaled.height,
+                                  bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw ConversionError.image }
+    let rect = CGRect(x: 0, y: 0, width: scaled.width, height: scaled.height)
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(rect)
+    context.draw(scaled, in: rect)
+    guard let image = context.makeImage() else { throw ConversionError.image }
+    let type: UTType = png ? .png : .jpeg
+    for quality in png ? [1.0] : [0.8, 0.55, 0.3] {
+        let output = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil)
+        else { throw ConversionError.destination }
+        let options = png ? nil : [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        CGImageDestinationAddImage(dst, image, options)
+        if CGImageDestinationFinalize(dst), output.length <= limit { return output as Data }
+    }
+    throw ConversionError.size
+}
+
 @main
 private enum LivePhotoConverter {
     static func main() async {
         do {
             var args = Array(CommandLine.arguments.dropFirst())
+            if args.count == 3, ["preview", "preview-png"].contains(args[0]),
+               let side = Int(args[1]), let limit = Int(args[2]) {
+                let thumbnail = try previewImage(maxSide: side, limit: limit, png: args[0] == "preview-png")
+                try FileHandle.standardOutput.write(contentsOf: thumbnail)
+                return
+            }
             var grants: [URL] = []
             defer { for url in grants { url.stopAccessingSecurityScopedResource() } }
             if args.last == "--sandbox-bookmarks" {

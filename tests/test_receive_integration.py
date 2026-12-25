@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from engine import Engine,wire,parse_wire,sender_identifier,Keys
 
 class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None):
+    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,preview=None):
         files=files or {'日本語.txt':b'synthetic file\n','empty.bin':b''}
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);destination=root/'received';destination.mkdir()
@@ -47,7 +47,7 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reply[:3],('ack',bandwidth_index or 0,'wlanBandwidth'))
                     if udp_packets:self.assertGreater(float(reply[3]['speed']),0,'Keep the actual partial measurement instead of returning zero')
                     await control(wire('action',1,'versionNegotiation',{}));await ws.receive_str()
-                await control(wire('action',2,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files))}))
+                await control(wire('action',2,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files)),**({'thumbnail':preview} if preview else {})}))
                 async for msg in ws:
                     if msg.type==web.WSMsgType.TEXT:
                         kind,index,name,p=parse_wire(msg.data)
@@ -69,7 +69,11 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse((destination/list(files)[1]).exists())
                     await response.write(raw[split:]);await response.write_eof();return response
                 return web.Response(body=zipped.getvalue(),content_type='application/zip')
-            app=web.Application();app.router.add_get('/websocket',websocket);app.router.add_get('/download',download)
+            async def thumbnail(request):
+                self.assertEqual(request.query['taskId'], 'task-fixture')
+                self.assertFalse(downloads)
+                return web.Response(body=b'sample',content_type='image/jpeg')
+            app=web.Application();app.router.add_get('/thumbnail',thumbnail);app.router.add_get('/websocket',websocket);app.router.add_get('/download',download)
             runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0,ssl_context=tls);await site.start();port=site._server.sockets[0].getsockname()[1]
             async def accept():
                 for _ in range(1000):
@@ -153,6 +157,18 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 close_gate.set()
                 approval.cancel();await asyncio.gather(approval,return_exceptions=True);await runner.cleanup()
+
+    async def test_preview_is_pinned_to_offer_and_never_downloads_declined_files(self):
+        with patch('photo_preview.clean_thumbnail', new_callable=AsyncMock, return_value=b'clean') as clean:
+            events=await self.transfer(decision=False,preview='/thumbnail?taskId=task-fixture')
+            self.assertEqual([x['offerThumbnail'] for x in events if 'offerThumbnail' in x],
+                             [base64.b64encode(b'clean').decode()])
+            clean.assert_awaited_once_with(b'sample')
+            clean.reset_mock()
+            await self.transfer(trusted=True,allowed=False,preview='/thumbnail?taskId=task-fixture')
+            await self.transfer(decision=False,preview='/thumbnail?taskId=other')
+            await self.transfer(decision=False,preview='https://example.invalid/thumbnail')
+            clean.assert_not_awaited()
 
     async def test_file_is_visible_before_http_download_finishes(self):
         await self.transfer(files={'first.txt':b'first verified content','second.txt':b'second content'},incremental=True)

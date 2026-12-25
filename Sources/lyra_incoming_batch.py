@@ -82,9 +82,12 @@ class IncomingBatch:
         self.directory = None
         self.paths = {}
         self.committed = False
+        self.offered_files = ()
+        self.thumbnail = None
 
     async def approve(self, files, total):
         name, _, _ = next(iter(files.values()))
+        self.offered_files = tuple((name, size) for name, size, _ in files.values())
         if not await self.approve_receive(name, total, count=len(files)):
             return False
         self.guard()

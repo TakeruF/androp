@@ -5,11 +5,13 @@
 No cloud, saved peer credentials, or USB transport. One transfer at a time.
 """
 from ble_trace import BLETrace
+from vendor_lab import VendorLab, environment
 import lyra_discovery
 import lyra_routes
-import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
+import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
 from pathlib import Path
-from peer_metadata import parse_peer_metadata, peer_identifier
+from peer_metadata import parse_peer_metadata, peer_identifier, union_metadata, oshare_brands, UNION_UUID
+from photo_preview import selected_thumbnail, mta_thumbnail_fields, receive_thumbnail
 from file_types import offer_mime_type
 from android_files import safe_name, validate_archive, create_archive, receive_archive
 from sandbox_files import BookmarkAccess
@@ -34,15 +36,16 @@ def emit(event, **payload):
     print(json.dumps({'event':event, **payload}, ensure_ascii=False, separators=(',',':')), flush=True)
 def wire(kind, index, name, payload=None):
     return f'{kind}:{index}:{name}' + ('?' + json.dumps(payload,separators=(',',':')) if payload is not None else '')
-def parse_wire(raw):
+def parse_wire(raw, *, unique=False):
     if not isinstance(raw,str) or len(raw)>131072: raise ValueError('Invalid protocol message')
     head, sep, body = raw.partition('?'); kind,index,name = head.split(':',2)
     if kind not in ('action','ack') or not index.isdecimal(): raise ValueError('Invalid message type')
-    obj=json.loads(body) if sep and body else {}
+    from vivo_connbase import _unique
+    obj=json.loads(body, object_pairs_hook=_unique if unique else None) if sep and body else {}
     if not isinstance(obj,dict): raise ValueError('Invalid message payload')
     return kind,int(index),name,obj
 
-def control_message(message,diagnostic):
+def control_message(message,diagnostic,*,unique=False):
     # Some sharing implementations send the same UTF-8 control protocol as
     # WebSocket binary frames. Apply the identical size and protocol validation;
     # never decode arbitrary file data or include payload values in diagnostics.
@@ -59,7 +62,7 @@ def control_message(message,diagnostic):
         if isinstance(error,Exception):raise error
         raise ConnectionError('Control channel failed')
     else:raise ValueError('Unsupported control frame')
-    result=parse_wire(raw)
+    result=parse_wire(raw,unique=unique)
     action=result[2] if result[2] in ('wlanBandwidth','versionNegotiation','sendRequest','status') else 'other'
     diagnostic('control_action',protocol_action=action)
     return result
@@ -262,14 +265,18 @@ async def stream_archive(response,archive,progress):
 class Engine:
     def __init__(self):
         self.trace = BLETrace(emit)
+        self.lab = VendorLab(self, emit)
         self.trusted_only=False;self.trusted_ids=set();self.auto_accept_trusted=True
         self.destination=str(Path.home()/'Downloads');self.name='anDrop Mac';self.keys=Keys();self.session=None
         self.lyra_task=None
         self.lyra_listener=None
+        # A new listening port should update the same Bonjour instance.
+        # This is a process-local advertisement ID, never a trust credential.
+        self.lyra_ident=secrets.token_bytes(4)
         self.lyra_name=None
         self.lyra_peers={}
         self.lyra_successes=lyra_routes.RecentSuccesses()
-        self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
+        self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.brand_hints={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
         self.outgoing={}
         self.destination_access=None
         self.huawei_enabled=True
@@ -294,9 +301,13 @@ class Engine:
         self.outgoing[s['id']]=s;self.read_state();return True
     def notify(self,value,central=None):
         data=value if isinstance(value,str) else json.dumps(value,separators=(',',':'))
+        self.trace.packet('GATT','tx',data,central=central,characteristic='9895')
         emit('ble_notify',uuid='9895',data=base64.b64encode(data.encode()).decode(),central=central)
     def update(self,session,state,**kwargs):
         session['state']=state
+        if self.trace.raw and ('name' in kwargs or 'files' in kwargs):
+            self.trace.detail('transfer', transfer=session['id'], state=state, name=kwargs.get('name'),
+                              files=[Path(f['path']).name for f in (kwargs.get('files') or [])[:500] if isinstance(f,dict) and f.get('path')])
         emit('transfer',id=session['id'],direction=session['direction'],peer=session.get('peer','Android'),state=state,device_identifier=session.get('device_identifier') or session.get('central'),transport_identifier=session.get('central'),device_kind=session.get('kind'),device_brand=session.get('brand'),**kwargs)
     def complete_received_files(self,session,files,count,total):
         fields={}
@@ -318,8 +329,8 @@ class Engine:
         # The sender ID arrives in TLS sendRequest, after GATT negotiation. This
         # permits metadata only; receipt and the download endpoint stay gated.
         return self.scan_enabled and (self.may_receive(central) or any(x.startswith('sender:') for x in self.trusted_ids))
-    async def approve_receive(self,s,metadata):
-        if s.get('protocol')=='lyra':
+    async def approve_receive(self,s,metadata,*,timeout=28,validated_files=(),thumbnail=None):
+        if s.get('protocol') in ('lyra', 'vivo_pc'):
             identity=None  # Public sharing never establishes persistent trust.
         elif s.get('protocol')=='huawei':
             # Set only by the receive handshake after proving possession of the
@@ -329,6 +340,7 @@ class Engine:
         else:identity=sender_identifier(metadata.get('senderId'))
         if identity:s['device_identifier']=identity
         def enabled():
+            if s.get('protocol')=='vivo_pc':return self.lab.receiving
             if s.get('protocol')=='lyra':return bool(self.lyra_name and not self.trusted_only)
             return self.huawei_enabled if s.get('protocol')=='huawei' else self.scan_enabled
         if not enabled() or not self.may_receive(s['central'],identity):
@@ -338,9 +350,20 @@ class Engine:
         # legacy Bluetooth address. This applies independently of receive scope.
         if self.auto_accept_trusted and identity and identity in self.trusted_ids:
             return self.session is s
+        request=dict(count=s['count'],name=str(metadata.get('fileName',t('Files','文件')))[:240],total=int(metadata['totalSize']))
+        if (s.get('protocol') in ('lyra','vivo_pc') and 1<len(validated_files)==s['count']
+                and validated_files[0][0]==request['name'] and sum(n for _,n in validated_files)==request['total']):
+            request['offeredFiles']=validated_files
+        if thumbnail:
+            try:
+                async with asyncio.timeout(1.5):
+                    image=await thumbnail()
+                    if image:request['offerThumbnail']=base64.b64encode(image).decode('ascii')
+            except TimeoutError:pass
+        if self.session is not s or not enabled() or not self.may_receive(s['central'],identity):return False
         future=asyncio.get_running_loop().create_future();self.decisions[s['id']]=future
-        self.update(s,'request',count=s['count'],name=str(metadata.get('fileName',t('Files','文件')))[:240],total=int(metadata['totalSize']))
-        try:accepted=await asyncio.wait_for(future,28)
+        self.update(s,'request',**request)
+        try:accepted=await asyncio.wait_for(future,timeout)
         except TimeoutError:accepted=False
         finally:self.decisions.pop(s['id'],None)
         return bool(accepted and self.session is s and enabled() and self.may_receive(s['central'],identity))
@@ -357,6 +380,7 @@ class Engine:
         if obj.get('uuid')!='9896': return
         raw=base64.b64decode(obj.get('data',''))
         if len(raw)>65536: return
+        self.trace.packet('GATT','rx',raw,central=central,characteristic='9896')
         payload=json.loads(raw)
         if not isinstance(payload,dict): return
         if 'key' in payload:
@@ -483,6 +507,8 @@ class Engine:
             connector=TCPConnector(local_addr=(local,0),socket_factory=client_socket_factory(local))
             async with ClientSession(timeout=timeout,trust_env=False,connector=connector) as client:
                 async with await connect_receive_channel(lambda: client.ws_connect(f'https://{host}:{port}/websocket',ssl=context,max_msg_size=131072),diagnostic) as ws:
+                    self.trace.detail('WSS',peer=host,port=port,local=local)
+                    ws=self.trace.channel(ws,s['id'])
                     s['channel_established']=True
                     phase='bandwidth';diagnostic('receive_connected')
                     connection=ws._response.connection
@@ -514,7 +540,9 @@ class Engine:
                             else:await ws.send_str(wire('ack',index,name))
                     count=int(p.get('fileCount',0));size=int(p.get('totalSize',-1));taskid=str(p.get('id',''))
                     if count!=s['count'] or size<0 or len(taskid)>256 or not taskid:raise ValueError('Invalid transfer metadata')
-                    if not await self.approve_receive(s,p):
+                    async def preview():
+                        return await receive_thumbnail(client,host,port,Fingerprint(fingerprint),taskid,p)
+                    if not await self.approve_receive(s,p,thumbnail=preview):
                         await ws.send_str(wire('action',101,'status',{'taskId':taskid,'type':3,'reason':'declined'}))
                         self.notify('3',s['central']);self.update(s,'declined');return
                     if shutil.disk_usage(self.destination).free<size*2+16*1024*1024:raise TransferError(t('Not enough free disk space.','磁盘空间不足。'))
@@ -546,6 +574,7 @@ class Engine:
         except Exception as e:
             # A completed channel's cleanup must never cancel a newer offer.
             if s.get('state')=='complete':return
+            self.trace.failure(e)
             diagnostic('receive_failed',error_type=type(e).__name__,**connection_error_fields(e))
             self.notify('cancel',s['central']);self.update(s,'failed',detail=transfer_error_detail(e),files=saved)
         finally:
@@ -592,6 +621,7 @@ class Engine:
             self.lyra_task=task
 
     def clear_peers(self):
+        self.brand_hints.clear()
         self.peers.clear();self.devices.clear();emit('peers',peers=[])
     def prune_peers(self, *, links=None, publish=False):
         now=time.monotonic()
@@ -635,11 +665,21 @@ class Engine:
             if group := getattr(candidate, 'lyra_group', ''):
                 peer.update(lyra_group=group, lyra_medium=str(candidate.medium), lyra_rank=ranks[identifier])
             lyra.append(peer)
-        emit('peers',peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
+        self.brand_hints={key:seen for key,seen in self.brand_hints.items() if now-seen<PEER_TTL}
+        hints={'brand_hints': sorted(self.brand_hints)} if self.brand_hints else {}
+        emit('peers',**hints,peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
              + lyra
              + (self.huawei.visible_peers() if self.huawei_enabled and self.discovering else []))
     def discovered(self,device,ad):
         if not self.scan_enabled or not self.discovering:return
+        services={v.lower() for v in (getattr(ad,'service_uuids',None) or []) if isinstance(v,str)}
+        _,brand=union_metadata(services,ad.service_data)
+        hints=oshare_brands(services,ad.service_data)
+        if brand:hints.add(brand)
+        # Presence alone is not an endpoint. Never join LAN and BLE by display name.
+        if len(hints)==1 and None not in hints:
+            self.brand_hints[next(iter(hints))]=time.monotonic()
+        if UNION_UUID in services and bu('3333') not in services:return  # Union service data keys can also be model codes.
         if bu('3333') not in ad.service_data:return  # A partial advertisement is not a withdrawal.
         self.trace.record('advertisement', device, characteristic=bu('3333'), ad=ad)
         identity=ad.service_data[bu('3333')].decode(errors='ignore')
@@ -652,7 +692,12 @@ class Engine:
             return
         name=ad.service_data.get(bu('3334'),b'').decode(errors='replace').strip('\0') or ad.local_name or 'Android'
         identifier=peer_identifier(identity,device.address)
-        self.devices[identifier]=device;self.peers[identifier]={'id':identifier,'name':name[:100],'last':time.monotonic(),**parse_peer_metadata(identity)}
+        metadata=parse_peer_metadata(identity)
+        if len(hints)==1 and None not in hints:
+            hint=next(iter(hints))
+            if not metadata.get('brand') or (hint=='OnePlus' and metadata['brand']=='OPPO'):
+                metadata['brand']=hint
+        self.devices[identifier]=device;self.peers[identifier]={'id':identifier,'name':name[:100],'last':time.monotonic(),**metadata}
     def discovery_callback(self,token):
         def found(device,ad):
             if self.scan_token is token:self.discovered(device,ad)
@@ -670,7 +715,7 @@ class Engine:
                 if sys.platform=='darwin':
                     from discovery import LiveScannerCoreBluetooth
                     options['backend']=LiveScannerCoreBluetooth
-                async with BleakScanner(detection_callback=found,service_uuids=[bu('3333')],**options) as scanner:
+                async with BleakScanner(detection_callback=found,service_uuids=[bu('3333'),UNION_UUID,bu('8181'),bu('6667')],**options) as scanner:
                     self.scanner=scanner
                     self.trace.record('scanning')
                     try:
@@ -686,6 +731,8 @@ class Engine:
                 self.trace.record('scan_error')
                 emit('scan_status',detail=t(f'Check Bluetooth: {e}',f'请检查蓝牙：{e}'));await asyncio.sleep(5)
     async def send(self,peer_id,paths,peer_label=None,request_id=None,*,preserve_originals=False):
+        if self.trace.raw and isinstance(paths,list):
+            self.trace.detail('send', peer=peer_id, names=[Path(f).name for f in paths[:500] if isinstance(f,str)])
         if request_id and uuid.UUID(request_id).hex in self.outgoing:
             return  # Repeated delivery of one command must not corrupt its result.
         if isinstance(peer_id,str) and peer_id.startswith('huawei:'):
@@ -722,6 +769,11 @@ class Engine:
                 if shutil.disk_usage(root).free<total+16*1024*1024:raise TransferError(t('Not enough space to prepare these files.','没有足够空间准备发送文件。'))
                 total=await create_archive(files,archive)
                 mime_type=offer_mime_type(files)
+                preview=None
+                if mime_type.startswith('image/'):
+                    try:preview=await asyncio.wait_for(asyncio.to_thread(selected_thumbnail,files[0]),1.5)
+                    except TimeoutError:pass
+                preview_fields=mta_thumbnail_fields(s['id'],preview)
                 keys=Keys();done=asyncio.get_running_loop().create_future();queue=asyncio.Queue();allowed_ip=None;confirmed_ip=None;port=0;offered=False;downloaded=False;acknowledged=False;lan_confirmed=asyncio.Event();channel_connected=asyncio.Event()
                 certkey=ec.generate_private_key(ec.SECP256R1());name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,'anDrop')]);now=datetime.datetime.now(datetime.timezone.utc)
                 cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(certkey.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=1)).not_valid_after(now+datetime.timedelta(days=1)).sign(certkey,hashes.SHA256())
@@ -748,18 +800,21 @@ class Engine:
                             # A working control channel may proceed without the
                             # advisory UDP benchmark; the peer decides readiness.
                     udp_task=asyncio.create_task(udp())
-                    await ws.send_str(wire('action',0,'wlanBandwidth',{}))
+                    self.trace.detail('WSS',peer=req.remote,port=port)
+                    tx=self.trace.channel(ws,s['id'])
+                    await tx.send_str(wire('action',0,'wlanBandwidth',{}))
                     try:
                         async for m in ws:
+                            self.trace.packet('WSS','rx',m.data,transfer=s['id'])
                             kind,index,action,p=control_message(m,lambda code,**fields:emit('diagnostic',detail=code,transfer_id=s['id'],phase='negotiate',**fields))
                             emit('diagnostic',detail=f'{kind}:{index}:{action}')
-                            if kind=='ack' and action=='wlanBandwidth':await ws.send_str(wire('action',1,'versionNegotiation',{'versions':[1],'version':1}))
+                            if kind=='ack' and action=='wlanBandwidth':await tx.send_str(wire('action',1,'versionNegotiation',{'versions':[1],'version':1}))
                             elif kind=='ack' and action=='versionNegotiation':
                                 await asyncio.wait_for(lan_confirmed.wait(),8)
                                 offered=True
-                                await ws.send_str(wire('action',2,'sendRequest',{'id':s['id'],'senderId':s['id'][:12],'senderName':self.name,'fileName':files[0].name,'fileCount':len(files),'number':str(len(files)),'totalSize':total,'mimeType':mime_type,'wlan':True}))
+                                await tx.send_str(wire('action',2,'sendRequest',{'id':s['id'],'senderId':s['id'][:12],'senderName':self.name,'fileName':files[0].name,'fileCount':len(files),'number':str(len(files)),'totalSize':total,'mimeType':mime_type,'wlan':True,**preview_fields}))
                             elif kind=='action':
-                                await ws.send_str(wire('ack',index,action,p))
+                                await tx.send_str(wire('ack',index,action,p))
                                 if action=='status' and p.get('taskId')==s['id']:
                                     if p.get('type')==1:
                                         acknowledged=True
@@ -784,6 +839,12 @@ class Engine:
                     if acknowledged and not done.done():done.set_result(True)
                     return response
                 app=web.Application(client_max_size=131072);app.router.add_get('/websocket',socket_handler);app.router.add_get('/download',download)
+                if preview_fields:
+                    async def thumbnail(req):
+                        if req.remote!=allowed_ip or not offered or req.query.getall('taskId',[])!=[s['id']]:
+                            raise web.HTTPForbidden()
+                        return web.Response(body=preview,content_type='image/jpeg',headers={'Cache-Control':'no-store'})
+                    app.router.add_get('/thumbnail',thumbnail,allow_head=False)
                 client=BleakClient(device,timeout=15)
                 self.trace.record('connecting', device)
                 try:
@@ -880,11 +941,13 @@ class Engine:
                 self.update(s,'complete',count=len(files),total=total,completed=total,files=[])
                 await asyncio.sleep(.6)
         except asyncio.CancelledError:self.update(s,'cancelled')
-        except TimeoutError:
+        except TimeoutError as e:
+            self.trace.failure(e)
             emit('diagnostic',detail='send_failed',transfer_id=s['id'],phase=s.get('state'),error_type='TimeoutError')
             detail=t('No response. Keep the other device unlocked, enable sharing, and accept its transfer request.', '未收到回应。请解锁对方设备、开启互传，并确认接收请求。') if s.get('state')=='waiting' else t('The transfer connection timed out. Check local-network access, VPN routing, and other interconnect sessions, then try again.','传输连接超时。请检查局域网访问权限、VPN 路由及其他设备互联连接后重试。')
             self.update(s,'failed',detail=detail)
         except Exception as e:
+            self.trace.failure(e)
             emit('diagnostic',detail='send_failed',transfer_id=s['id'],phase=s.get('state'),error_type=type(e).__name__,errno=getattr(e,'errno',None))
             self.update(s,'failed',detail=transfer_error_detail(e,receiving=False))
         finally:
@@ -911,8 +974,17 @@ class Engine:
         try:
             command=obj.get('command')
             if command=='ble_trace':
-                self.trace.start(obj.get('session'), obj.get('local') is True)
+                self.lab.stop()
+                self.trace.start(obj.get('session'), obj.get('local') is True, obj.get('raw') is True)
+                if self.trace.raw:
+                    async def snapshot(session):
+                        fields = await asyncio.to_thread(environment)
+                        if self.trace.session == session:
+                            self.trace.detail('environment', **fields)
+                    self.launch(snapshot(self.trace.session))
                 self.trace.record('scanning' if self.scanner and self.scan_token else 'scan_idle')
+            elif command=='lab':
+                await self.lab.command(obj)
             elif command=='configure':
                 new_name=obj.get('lyra_name') if not obj.get('trusted_only') and obj.get('destination') else None
                 if self.lyra_listener and (new_name!=self.lyra_name or obj.get('destination')!=self.destination):
@@ -920,6 +992,7 @@ class Engine:
                 self.lyra_name=None
                 LANG=obj.get('language','en')
                 self.trusted_only=bool(obj.get('trusted_only',False))
+                if self.trusted_only:self.lab.stop()
                 self.auto_accept_trusted=bool(obj.get('auto_accept_trusted',True))
                 self.trusted_ids={identifier for value in obj.get('trusted_ids',[]) if (identifier:=valid_trust_identifier(value))}
                 if 'destination' in obj:
@@ -936,7 +1009,7 @@ class Engine:
             elif command=='enabled':
                 self.scan_enabled=bool(obj.get('value'))
                 self.sync_lyra_scan()
-                if not self.scan_enabled:self.clear_peers()
+                if not self.scan_enabled:self.lab.stop();self.clear_peers()
             elif command=='scan':
                 value=bool(obj.get('value'))
                 if not value or not self.discovering:self.clear_peers()

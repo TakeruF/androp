@@ -10,7 +10,7 @@ from aiohttp import ClientSession
 from engine import Engine,Keys,wire,parse_wire,bu
 
 class SendIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,ack_first=False,reject=False,wrong_peer=False,multiple=False,declined=False,fixtures=None,expected_mime='file/*',binary_control=False,preserve_originals=False):
+    async def transfer(self,ack_first=False,reject=False,wrong_peer=False,multiple=False,declined=False,fixtures=None,expected_mime='file/*',binary_control=False,preserve_originals=False,preview=None):
         jobs=[];downloads=[];events=[];keys=Keys();callback=None;attempts=[];offers=[];content_types=[];initial_offers=[]
         if fixtures is None:fixtures=[('日本語.txt',b'fixture'),('empty.bin',b'')]
         async def peer(host,port):
@@ -30,6 +30,13 @@ class SendIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         if name in ('wlanBandwidth','versionNegotiation'):await control(wire('ack',index,name,{}))
                         elif name=='sendRequest':
                             offers.append(p)
+                            if preview:
+                                url=f'https://{host}:{port}'
+                                self.assertEqual(p['thumbnail'], '/thumbnail?taskId='+p['id'])
+                                async with client.get(url+'/thumbnail?taskId=other',ssl=context) as r:
+                                    self.assertEqual(r.status,403)
+                                async with client.get(url+p['thumbnail'],ssl=context) as r:
+                                    self.assertEqual(await r.read(),preview)
                             async with client.get(f'https://{host}:{port}/download',params={'taskId':p['id']},ssl=context) as response:
                                 content_types.append(response.headers['Content-Type'])
                                 downloads.append(await response.read())
@@ -85,6 +92,11 @@ class SendIntegrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 for job in jobs:job.cancel()
                 await asyncio.gather(*jobs,return_exceptions=True)
+
+    async def test_thumbnail_scoped_to_selected_transfer(self):
+        preview=bytes.fromhex('ffd8ffc0000b080002000201011100ffd9')
+        with patch('engine.selected_thumbnail', return_value=preview):
+            await self.transfer(fixtures=[('image.jpg',b'original')],expected_mime='image/jpeg',preview=preview)
 
     async def test_gatt_ack_before_tls_connection(self):await self.transfer(ack_first=True)
     async def test_tls_connection_before_gatt_ack(self):await self.transfer()
