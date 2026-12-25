@@ -448,6 +448,30 @@ class XiaomiLinkTests(unittest.TestCase):
         self.assertEqual(self.run_command(LINK)[-1]['reason'], 'invalid')
         self.assertFalse(any(lab.SERVICE in url or url.endswith('/finish') for url in self.server.requests))
 
+    def test_signed_sts_can_issue_a_host_scoped_service_token(self):
+        self.server.anonymous_start()
+
+        @asynccontextmanager
+        async def sts_cookie(url, **options):
+            self.server.check_request(url, options)
+            result = Response()
+            result.cookies['serviceToken'] = MARKER
+            result.cookies['serviceToken'].update(scope)
+            yield result
+
+        sts_scope = {'domain': 'sts-idm.api.io.mi.com', 'path': '/'}
+        with patch.object(self.server, 'get', sts_cookie):
+            for scope in ({**sts_scope, 'max-age': '0'}, {'max-age': '0'}, {**sts_scope, 'path': '/other'},
+                          {**sts_scope, 'domain': '.api.io.mi.com'}, {**sts_scope, 'domain': 'invalid.invalid'}):
+                with self.subTest(scope=scope):
+                    self.assert_stops_at(5)
+            # An omitted Domain or a leading dot resolves to the same host.
+            for scope in (sts_scope, {'path': '/'}, {}, {**sts_scope, 'domain': '.sts-idm.api.io.mi.com'}):
+                with self.subTest(scope=scope):
+                    self.server.requests.clear()
+                    self.record()
+                    self.assertEqual(self.server.requests, ANONYMOUS_REQUESTS)
+
     def test_server_selected_urls_and_deadline_seconds(self):
         for path, image_path, poll_leaf, seconds in [('/sts', '/qr', 'poll', 20),
                                                     ('/app/sts', '/longPolling/qr', 'lp', 600)]:

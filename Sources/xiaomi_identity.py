@@ -258,12 +258,28 @@ async def _exchange(client, exchange, *, beta=False):
         async with client.get(exchange, allow_redirects=False, ssl=True,
                               timeout=aiohttp.ClientTimeout(total=20)) as response:
             if beta:
-                # No redirect chain or generic STS fallback in the account beta.
+                # Accept cookies only from the current approved exchange response.
                 _check(response.status not in (401, 403), 'not_approved')
                 _check(response.status not in (408, 429) and response.status < 500, 'https_failed')
                 _check(response.status == 200 and 'Location' not in response.headers, 'unapproved_endpoint')
                 specific = response.cookies.get('miconnect_serviceToken')
-                _check(specific is not None and specific.value, 'missing_service_token')
+                if specific is None:
+                    # The signed miconnect STS route can issue its ticket as
+                    # serviceToken scoped to the STS host. The IDM certificate
+                    # API takes the ticket explicitly, without sharing a jar.
+                    _check(str(exchange.origin()) == _LOGIN_STS and exchange.raw_path == '/sts',
+                           'missing_service_token')
+                    token = response.cookies.get('serviceToken')
+                    _check(token is not None and token.value, 'missing_service_token')
+                    # Judge the scope the jar resolves, not the raw attributes:
+                    # an omitted Domain or a leading dot also means this host.
+                    jar = aiohttp.CookieJar()
+                    jar.update_cookies({'serviceToken': token}, response_url=exchange)
+                    _check('serviceToken' in jar.filter_cookies(exchange)
+                           and [(c['domain'], c['path']) for c in jar] == [(exchange.host, '/')],
+                           'missing_service_token')
+                    return token.value
+                _check(specific.value, 'missing_service_token')
                 # Only this response, and only a live cookie scoped to both
                 # certificate endpoints. Never reuse a token from the session.
                 jar = aiohttp.CookieJar()
