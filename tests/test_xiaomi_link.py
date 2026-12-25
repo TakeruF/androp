@@ -139,8 +139,8 @@ class BetaService(MockService):
             self.cookie_jar = lab.aiohttp.CookieJar()
             yield self
 
-    def login_pair(self):
-        self.image_url, self.poll_url = LOGIN_QR, LOGIN_POLL
+    def login_pair(self, poll=LOGIN_POLL):
+        self.image_url, self.poll_url = LOGIN_QR, poll
         self.challenge.update(qr=self.image_url, lp=self.poll_url)
 
     def anonymous_start(self):
@@ -714,21 +714,70 @@ class XiaomiLinkTests(unittest.TestCase):
         self.assert_anonymous_failure(7, 'invalid')
 
     def test_idm_accepts_login_pair_only_in_beta(self):
-        self.server.login_pair()
-        self.record()
-        self.assertEqual(self.server.requests[2:5], [LOGIN_QR, LOGIN_POLL, self.server.approved['location']])
-
         async def lab_sign_in():
             async with self.server.client(headers=lab._HEADERS, trust_env=False) as client:
                 with self.assertRaisesRegex(lab.IdentityError, '^unapproved_endpoint$'):
                     await lab._sign_in(client, show)
 
-        show = AsyncMock()
-        self.server.requests.clear()
-        asyncio.run(lab_sign_in())
-        show.assert_not_awaited()
-        self.assertEqual(self.server.requests, [
-            lab.ACCOUNT + '/pass/serviceLogin', lab.ACCOUNT + '/longPolling/loginUrl'])
+        for label in ('sgp', 'c3', 'ak'):
+            with self.subTest(label=label):
+                poll = LOGIN_POLL.replace('sgp.', label + '.')
+                self.server.login_pair(poll)
+                self.server.requests.clear()
+                self.record()
+                self.assertEqual(self.server.requests[2:5], [LOGIN_QR, poll, self.server.approved['location']])
+
+                show = AsyncMock()
+                self.server.requests.clear()
+                asyncio.run(lab_sign_in())
+                show.assert_not_awaited()
+                self.assertEqual(self.server.requests, ANONYMOUS_REQUESTS[:2])
+
+    def test_regional_login_poll_uses_only_the_server_selected_url(self):
+        self.server.anonymous_start()
+        for label in ('c3', 'ak'):
+            poll = LOGIN_POLL.replace('sgp.', label + '.')
+            self.server.login_pair(poll)
+            with self.subTest(label=label):
+                self.server.requests.clear()
+                self.run_command(LINK, ok=True)
+                expected = ANONYMOUS_REQUESTS.copy()
+                expected[3] = poll
+                self.assertEqual(self.server.requests, expected)
+
+    def test_regional_poll_failure_never_retries_another_host(self):
+        self.server.anonymous_start()
+        for label in ('c3', 'ak'):
+            poll = LOGIN_POLL.replace('sgp.', label + '.')
+            self.server.login_pair(poll)
+            for failure, reason in (('denied', 'denied'), ('timeout', 'timeout'), ('redirect', 'invalid')):
+                async def reply(url, response):
+                    if str(url) == poll:
+                        if failure == 'timeout':
+                            raise TimeoutError
+                        if failure == 'denied':
+                            return Response(status=403)
+                        response.headers['Location'] = LOGIN_POLL
+                    return response
+
+                with self.subTest(label=label, failure=failure), patch.object(self.server, 'reply', reply):
+                    self.server.requests.clear()
+                    self.assertEqual(self.run_command(LINK)[-1]['reason'], reason)
+                    self.assertEqual(self.server.requests, ANONYMOUS_REQUESTS[:3] + [poll])
+
+    def test_regional_poll_rejects_wrong_role_authority_path_or_query(self):
+        old_qr = self.server.image_url
+        self.server.anonymous_start()
+        for label in ('c3', 'ak'):
+            poll = LOGIN_POLL.replace('sgp.', label + '.')
+            for bad in (poll.replace('https:', 'http:'), poll.replace('://', '://user@'),
+                        poll.replace('.com/', '.com:443/'), poll.replace('.com/', '.com.invalid/'),
+                        poll.replace('://', '://other.'), poll.replace('/lp/s?', '/longPolling/login?'),
+                        poll.partition('?')[0], poll + '&ticket=duplicate', poll + '#fragment'):
+                with self.subTest(bad=bad), patch.dict(self.server.challenge, lp=bad):
+                    self.assert_stops_at(2)
+            with self.subTest(label=label), patch.dict(self.server.challenge, qr=old_qr, lp=poll):
+                self.assert_stops_at(2)
 
     def test_login_routes_cannot_mix_or_swap_before_qr_fetch(self):
         old_qr, old_poll = self.server.image_url, self.server.poll_url

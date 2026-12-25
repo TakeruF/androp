@@ -97,7 +97,11 @@ def _text(obj, field, *, allow_empty=False):
 # flow may also use the same-origin fixture routes.
 _QR_PATHS = {'/qr', '/longPolling/qr', '/pass/qr/login'}
 _POLL_PATHS = {'/longPolling/login', '/longPolling/lp', '/longPolling/poll', '/lp/s'}
-_LOGIN_POLL = 'https://sgp.lp.account.xiaomi.com'
+_LOGIN_POLL_ORIGINS = (
+    'https://sgp.lp.account.xiaomi.com',
+    'https://c3.lp.account.xiaomi.com',
+    'https://ak.lp.account.xiaomi.com',
+)
 _STS_PATHS = {'/sts', '/app/sts'}
 _LOGIN_STS = 'https://sts-idm.api.io.mi.com'
 _LOGIN_PARAMS = ('sid', 'qs', 'callback', 'serviceParam', '_sign')
@@ -327,7 +331,12 @@ async def _sign_in(client, show_qr, *, beta=False, on_approved=None, deadline=No
         _check('location' not in challenge and not _APPROVAL_FIELDS.intersection(challenge), 'not_approved')
     image_url = _endpoint(_text(challenge, 'qr'), ACCOUNT, _QR_PATHS if beta else None)
     login_qr = beta and image_url.raw_path == '/pass/qr/login'
-    poll_url = _endpoint(_text(challenge, 'lp'), _LOGIN_POLL if login_qr else ACCOUNT, _POLL_PATHS if beta else None)
+    lp = _text(challenge, 'lp')
+    poll_origin = ACCOUNT
+    if login_qr:
+        poll_origin = next((allowed for allowed in _LOGIN_POLL_ORIGINS if lp.startswith(allowed + '/')), None)
+        _check(poll_origin is not None, 'unapproved_endpoint')
+    poll_url = _endpoint(lp, poll_origin, _POLL_PATHS if beta else None)
     if beta:
         if login_qr:
             _check(poll_url.raw_path == '/lp/s' and image_url.raw_query_string and poll_url.raw_query_string,
