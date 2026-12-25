@@ -27,9 +27,13 @@ def port_parameters(info, connection, inline):
 
 
 class Lane(Control):
+    def __init__(self, sock, *, account=False):
+        super().__init__(sock)
+        self.account = account
+
     async def associate(self, session):
-        account = hasattr(session, 'read_sdk')
-        if account:
+        self.account = hasattr(session, 'read_sdk')
+        if self.account:
             info = await session.read_sdk(2)
             require(info.keys() == {1, 2, 3, 4} and info[3] == session.full, 'port_session')
             key, request = port_parameters(info, session.full, None)
@@ -46,7 +50,7 @@ class Lane(Control):
         self.cipher = AESGCM(key)
         token = secrets.randbelow(0x3fffffff) + 1
         reply = message((1, request), (2, token), (3, self.sock.getsockname()[1]), (5, 1))
-        if account:
+        if self.account:
             await session.write_sdk(3, reply)
         else:
             frame = struct.pack('!BBBBH10x', 16, 0, 3, 16, len(reply)+16) + reply
@@ -82,10 +86,17 @@ class Lane(Control):
                 except TimeoutError:
                     continue
 
-    async def post(self, data):
+    async def post(self, data, *, compact=False):
         iv = secrets.token_bytes(12)
         sealed = iv + self.cipher.encrypt(iv, choice(1, node(5, 0, data)), None)
-        await self.write(struct.pack('!HHI', 0x8258, len(sealed)+8, 1) + sealed)
+        # Mi Clip file_transport.rs uses a four-byte envelope for one
+        # authenticated event. Only the account sender emits this variant.
+        if compact:
+            require(self.account, 'lane_header')
+            header = struct.pack('!HH', 0x8104, len(sealed)+4)
+        else:
+            header = struct.pack('!HHI', 0x8258, len(sealed)+8, 1)
+        await self.write(header + sealed)
 
     async def event(self, expected, timeout=8):
         assembled = bytearray()
@@ -93,9 +104,16 @@ class Lane(Control):
         async with asyncio.timeout(timeout):
             while True:
                 packet = await self.read(timeout)
-                require(len(packet) >= 36 and packet[0] == 130, 'lane_header')
-                offset = packet[1] & 15
-                require(offset in (4, 8), 'lane_offset')
+                if self.account:
+                    # Only these complete header variants have a known
+                    # nonce position. Do not infer it from arbitrary flags.
+                    require(packet[:2] in (b'\x81\x04', b'\x82\x18', b'\x82\x58'), 'lane_header')
+                    offset = 4 if packet[0] == 0x81 else 8
+                    require(len(packet) > offset + 12 + 16, 'lane_header')
+                else:
+                    require(len(packet) >= 36 and packet[0] == 0x82, 'lane_header')
+                    offset = packet[1] & 15
+                    require(offset in (4, 8), 'lane_offset')
                 at, count = struct.unpack_from('!HH', packet, 4) if offset == 8 else (0, 1)
                 if index == 0:
                     total = count

@@ -84,17 +84,25 @@ class AccountSender(_Session):
                and type(port) is int and 1024 <= port <= 65535)
         lane.sock.connect((self.control.sock.getpeername()[0], port))
         await lane.write(choice(0, number(0, token), number(1, 1), number(2, 0xff00)))
+        # Server-info is optional in Mi Clip's sender. If present it must
+        # match this port exchange. Leave the encrypted socket offer intact
+        # for hello(), which authenticates it before opening TCP or inviting.
         expected = choice(4, number(0, token), number(1, 0xff00))
         loop = asyncio.get_running_loop()
         async with asyncio.timeout(6):
-            while len(lane.buffer) < len(expected):
+            while True:
+                if lane.buffer and lane.buffer[0] in (0x81, 0x82):
+                    break
+                if len(lane.buffer) >= len(expected):
+                    _check(lane.buffer.startswith(expected))
+                    del lane.buffer[:len(expected)]
+                    break
+                _check(expected.startswith(lane.buffer))
                 await lane.flush()
                 try:
                     await lane.input(await asyncio.wait_for(loop.sock_recv(lane.sock, 65535), .35))
                 except TimeoutError:
                     continue
-        _check(lane.buffer.startswith(expected))
-        del lane.buffer[:len(expected)]
         lane.cipher = AESGCM(key)
 
 
@@ -128,7 +136,7 @@ class AccountExpress(Express):
 
     async def post(self, data):
         self.validate()
-        await self.event_control.post(data)
+        await self.event_control.post(data, compact=True)
 
 
 @asynccontextmanager
@@ -136,7 +144,7 @@ async def account_channel(control, binding, label, target, stage, validate):
     channel = AccountSender(control, False, stage)
     try:
         with lan_socket(control.sock.getsockname()[0], socket.SOCK_DGRAM) as media:
-            lane = Lane(media)
+            lane = Lane(media, account=True)
             async with asyncio.timeout(20):
                 await channel.connect(binding.account(), label.encode(), target)
                 validate()

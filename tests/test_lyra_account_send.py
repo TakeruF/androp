@@ -3,21 +3,52 @@
 import asyncio
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 import unittest
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from engine import Engine
 import lyra_account_session as ch
 from lyra_account_binding import XiaomiBinding
 from lyra_account_codec import fields, pb
-from lyra_control import ACK, CONVERSATION, HEADER, Control
+from lyra_control import ACK, CONVERSATION, HEADER, Control, ProtocolError
 from lyra_discovery import Candidate
+from lyra_express import choice, node, number, parse, value
 from lyra_incoming_batch import IncomingBatch
+from lyra_lane import Lane
 from lyra_receiver import Inbox
 from test_lyra_account_receive import Phone, local, material
+
+
+class AccountFramingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_encrypted_headers_are_scoped(self):
+        cipher = AESGCM(bytes(32))
+        iv = bytes(12)
+        data = choice(1, node(5, 0, choice(1, number(3, 12345))))
+        sealed = iv + cipher.encrypt(iv, data, None)
+
+        async def event(header, *, account=True, fragment=b''):
+            lane = Lane(None, account=account)
+            lane.cipher = cipher
+            body = fragment + sealed
+            lane.buffer.extend(struct.pack('!HH', header, len(body)+4) + body)
+            return value(await lane.event(1), 3, 3)
+
+        self.assertEqual(await event(0x8104), 12345)
+        for header in (0x8218, 0x8258):
+            self.assertEqual(await event(header, fragment=b'\0\0\0\1'), 12345)
+            with self.assertRaisesRegex(ProtocolError, 'lane_fragment'):
+                await event(header, fragment=b'\0\1\0\1')
+        for header in (0x8108, 0x8114, 0x8204, 0x8304):
+            with self.assertRaisesRegex(ProtocolError, 'lane_header'):
+                await event(header)
+        with self.assertRaisesRegex(ProtocolError, 'lane_header'):
+            await event(0x8104, account=False)
 
 
 class SendTests(unittest.IsolatedAsyncioTestCase):
@@ -125,6 +156,87 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.states()[-1], 'complete')
         self.guest.assert_not_called()
 
+    def clip_peer(self, *, server_info=False, corrupt=False, wrong_token=False):
+        """Frame the fake phone's events independently of the sender codec."""
+        test = self
+        received = []
+        sent = []
+
+        class PeerLane(Lane):
+            prefix = b''
+
+            async def write(self, frame):
+                if frame.startswith(b'\x01\x01'):
+                    # Delay server-info to the first offer or omit it entirely.
+                    if wrong_token:
+                        token = value(parse(frame, 4), 0, 3)
+                        self.prefix = choice(4, number(0, token ^ 1), number(1, 0xff00))
+                    elif server_info:
+                        self.prefix = frame
+                    return
+                test.assertEqual(frame[:2], b'\x82\x58')
+                test.assertEqual(frame[4:8], b'\0\0\0\1')
+                sealed = frame[8:]
+                if corrupt:
+                    sealed = sealed[:-1] + bytes([sealed[-1] ^ 1])
+                packet = struct.pack('!HH', 0x8104, len(sealed)+4) + sealed
+                sent.append(packet)
+                await super().write(self.prefix + packet)
+                self.prefix = b''
+
+            async def read(self, timeout=5):
+                frame = await super().read(timeout)
+                test.assertEqual(frame[:4], struct.pack('!HH', 0x8104, len(frame)))
+                received.append(frame)
+                return frame
+
+        self.enterContext(patch('lyra_receiver.Lane', PeerLane))
+        return sent, received
+
+    async def test_clip_encrypted_offer_first(self):
+        sent, received = self.clip_peer()
+        payload = bytes(range(33))
+        self.sample.write_bytes(payload)
+        async with asyncio.timeout(8):
+            accepted, _ = await asyncio.gather(self.serve(), self.send())
+        self.assertTrue(accepted and sent and received)
+        self.approve.assert_awaited_once()
+        self.assertEqual(self.saved, payload)
+        self.assertEqual(self.states()[-1], 'complete')
+        self.guest.assert_not_called()
+
+    async def test_clip_coalesced_offer_declined(self):
+        sent, received = self.clip_peer(server_info=True)
+        self.approve.return_value = False
+        async with asyncio.timeout(8):
+            accepted, _ = await asyncio.gather(self.serve(), self.send())
+        self.assertFalse(accepted)
+        self.assertEqual((len(sent), len(received)), (2, 1))
+        self.approve.assert_awaited_once()
+        self.assertFalse(self.saved)
+        self.assertEqual(self.states()[-1], 'failed')
+        self.guest.assert_not_called()
+
+    async def check_invalid_offer(self, **options):
+        sent, received = self.clip_peer(**options)
+        with patch('lyra_express.asyncio.open_connection') as tcp:
+            server = asyncio.create_task(self.serve())
+            try:
+                async with asyncio.timeout(8):
+                    await self.send()
+                self.assertEqual((len(sent), len(received)), (1, 0))
+                tcp.assert_not_awaited()
+                self.assert_stopped_before_offer()
+            finally:
+                server.cancel()
+                await asyncio.gather(server, return_exceptions=True)
+
+    async def test_clip_bad_tag_cannot_open_tcp(self):
+        await self.check_invalid_offer(corrupt=True)
+
+    async def test_clip_mismatched_server_info_cannot_open_tcp(self):
+        await self.check_invalid_offer(wrong_token=True)
+
     async def test_batch(self):
         files = [self.sample]
         for i in range(28):
@@ -167,8 +279,10 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
     async def test_file_channel_status_stops_before_offer(self):
         # A synthetic nonzero status has no known vendor or user-action meaning.
         self.sample.write_bytes(b'x' * 33)
+        sdk = self.enterContext(patch('lyra_account_sender.AccountSender.write_sdk'))
         async with asyncio.timeout(8):
             await asyncio.gather(self.serve(channel_reply=pb((1, 888), (3, 1))), self.send())
+        sdk.assert_not_awaited()
         self.assert_stopped_before_offer()
         failure = self.engine.update.call_args.kwargs
         self.assertEqual(failure['phase'], 'lyra_file_channel')
