@@ -13,7 +13,7 @@ from engine import Engine
 import lyra_account_session as ch
 from lyra_account_binding import XiaomiBinding
 from lyra_account_codec import fields, pb
-from lyra_control import Control
+from lyra_control import ACK, CONVERSATION, HEADER, Control
 from lyra_discovery import Candidate
 from lyra_incoming_batch import IncomingBatch
 from lyra_receiver import Inbox
@@ -62,7 +62,7 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.approve = AsyncMock(return_value=True)
         self.saved = bytearray()
 
-    async def serve(self, invalid=False):
+    async def serve(self, invalid=False, *, channel_reply=None):
         phone, r = self.phone, self.remote
         await r.sync(phone, b'Phone', ch._APP)
         peer = await r.pair(phone, ch._NETWORK, self.mac.full_id)
@@ -90,6 +90,9 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((offer[2], offer[7]), (request[4], 1))
         user = fields(offer[3])
         self.assertEqual((user[1], user[2]), (5, ch._APP))
+        if channel_reply is not None:
+            await r.write(2, channel_reply)
+            return
         config = fields(user[10])
         await r.write(2, pb((3, 1)))
         await r.read(3)
@@ -145,13 +148,75 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.states()[-1], 'failed')
         self.guest.assert_not_called()
 
-    async def test_wrong_signature_falls_back_once(self):
+    def assert_stopped_before_offer(self):
+        self.assertEqual(self.states()[-1], 'failed')
+        self.assertTrue(set(self.states()) <= {'preparing', 'connecting', 'failed'})
+        self.assertFalse(any(c.kwargs.get('xiaomi_guest_fallback') for c in self.engine.update.call_args_list))
+        self.guest.assert_not_called()
+        self.guest_send.assert_not_awaited()
+        self.approve.assert_not_awaited()
+        self.assertFalse(self.saved)
+        self.assertFalse(self.engine.outgoing)
+
+    async def test_wrong_signature_stops_before_offer(self):
         async with asyncio.timeout(8):
             await asyncio.gather(self.serve(invalid=True), self.send())
         self.assertTrue(self.a.fileno() < 0)
-        self.guest_send.assert_awaited_once()
-        self.assertTrue(any(c.kwargs.get('xiaomi_guest_fallback') for c in self.engine.update.call_args_list))
-        self.approve.assert_not_called()
+        self.assert_stopped_before_offer()
+
+    async def test_file_channel_status_stops_before_offer(self):
+        # A synthetic nonzero status has no known vendor or user-action meaning.
+        self.sample.write_bytes(b'x' * 33)
+        async with asyncio.timeout(8):
+            await asyncio.gather(self.serve(channel_reply=pb((1, 888), (3, 1))), self.send())
+        self.assert_stopped_before_offer()
+        failure = self.engine.update.call_args.kwargs
+        self.assertEqual(failure['phase'], 'lyra_file_channel')
+        self.assertNotIn('888', str(failure))
+
+    async def test_other_file_channel_status_stops_batch(self):
+        second = self.folder/'other.txt'
+        second.write_bytes(b'other')
+        async with asyncio.timeout(8):
+            await asyncio.gather(self.serve(channel_reply=pb((1, 13))), self.send([self.sample, second]))
+        self.assert_stopped_before_offer()
+        self.assertEqual(self.engine.update.call_args.kwargs['phase'], 'lyra_file_channel')
+
+    async def test_malformed_reply_is_not_a_peer_status(self):
+        async with asyncio.timeout(8):
+            await asyncio.gather(self.serve(channel_reply=pb((1, b'bad'), (3, 1))), self.send())
+        self.assert_stopped_before_offer()
+        self.assertNotIn('phase', self.engine.update.call_args.kwargs)
+
+    async def test_timeout_after_account_proof_never_uses_guest(self):
+        with patch('lyra_account_sender.AccountSender.media', side_effect=TimeoutError):
+            server = asyncio.create_task(self.serve())
+            try:
+                async with asyncio.timeout(8):
+                    await self.send()
+                self.assert_stopped_before_offer()
+            finally:
+                server.cancel()
+                await asyncio.gather(server, return_exceptions=True)
+
+    async def test_connection_refused_is_terminal(self):
+        with patch('lyra_account_sender.AccountSender.connect', side_effect=ConnectionRefusedError):
+            await self.send()
+        self.assert_stopped_before_offer()
+
+    async def test_timeout_after_initial_ack_does_not_retry(self):
+        async def ack_only(control, timeout=5):
+            await control.input(HEADER.pack(CONVERSATION, ACK, 0, 128, 0, 0, 1, 0))
+            raise TimeoutError
+
+        with patch.object(Control, 'read', ack_only):
+            await self.send()
+        self.assert_stopped_before_offer()
+
+    async def test_missing_account_label_does_not_start_guest(self):
+        self.engine.xiaomi_name = None
+        await self.send()
+        self.assert_stopped_before_offer()
 
     async def test_timeout_after_invitation(self):
         with patch('lyra_account_sender.AccountExpress.accept_single', side_effect=TimeoutError):
@@ -179,7 +244,7 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.engine.outgoing)
                 self.guest.assert_not_called()
 
-    async def test_timeout_before_invitation_uses_same_endpoint(self):
+    async def test_timeout_before_any_reply_uses_same_endpoint(self):
         async def verify_guest(medium, stage):
             sock = self.guest.call_args.args[0].sock
             self.assertEqual(sock.getpeername(), (self.peer.host, self.peer.port))
@@ -191,6 +256,7 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.a.fileno() < 0)
         self.guest.return_value.negotiate.assert_awaited_once()
         self.guest_send.assert_awaited_once()
+        self.assertTrue(any(c.kwargs.get('xiaomi_guest_fallback') for c in self.engine.update.call_args_list))
         self.assertTrue(channel.sock.fileno() < 0)
         self.assertEqual(self.states()[-1], 'complete')
 

@@ -97,6 +97,7 @@ class Control:
     """KCP subset for small requests. One outstanding request at a time."""
     def __init__(self, sock):
         self.sock = sock
+        self.received_packet = False
         self.send_next = self.recv_next = 0
         self.unacked = {}
         self.pending = {}
@@ -110,6 +111,8 @@ class Control:
         await asyncio.get_running_loop().sock_sendall(self.sock, header + data)
 
     async def input(self, packet):
+        # Even an ACK or an incomplete frame rules out a silent endpoint.
+        self.received_packet = True
         pos = 0
         while pos < len(packet):
             if len(packet) - pos < HEADER.size:

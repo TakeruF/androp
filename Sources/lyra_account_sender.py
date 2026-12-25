@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from lyra_account_codec import _check, fields, pb
 from lyra_account_session import (_ANDROID, _APP, _DARWIN, _LAN, _NETWORK,
                                   _SHARE, _TRANSFER, _Session, _check_feature, _feature)
-from lyra_control import Control, ProtocolError
+from lyra_control import ProtocolError
 from lyra_discovery import DEVICE_KINDS
 from lyra_express import Express, business, choice, node, number
 from lyra_lane import Lane
@@ -65,7 +65,13 @@ class AccountSender(_Session):
         await self.write(1, pb((1, 1), (2, _SERVICE), (3, user), (4, _SHARE),
                                (5, 10000), (6, _LAN), (7, 1)))
         reply = await self.read(2)
-        _check(reply.get(1, 0) == 0 and reply.get(3, 1) == 1)
+        status = reply.get(1, 0)
+        _check(type(status) is int and reply.get(3, 1) == 1)
+        if status:
+            # This is a channel response, before any file invitation. Do not
+            # infer a user's decision or expose a peer-controlled status.
+            _check(reply.keys() <= {1, 2, 3} and isinstance(reply.get(2, b''), bytes))
+            raise ProtocolError('account_channel_status')
         if reply.get(2):
             device = fields(reply[2])
             _check(device.get(2, _ANDROID) == _ANDROID and device.get(1, 1) == 1)
@@ -126,10 +132,10 @@ class AccountExpress(Express):
 
 
 @asynccontextmanager
-async def account_channel(sock, binding, label, target, stage, validate):
-    channel = AccountSender(Control(sock), False, stage)
+async def account_channel(control, binding, label, target, stage, validate):
+    channel = AccountSender(control, False, stage)
     try:
-        with lan_socket(sock.getsockname()[0], socket.SOCK_DGRAM) as media:
+        with lan_socket(control.sock.getsockname()[0], socket.SOCK_DGRAM) as media:
             lane = Lane(media)
             async with asyncio.timeout(20):
                 await channel.connect(binding.account(), label.encode(), target)

@@ -126,7 +126,7 @@ async def send_selected(engine, session, target, paths, translate):
     before_invitation = True
     binding = getattr(engine, 'xiaomi_binding', None)
     label = getattr(engine, 'xiaomi_name', None)
-    linked = bool(binding and binding.active is True and label)
+    linked = bool(binding and binding.active is True)
     if linked:
         generation = binding.generation
         session['xiaomi_account'] = True
@@ -172,6 +172,9 @@ async def send_selected(engine, session, target, paths, translate):
 
     count = 0
     try:
+        if linked and not label:
+            # A temporarily unavailable account name must not select guest mode.
+            raise ProtocolError('account_unavailable')
         count = len(paths)
         if not 1 <= count <= MAX_BATCH_FILES:
             raise ProtocolError('file_limit')
@@ -213,23 +216,24 @@ async def send_selected(engine, session, target, paths, translate):
                 if not attempt:
                     engine.update(session, 'connecting', total=total, count=count, name=name)
                 if linked:
+                    control = None
                     try:
                         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
                             check_active()
                             sock.connect((candidate.host, candidate.port))
-                            async with account_channel(sock, binding, label, candidate,
+                            control = Control(sock)
+                            async with account_channel(control, binding, label, candidate,
                                                        stage, check_binding) as express:
                                 await transfer(express, _APP.decode())
                         break
-                    except (ValueError, KeyError, TypeError, OSError) as error:
-                        # Only retry setup. An invitation may already be visible
-                        # even if the first write or its acknowledgement fails.
-                        if (not before_invitation or isinstance(error, ProtocolError)
-                                and str(error) in ('expired', 'file_limit', 'not_accepted')):
+                    except OSError as error:
+                        # Preserve only the initial no-response case. Once the
+                        # peer has answered, even a timeout is terminal.
+                        if (control is None or control.received_packet or phase != 'connecting'
+                                or not before_invitation or not route_failure(error)):
                             raise
                         check_active()
-                        linked = session['xiaomi_account'] = False
-                        phase = 'connecting'
+                        # Keep the binding guard so unlinking cancels this send.
                         engine.update(session, 'connecting', xiaomi_guest_fallback=True)
                         digest = await asyncio.to_thread(build_digest)
                 # Always open a new guest transport, pinned to this observation.
@@ -243,7 +247,7 @@ async def send_selected(engine, session, target, paths, translate):
                         await transfer(Express(channel), app_id)
                         break
                     except OSError as error:
-                        if attempt or not group or not before_invitation or not route_failure(error):
+                        if linked or attempt or not group or not before_invitation or not route_failure(error):
                             raise
                 # Express has unwound its lanes and the UDP socket is closed.
                 check_active()
@@ -259,7 +263,15 @@ async def send_selected(engine, session, target, paths, translate):
         raise
     except Exception as error:
         code = str(error) if isinstance(error, ProtocolError) else ''
-        if code == 'file_limit' and count == 1:
+        if code == 'account_channel_status':
+            detail = t('The device was verified, but its file channel returned an error. No invitation was sent.',
+                       '设备已通过验证，但文件通道返回错误。未发出文件邀请。')
+            engine.update(session, 'failed', detail=detail, phase='lyra_file_channel')
+            return
+        if code == 'account_unavailable':
+            detail = t('Xiaomi account sharing is unavailable. No invitation was sent.',
+                       '小米账号互传暂不可用。未发出文件邀请。')
+        elif code == 'file_limit' and count == 1:
             detail = t('Choose one regular file.', '请选择单个普通文件。')
         elif code == 'file_limit':
             detail = t('Choose up to 256 regular files with distinct names.', '请选择最多 256 个名称不同的普通文件。')

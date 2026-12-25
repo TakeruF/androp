@@ -197,6 +197,19 @@ class LyraRoutesTests(LyraFixture):
         self.assertEqual(self.trace, [('connect', (selected.host, selected.port)), 'closed'])
         self.assertEqual(self.states()[-1], 'failed')
 
+    async def test_account_send_never_switches_to_another_port(self):
+        selected = self.discover()
+        self.discover(port=6000)
+        self.engine.xiaomi_name = 'Mac'
+        self.engine.xiaomi_binding = SimpleNamespace(active=True, generation=1)
+        self.negotiate.side_effect = TimeoutError
+        with patch('lyra_sender.account_channel', side_effect=TimeoutError):
+            await self.send(selected)
+        self.assertEqual(self.states()[-1], 'failed')
+        self.assertEqual(self.trace, [('connect', (selected.host, selected.port)), 'closed'] * 2)
+        self.negotiate.assert_awaited_once()
+        self.express.send.assert_not_awaited()
+
     async def test_no_retry_on_refusal_reset_protocol_or_unrelated_io_error(self):
         selected = self.discover()
         self.discover(port=6000)

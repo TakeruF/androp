@@ -3,6 +3,16 @@
 import Foundation
 import Testing
 
+@MainActor @Test func fileChannelFailureKeepsOnlyTheStage() throws {
+    let event = try #require(DiagnosticsStore.sanitized([
+        "event": "transfer", "direction": "send", "state": "failed",
+        "phase": "lyra_file_channel", "detail": "private peer status 888"
+    ]))
+    #expect(event.phase == "lyra_file_channel" && event.state == "failed")
+    #expect(event.code == nil)
+    #expect(DiagnosticsStore.sanitized(["event": "transfer", "phase": "lyra_file_channel_888"])?.phase == nil)
+}
+
 @MainActor @Test func bandwidthProbeResultsPreserveOnlyBoundedMeasurementFields() throws {
     let event = try #require(DiagnosticsStore.sanitized([
         "event": "diagnostic", "detail": "receive_udp_probe_result", "phase": "bandwidth",
