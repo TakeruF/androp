@@ -8,7 +8,8 @@ import AppKit
         "OPPO": "oppo.svg", "Xiaomi": "xiaomi.png", "HONOR": "honor.svg",
         "vivo": "vivo.svg", "iQOO": "iqoo.svg", "realme": "realme.svg",
         "OnePlus": "oneplus.svg", "Meizu": "meizu.png", "Lenovo": "lenovo.png",
-        "Samsung": "samsung.svg", "Huawei": "huawei.png", "HUAWEI": "huawei.png"
+        "REDMI": "redmi.svg", "POCO": "poco.svg",
+        "Samsung": "samsung.svg", "Huawei": "huawei.png"
     ]
     private static let images: [String: NSImage] = files.reduce(into: [:]) { result, item in
         guard let root = Bundle.main.resourceURL,
@@ -18,6 +19,11 @@ import AppKit
     private static let backgrounds: [String: NSColor] = {
         var colors = [
             "OPPO": NSColor(srgbRed: 4/255, green: 106/255, blue: 56/255, alpha: 1),
+            "OnePlus": NSColor(srgbRed: 245/255, green: 5/255, blue: 20/255, alpha: 1),
+            "realme": NSColor(srgbRed: 1, green: 201/255, blue: 21/255, alpha: 1),
+            "iQOO": NSColor(srgbRed: 1, green: 183/255, blue: 0, alpha: 1),
+            "REDMI": NSColor(srgbRed: 230/255, green: 0, blue: 66/255, alpha: 1),
+            "POCO": NSColor(srgbRed: 1, green: 212/255, blue: 0, alpha: 1),
             "vivo": NSColor(srgbRed: 65/255, green: 95/255, blue: 1, alpha: 1)
         ]
         // Match the orange embedded in the unchanged official Xiaomi artwork.
@@ -29,7 +35,11 @@ import AppKit
         }
         return colors
     }()
-    static func background(for brand: String) -> NSColor? { backgrounds[brand] }
-    static func usesWhiteLogo(for brand: String) -> Bool { brand == "OPPO" || brand == "vivo" }
-    static func image(for brand: String) -> NSImage? { images[brand] }
+    private static func key(_ brand: String) -> String {
+        // Accept different capitalizations of an explicit vendor field only.
+        files.keys.first { $0.caseInsensitiveCompare(brand) == .orderedSame } ?? brand
+    }
+    static func background(for brand: String) -> NSColor? { backgrounds[key(brand)] }
+    static func usesWhiteLogo(for brand: String) -> Bool { ["OPPO", "vivo", "OnePlus", "REDMI"].contains(key(brand)) }
+    static func image(for brand: String) -> NSImage? { images[key(brand)] }
 }

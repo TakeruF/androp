@@ -21,6 +21,9 @@ class OutgoingSelectionTests(unittest.TestCase):
             contents = stage / 'SelectionTests.app/Contents'
             executable = contents / 'MacOS/SelectionTests'
             executable.parent.mkdir(parents=True)
+            shutil.copytree(ROOT / 'Resources/BrandLogos', contents / 'Resources/BrandLogos')
+            shutil.copyfile(ROOT / 'AppIcon.icns', contents / 'Resources/AppIcon.icns')
+            shutil.copytree(ROOT / 'Resources/FileIcons', contents / 'Resources/FileIcons')
             (contents / 'Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleExecutable': executable.name,
                 'CFBundleIdentifier': 'org.androp.tests.outgoing-selection',
@@ -81,7 +84,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             localization = stage / 'Localization.swift'
             localization.write_text((ROOT / 'Sources/Localization.swift').read_text().replace(
                 'UserDefaults.standard', 'selectionTestDefaults'))
-            sources = ['AppUpdates.swift', 'FileAccess.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'Localization.swift', 'Peer.swift',
+            sources = ['AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']

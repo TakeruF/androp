@@ -31,3 +31,18 @@ func updateCheckTimeLabel(checkedAt date: Date, now: Date, chinese: Bool) -> Str
     let time = format.localizedString(for: date, relativeTo: now)
     return chinese ? "上次检查于 \(time)" : "Last checked \(time)"
 }
+
+/// Only fixed failure codes cross the share extension boundary.
+enum ShareFailure: String {
+    case empty, read, livePhoto, access, handoff
+
+    @MainActor var message: String {
+        switch self {
+        case .empty: L("Choose files to share. Text and links are not supported.", "请选择文件，不支持分享文本或链接。")
+        case .read: L("Couldn’t read the file. Try sending it from anDrop.", "无法读取文件，请尝试从 anDrop 发送。")
+        case .livePhoto: L("Export the original photo and video, then send both.", "请导出实况照片的原始照片和视频，再一起发送。")
+        case .access: L("Couldn’t access the files. Share them again.", "无法访问文件，请重新共享。")
+        case .handoff: L("Open anDrop, then share the files again.", "请打开 anDrop，然后重新共享文件。")
+        }
+    }
+}

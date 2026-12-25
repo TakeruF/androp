@@ -4,6 +4,43 @@
 import AppKit
 import SwiftUI
 
+/// Use the original artwork rather than scaling an icon picked by Launch Services.
+@MainActor
+struct AppArtwork: View {
+    let size: CGFloat
+    @Environment(\.displayScale) private var scale
+
+    private static let original: CGImage? = {
+        guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        return image.representations.compactMap { $0 as? NSBitmapImageRep }
+            .max { $0.pixelsWide < $1.pixelsWide }?.cgImage
+    }()
+    private static var cache: [Int: CGImage] = [:]
+
+    static func artwork(pixels: Int) -> CGImage? {
+        if let cached = cache[pixels] { return cached }
+        guard let original, let context = CGContext(data: nil, width: pixels, height: pixels,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(original, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+        let result = context.makeImage()
+        cache[pixels] = result
+        return result
+    }
+
+    var body: some View {
+        Group {
+            if let image = Self.artwork(pixels: Int((size * scale).rounded())) {
+                Image(decorative: image, scale: scale).resizable().interpolation(.high)
+            } else {
+                Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
+            }
+        }.frame(width: size, height: size)
+    }
+}
+
 extension SettingsPane {
     var title: String { L(titles.en, titles.zh) }
 }
@@ -73,6 +110,7 @@ struct SettingsView: View {
     @AppStorage("developerMode") private var developerMode = false
     @State private var query = ""
     @State private var target: SettingsSection?
+    @State private var topFadeHeight: CGFloat = 0
     @State private var editingSharingName = false
     @State private var managingTrustedDevices = false
     @State private var managingHiddenDevices = false
@@ -166,7 +204,19 @@ struct SettingsView: View {
                 }
                 .frame(maxWidth: 660, alignment: .leading)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    // Measure the first row before padding, so the resting card stays opaque.
+                    min(20, max(0, -proxy.frame(in: .named("settingsDetail")).minY))
+                } action: { topFadeHeight = $0 }
                 .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 24)
+            }
+            .coordinateSpace(name: "settingsDetail")
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: topFadeHeight)
+                    Color.black
+                }
             }
             .settingsButtonShape()
             .id(model.settingsPane)
@@ -245,7 +295,7 @@ struct SettingsView: View {
 
     private var appStatus: some View {
         HStack(spacing: 8) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+            AppArtwork(size: 34)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(applicationDisplayName).fontWeight(.medium)
@@ -312,13 +362,21 @@ struct SettingsView: View {
     }
 
     private func incomingRequest(_ request: Transfer) -> some View {
-        HStack(spacing: 10) {
-            Text(L("\(fileCountLabel(request.count)) from \(request.peer)", "来自 \(request.peer) 的 \(request.count) 个文件"))
-                .font(.headline).lineLimit(2).help(request.peer)
-            Spacer(minLength: 0)
-            Button(L("Decline", "拒绝")) { model.decide(request, accept: false) }
-            Button(L("Accept", "接收")) { model.decide(request, accept: true) }
-                .buttonStyle(.borderedProminent)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(L("\(fileCountLabel(request.count)) from \(request.peer)", "来自 \(request.peer) 的 \(request.count) 个文件"))
+                    .font(.headline).lineLimit(2).help(request.peer)
+                Spacer(minLength: 0)
+                Button(L("Decline", "拒绝")) { model.decide(request, accept: false) }
+                Button(L("Accept", "接收")) { model.decide(request, accept: true) }
+                    .buttonStyle(.borderedProminent)
+            }
+            if model.receiveOffers[request.id]?.files.isEmpty != false {
+                Text(verbatim: request.offerSummary).lineLimit(2).font(.callout).foregroundStyle(.secondary)
+            }
+            if let offer = model.receiveOffers[request.id] {
+                ReceiveOfferView(offer: offer)
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
@@ -330,19 +388,24 @@ struct SettingsView: View {
                 Text(section.title).font(.headline).padding(.horizontal, 10)
                     .accessibilityAddTraits(.isHeader)
             }
-            VStack(alignment: .leading, spacing: 9, content: content)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 11).padding(.vertical, 10)
-                .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.045),
-                            in: RoundedRectangle(cornerRadius: 12))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12)
-                        .strokeBorder(target == section ? Color.accentColor :
-                                      .primary.opacity(contrast == .increased ? 0.32 : 0),
-                                      lineWidth: target == section ? 2 : 1)
-                }
+            settingsCard(highlighted: target == section, content: content)
         }
         .id(section)
+    }
+
+    private func settingsCard<Content: View>(highlighted: Bool = false,
+                                              @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 11).padding(.vertical, 10)
+            .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.045),
+                        in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(highlighted ? Color.accentColor :
+                                  .primary.opacity(contrast == .increased ? 0.32 : 0),
+                                  lineWidth: highlighted ? 2 : 1)
+            }
     }
 
     private func hint(_ text: String) -> some View {
@@ -363,7 +426,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Language", "语言"))
                 Spacer()
-                Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: model.changeLanguage)) {
+                Picker(L("Language", "语言"), selection: Binding(get: { model.language }, set: { model.changeLanguage($0) })) {
                     Text(L("System Default", "跟随系统")).tag("system")
                     Text("English").tag("en")
                     Text("简体中文").tag("zh")
@@ -371,7 +434,7 @@ struct SettingsView: View {
             }
             Divider()
             if #available(macOS 13, *) {
-                settingSwitch(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: model.changeLogin))
+                settingSwitch(L("Open at Login", "登录时启动"), isOn: Binding(get: { model.startAtLogin }, set: { model.changeLogin($0) }))
             } else {
                 hint(L("To open anDrop at login, add it in System Preferences → Users & Groups → Login Items.",
                        "如需登录时启动，请在「系统偏好设置 → 用户与群组 → 登录项」中点击「+」添加 anDrop。"))
@@ -390,7 +453,7 @@ struct SettingsView: View {
             }
             Divider()
             settingSwitch(L("Show progress notifications", "显示进度通知"), isOn: Binding(
-                get: { model.showProgressNotifications }, set: model.changeProgressNotifications
+                get: { model.showProgressNotifications }, set: { model.changeProgressNotifications($0) }
             ))
             hint(model.showProgressNotifications
                  ? L("Choose Persistent in macOS Notification Settings to keep progress on screen.",
@@ -405,7 +468,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Allow Requests From", "接收范围"))
                 Spacer()
-                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: model.changeTrustedOnly)) {
+                Picker(L("Allow Requests From", "接收范围"), selection: Binding(get: { model.trustedOnly }, set: { model.changeTrustedOnly($0) })) {
                     Text(L("Trusted Devices Only", "仅限受信任的设备")).tag(true)
                     Text(L("Everyone", "所有人")).tag(false)
                 }.labelsHidden().fixedSize()
@@ -417,7 +480,7 @@ struct SettingsView: View {
                      "所有设备均可请求传输。小米互传每次都需要确认。"))
             Divider()
             settingSwitch(L("Automatically accept from trusted devices", "自动接收受信任设备的文件"), isOn: Binding(
-                get: { model.autoAcceptTrusted }, set: model.changeAutoAcceptTrusted
+                get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }
             ))
         }
         group(.destination) {
@@ -441,7 +504,7 @@ struct SettingsView: View {
 
     @ViewBuilder private var photos: some View {
         settingSwitch(L("Automatically import pictures and videos to Photos", "自动将照片和视频导入“照片”"), isOn: Binding(
-            get: { model.autoImportToPhotos }, set: model.changeAutoImportToPhotos
+            get: { model.autoImportToPhotos }, set: { model.changeAutoImportToPhotos($0) }
         )).disabled(model.authorizingPhotosImport)
         hint(L("Requires permission to add to Photos. After import, pictures, videos and Live Photos are removed from the save folder. Other files and unsuccessful imports stay there.",
                "需要添加到照片图库的权限。成功导入的照片、视频和实况照片会从接收文件夹移除。其他文件及未成功导入的媒体仍会保留。"))
@@ -533,7 +596,7 @@ struct SettingsView: View {
         }
     }
 
-    private var developer: some View {
+    @ViewBuilder private var developer: some View {
         group(.developerMode, heading: false) {
             Toggle(isOn: Binding(get: { developerMode }, set: { enabled in
                 if !enabled {
@@ -551,19 +614,24 @@ struct SettingsView: View {
             }.toggleStyle(.switch).controlSize(.small)
             if developerMode {
                 Divider()
-                Toggle(isOn: Binding(get: { model.combinedDiagnostics }, set: model.enableCombinedDiagnostics)) {
+                Toggle(isOn: Binding(get: { model.combinedDiagnostics }, set: { model.enableCombinedDiagnostics($0) })) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("Enable All Diagnostics", "一键开启全部诊断"))
-                        hint(L("Starts a new recording. Reports include nearby device names and Bluetooth UUIDs, stages, system details and failure logs in one attachment.",
-                               "开始新记录。反馈附件会包含附近设备名称、蓝牙 UUID、传输阶段、系统环境和失败前后的日志。"))
+                        hint(L("Includes nearby device names, Bluetooth UUIDs, IP addresses and file names.",
+                               "包含附近设备名称、蓝牙 UUID、IP 地址和文件名。"))
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.toggleStyle(.switch).controlSize(.small)
                 if model.combinedDiagnostics {
-                    Button(L("Preview Report & Email…", "预览报告并反馈…")) { model.showDiagnostics() }
+                    Divider()
+                    ConnectionLabView(model: model, trace: model.developerTrace)
                 }
-                Divider()
+            }
+        }
+        if developerMode {
+            settingsCard {
                 DeveloperTraceView(model: model, trace: model.developerTrace)
-                Divider()
+            }
+            settingsCard {
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                     statusRow(L("Build", "构建版本"), applicationDisplayVersion + " (" + build + ")")
                 }
@@ -572,10 +640,6 @@ struct SettingsView: View {
                 statusRow(L("Active transfers", "进行中的传输"), String(model.transfers.filter { $0.active }.count))
                 statusRow(L("Failed transfers in history", "历史记录中的失败次数"),
                           String(model.transfers.filter { $0.state == "failed" }.count))
-                Divider()
-                if !model.combinedDiagnostics {
-                    Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
-                }
             }
         }
     }
@@ -609,7 +673,7 @@ struct SettingsView: View {
         }
         group(.version) {
             HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
+                AppArtwork(size: 44)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(applicationDisplayName).font(.headline)
@@ -647,14 +711,20 @@ private struct DeveloperTraceView: View {
         let recording = trace.session != nil
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("Discovery & Transfer Log", "发现与传输日志")).font(.headline)
+                Text(L("Transfer Log", "传输日志")).font(.headline)
                 Spacer()
                 if recording {
-                    Label(L("Recording", "记录中"), systemImage: "record.circle").foregroundStyle(.red)
+                    ViewThatFits {
+                        Label(L("Recording", "记录中"), systemImage: "record.circle")
+                        Image(systemName: "record.circle").accessibilityLabel(L("Recording", "记录中"))
+                    }.foregroundStyle(.red)
                 }
                 Button(recording ? L("Stop", "停止记录") : L("Start Recording", "开始记录")) {
                     if recording { model.stopDeveloperTrace() } else { model.startDeveloperTrace() }
                 }
+                Button(L("Preview Report…", "预览报告…")) { model.showDiagnostics() }
+                    .accessibilityLabel(model.combinedDiagnostics ? L("Preview Report & Email…", "预览报告并反馈…")
+                                                                 : L("Diagnostics & Bug Report…", "诊断与问题反馈…"))
             }
             if model.combinedDiagnostics {
                 Text(L("Shows the latest 500 events. Up to 10,000 events go into the report. Recording stops at the limit, after 10 minutes or when Settings closes.",
@@ -742,6 +812,128 @@ private struct FinderSharingSettings: View {
         case .missing:
             L("The Share extension is missing. Reinstall \(applicationDisplayName) or use Send Files from the menu bar.",
               "找不到共享扩展。请重新安装 \(applicationDisplayName)，或从菜单栏选择“发送文件”。")
+        }
+    }
+}
+
+private struct ConnectionLabView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var trace: DeveloperTrace
+    @State private var selected: AppModel.LabPeer?
+    @State private var expanded = false
+    @State private var family = "vivo"
+    @State private var marked: DeveloperTrace.Marker?
+
+    private var status: String {
+        switch model.labStatus {
+        case "ready": return L("Listening for the phone", "等待手机搜索")
+        case "started", "lan_vivo_search", "lan_honor_search": return L("Searching…", "搜索中…")
+        case "waiting", "sent": return L("Request sent · Check the phone", "已发出请求，请查看手机")
+        case "accepted": return L("Phone agreed · Test finished without pairing", "手机已同意，测试结束，未配对")
+        case "declined": return L("Phone declined", "手机已拒绝")
+        case "phone_auth_failed": return L("Phone reported authentication failure", "手机返回认证失败")
+        case "hello", "hello_extended", "hello_extra": return L("First authentication request seen · Test finished", "已识别首次认证请求，测试结束")
+        case "expired": return L("Request expired · Search again", "请求已过期，请重新搜索")
+        case "port_busy", "lan_vivo_port_busy", "lan_honor_port_busy": return L("Port in use", "端口被占用")
+        case "permission", "lan_vivo_denied", "lan_honor_denied": return L("Check Local Network access", "请检查本地网络权限")
+        case "no_reply", "no_contact", "timeout": return L("No response before timeout", "等待超时，未收到响应")
+        default: return model.labStatus
+        }
+    }
+
+    private func label(_ mark: DeveloperTrace.Marker) -> String {
+        switch mark {
+        case .phoneShare: L("Sharing on phone", "手机已发起分享")
+        case .visible: L("Mac visible", "看到了 Mac")
+        case .missing: L("Mac missing", "没看到 Mac")
+        case .prompt: L("Prompt shown", "出现确认弹窗")
+        case .accepted: L("Tapped Allow", "已点同意")
+        case .rejected: L("Tapped Decline", "已点拒绝")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle(isOn: Binding(
+                get: { trace.detailed && trace.session != nil },
+                set: { marked = nil; model.setDetailedRecording($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("Record raw control data", "记录原始通信数据"))
+                    Text(L("Changing this replaces the current recording.", "切换后将重新记录。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).controlSize(.small)
+            if trace.detailed && trace.session != nil {
+                Divider()
+                DisclosureGroup(isExpanded: $expanded) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Picker(L("Phone brand", "手机品牌"), selection: $family) {
+                            Text("vivo / iQOO").tag("vivo")
+                            Text("HONOR").tag("honor")
+                            Text(L("Other", "其他")).tag("other")
+                        }.pickerStyle(.segmented).labelsHidden()
+                        if family == "other" {
+                            Text(L("Use the regular share menu to test Xiaomi, Huawei or OPPO devices in either direction. Keep Settings open.",
+                                   "小米、华为、OPPO、一加、真我等请通过常规分享入口测试双向传输，保持设置窗口打开。"))
+                        } else {
+                            Text(family == "vivo"
+                                 ? L("Receive a file with approval. In the other direction, select a phone to request a connection only.",
+                                     "手机发起分享后可确认接收文件。反向仅请求连接，不配对、不发送文件。")
+                                 : L("Check discovery and the first authentication request only. No pairing or files.",
+                                     "仅检查设备发现和首次认证请求，不配对、不传文件。"))
+                            HStack {
+                                Button(L("Listen for phone", "等待手机分享")) { model.runLab(family + "_rx") }
+                                Button(L("Find phone", "从 Mac 搜索手机")) { model.runLab(family + "_tx") }
+                            }.disabled(!model.canTest)
+                            if !model.canTest {
+                                Text(L("On a trusted LAN, enable receiving from Everyone and finish any active transfers first.",
+                                       "请在可信网络下开启接收，将范围设为「所有人」，并等待当前传输结束。"))
+                            }
+                        }
+                        if model.labMode.hasPrefix(family) {
+                            let sending = model.labMode.hasSuffix("_tx")
+                            let brand = model.labMode.hasPrefix("vivo") ? "vivo" : "HONOR"
+                            Text(brand + (sending ? L(" · Mac → Phone · ", " · Mac → 手机 · ") : L(" · Phone → Mac · ", " · 手机 → Mac · ")) + status)
+                                .fontWeight(.medium).textSelection(.enabled)
+                            Text(L("Discovery packets received", "收到的发现数据包") + " · " + String(model.labReceived)).foregroundStyle(.secondary)
+                            ForEach(model.labPeers) { peer in
+                                HStack {
+                                    Text(verbatim: peer.name + "  " + peer.address).lineLimit(1)
+                                    Spacer()
+                                    Button(sending ? L("Request connection…", "请求连接…") : L("Allow once…", "允许一次…")) {
+                                        selected = peer
+                                    }.disabled(!model.canTest)
+                                }
+                            }
+                        }
+                        HStack {
+                            Menu(L("Mark action", "标记操作")) {
+                                ForEach(DeveloperTrace.Marker.allCases, id: \.rawValue) { item in
+                                    Button(label(item)) { trace.mark(item); marked = item }
+                                }
+                            }.fixedSize()
+                            if let marked { Text(label(marked)) }
+                            Spacer()
+                        }
+                    }.font(.callout).padding(.top, 6)
+                } label: {
+                    HStack {
+                        Text(L("Compatibility tests", "兼容性测试"))
+                        Spacer()
+                        Text(L("Records", "通信记录") + " " + String(trace.packets.count))
+                            .foregroundStyle(.secondary).font(.callout).monospacedDigit()
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .alert(item: $selected) { peer in
+            Alert(title: Text(L("Check your phone’s Wi-Fi IP", "核对手机的 Wi-Fi 地址")),
+                  message: Text(peer.address + L("\nOnly continue if the address matches your phone. The Mac will send a name and temporary ID. Receiving files requires separate approval.",
+                                                "\n仅在地址与自己的手机完全一致时继续。Mac 会发送名称和临时标识。接收文件仍需另行确认。")),
+                  primaryButton: .default(Text(L("Continue", "继续"))) { model.runLab(model.labMode, peer: peer) },
+                  secondaryButton: .cancel())
         }
     }
 }

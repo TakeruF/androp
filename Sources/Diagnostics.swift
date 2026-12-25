@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 anDrop contributors
 import Foundation
+import zlib
 
 /// Export only structured diagnostic fields. Never attach the legacy status
 /// files, which may contain names, addresses, paths or raw protocol messages.
@@ -77,6 +78,7 @@ final class DiagnosticsStore {
         let stages: [Event]
         let failure: FailureLog?
         let trace: [String]
+        let wire: [String]?
         let devices: [String]
     }
 
@@ -280,7 +282,7 @@ final class DiagnosticsStore {
     private func failureURL(_ id: String) -> URL { folder.appendingPathComponent("failure-\(id).json") }
     private func prune(prefix: String, keep: Int) {
         let files = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let sorted = files.filter { $0.lastPathComponent.hasPrefix(prefix) && $0.pathExtension == "json" }.sorted {
+        let sorted = files.filter { $0.lastPathComponent.hasPrefix(prefix) && ["json", "zip"].contains($0.pathExtension) }.sorted {
             ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
         }
         for file in sorted.dropFirst(keep) { try? fileManager.removeItem(at: file) }
@@ -302,14 +304,69 @@ final class DiagnosticsStore {
         let developer = environment.map {
             DeveloperReport(environment: $0, stages: Self.stages(selected, id: id),
                             failure: id.flatMap(failureLog), trace: trace?.reportEntries.map(\.fullLine) ?? [],
+                            wire: trace?.detailed == true ? trace?.packets : nil,
                             devices: DeveloperTrace.deviceDetails(trace?.reportEntries ?? []))
         }
         let report = Report(created: Date().ISO8601Format(), appVersion: appVersion,
             macOS: ProcessInfo.processInfo.operatingSystemVersionString, architecture: architecture,
             selectedTransfer: id, detailedLogAvailable: !selected.isEmpty,
             context: snapshot?.context ?? id.flatMap { contexts[$0] }, events: selected, developer: developer)
+        let json = try encoder.encode(report)
+        if developer?.wire != nil {
+            let url = folder.appendingPathComponent("anDrop-report-" + UUID().uuidString + ".zip")
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Self.archive(json).write(to: url, options: .atomic)
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            prune(prefix: "anDrop-report-", keep: 10)
+            return (url, String(decoding: json, as: UTF8.self), report)
+        }
         let url = folder.appendingPathComponent("anDrop-report-\(UUID().uuidString.lowercased()).json")
         try write(report, to: url); prune(prefix: "anDrop-report-", keep: 10)
         return (url, String(decoding: try encoder.encode(report), as: UTF8.self), report)
+    }
+
+    /// Deterministic single-entry ZIP. Regenerate from the preview before composing mail.
+    static func archive(_ json: Data) throws -> Data {
+        let name = Data("anDrop-report.json".utf8)
+        var length = compressBound(UInt(json.count))
+        var compressed = Data(count: Int(length))
+        let result = compressed.withUnsafeMutableBytes { dst in
+            json.withUnsafeBytes { src in
+                compress2(dst.bindMemory(to: Bytef.self).baseAddress, &length,
+                          src.bindMemory(to: Bytef.self).baseAddress, UInt(json.count), Z_BEST_SPEED)
+            }
+        }
+        guard result == Z_OK, length >= 6 else { throw CocoaError(.fileWriteUnknown) }
+        let checksum = json.withUnsafeBytes { crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, UInt32(json.count)) }
+        var output = Data()
+        func write<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: value.littleEndian) { output.append(contentsOf: $0) }
+        }
+        func header() {
+            for value: UInt16 in [20, 0, 8, 0, 33] { write(value) }
+            write(UInt32(checksum))
+            write(UInt32(length - 6))
+            write(UInt32(json.count))
+            write(UInt16(name.count))
+            write(UInt16(0))
+        }
+        write(UInt32(0x04034b50))
+        header()
+        output.append(name)
+        // ZIP uses the raw DEFLATE stream without zlib's header and Adler-32 trailer.
+        output.append(compressed[2..<(Int(length) - 4)])
+        let offset = UInt32(output.count)
+        write(UInt32(0x02014b50))
+        write(UInt16(20))
+        header()
+        output.append(Data(count: 14))
+        output.append(name)
+        let size = UInt32(output.count) - offset
+        write(UInt32(0x06054b50))
+        for value: UInt16 in [0, 0, 1, 1] { write(value) }
+        write(size)
+        write(offset)
+        write(UInt16(0))
+        return output
     }
 }

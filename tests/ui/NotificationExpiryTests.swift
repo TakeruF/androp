@@ -4,8 +4,25 @@
 
 extension AppModel {
     func exerciseNotificationExpiry() {
+        let before = selectionTestNotificationRequests.count
+        let previousPanel = recipientPanel
+        let previousOpens = selectionTestTransferMenuOpens
+        for path in ["share-failed/unknown", "share-failed/read?text=unexpected"] {
+            application(NSApplication.shared, open: [URL(string: "androp://\(path)")!])
+        }
+        precondition(selectionTestNotificationRequests.count == before)
+        for (path, reason) in [("share-failed/read", ShareFailure.read), ("share-failed/livePhoto", .livePhoto),
+                               ("share-failed/handoff", .handoff), ("share-failed/empty", .empty),
+                               ("share?bookmark=invalid", .access), ("share?text=unexpected", .empty)] {
+            application(NSApplication.shared, open: [URL(string: "androp://\(path)")!])
+            let request = selectionTestNotificationRequests.last!
+            precondition(request.content.body == reason.message && request.content.categoryIdentifier == "share-failed")
+            precondition(request.trigger == nil && request.content.userInfo.isEmpty)
+        }
+        precondition(selectionTestNotificationRequests.count == before + 6)
+        precondition(recipientPanel === previousPanel && selectionTestTransferMenuOpens == previousOpens)
         let deliveredAt = Date(timeIntervalSince1970: 1_000)
-        for category in ["complete", "failed", "reveal-failed", "photos-import-failed", "photos-imported", "photos-imported-with-files"] {
+        for category in ["share-failed", "complete", "failed", "reveal-failed", "photos-import-failed", "photos-imported", "photos-imported-with-files"] {
             let deadline = Self.transferNotificationExpiration(category: category, deliveredAt: deliveredAt)!
             precondition(deadline.timeIntervalSince(deliveredAt) == 180)
             precondition(deadline > deliveredAt.addingTimeInterval(179.999), "Keep notifications for the full three minutes")

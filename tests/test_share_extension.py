@@ -1,4 +1,4 @@
-"""Check production share-error layout without launching Photos or the engine."""
+"""Exercise transparent share requests without launching the receiving app."""
 from pathlib import Path
 import plistlib
 import shutil
@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'macOS Swift host required')
-class ShareExtensionLayoutTests(unittest.TestCase):
-    def test_error_text_wraps_without_covering_close_button(self):
+class ShareExtensionTests(unittest.TestCase):
+    def test_success_and_failure_without_intermediate_ui(self):
         with tempfile.TemporaryDirectory(prefix='androp-share-view-test-') as temp:
             stage = Path(temp)
-            contents = stage / 'ShareViewTests.app/Contents'
+            contents = stage / 'Test.app/Contents/PlugIns/ShareViewTests.appex/Contents'
             executable = contents / 'MacOS/ShareViewTests'
             executable.parent.mkdir(parents=True)
             (contents / 'Info.plist').write_bytes(plistlib.dumps({
@@ -24,35 +24,59 @@ class ShareExtensionLayoutTests(unittest.TestCase):
                 'CFBundlePackageType': 'APPL', 'LSUIElement': True,
             }))
             source = (ROOT / 'Sources/ShareViewController.swift').read_text()
+            source = source.replace('SharedFileStaging.loadFile(from: provider)',
+                                    'SharedFileStaging.loadFile(from: provider, cacheDirectory: cache)')
+            report = '_ = try? await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: configuration)'
+            self.assertEqual(source.count(report), 1)
+            source = source.replace(report, 'precondition(!configuration.activates); reports.append(url)')
             source += r'''
+var reports: [URL] = []
+nonisolated let cache = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+nonisolated final class TestContext: NSExtensionContext {
+    var items: [NSExtensionItem] = []
+    var failures: [Error] = []
+    var completions = 0
+    override var inputItems: [Any] { items }
+    override func cancelRequest(withError error: Error) {
+        failures.append(error)
+        precondition((try? FileManager.default.contentsOfDirectory(atPath: cache.path)) == [])
+    }
+    override func completeRequest(returningItems items: [Any]?, completionHandler: (@Sendable (Bool) -> Void)? = nil) {
+        completions += 1
+        precondition((try? FileManager.default.contentsOfDirectory(atPath: cache.path).count) == 1)
+        completionHandler?(true) // Simulate expiration instead of opening anDrop.
+    }
+}
 extension ShareViewController {
-    func exerciseErrorLayout() throws {
+    func exercise(_ providers: [NSItemProvider], success: Bool) async {
+        let context = TestContext()
+        let item = NSExtensionItem()
+        item.attachments = providers
+        context.items = [item]
         loadViewIfNeeded()
-        for message in [
-            "无法读取共享文件。请重新共享，或导出后使用 anDrop 的发送文件功能。不支持 URL 或文本共享。",
-            "Could not read the shared file. Share it again or export it and use Send Files in anDrop. URL and text sharing are not supported."
-        ] {
-            titleLabel.stringValue = message
-            view.needsUpdateConstraints = true
-            view.updateConstraintsForSubtreeIfNeeded()
-            view.window?.layoutIfNeeded()
-            view.layoutSubtreeIfNeeded()
-            precondition(!titleLabel.usesSingleLineMode && titleLabel.cell?.wraps == true)
-            let textBounds = titleLabel.alignmentRect(forFrame: titleLabel.frame)
-            precondition(textBounds.width <= view.bounds.width - 47)
-            precondition(titleLabel.frame.height >= 30)
-            let close = view.subviews.compactMap { $0 as? NSButton }.first!
-            precondition(titleLabel.frame.minY >= close.frame.maxY + 19)
+        await share(context)
+        precondition(view.subviews.isEmpty && view.alphaValue == 0)
+        precondition(preferredContentSize == NSSize(width: 1, height: 1))
+        precondition(context.completions == (success ? 1 : 0))
+        precondition(context.failures.count == (success ? 0 : 1))
+        if let error = context.failures.first {
+            precondition((error as NSError).userInfo[NSLocalizedDescriptionKey] != nil)
         }
     }
 }
-let testApp = NSApplication.shared
-testApp.setActivationPolicy(.accessory)
-let controller = ShareViewController()
-let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 210), styleMask: [.titled], backing: .buffered, defer: false)
-window.contentViewController = controller
-try controller.exerciseErrorLayout()
-print("Share extension wrapping and close-button layout passed")
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+let file = cache.deletingLastPathComponent().appendingPathComponent("test.txt")
+try Data("example".utf8).write(to: file)
+await ShareViewController().exercise([], success: false)
+precondition(reports.map(\.absoluteString) == ["androp://share-failed/empty"])
+await ShareViewController().exercise([NSItemProvider(object: file as NSURL), NSItemProvider(object: "text" as NSString)], success: false)
+await ShareViewController().exercise([NSItemProvider(object: file as NSURL)], success: true)
+precondition((try? FileManager.default.contentsOfDirectory(atPath: cache.path)) == [])
+precondition(FileManager.default.fileExists(atPath: file.path))
+precondition(reports.map(\.absoluteString) == ["androp://share-failed/empty", "androp://share-failed/read"])
+print("Share handoff passed")
 '''
             main = stage / 'main.swift'
             main.write_text(source)
@@ -61,7 +85,7 @@ print("Share extension wrapping and close-button layout passed")
                                     str(ROOT / 'Sources/SharedFileStaging.swift'), str(main),
                                     '-o', str(executable)], capture_output=True, text=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stderr)
-            rendered = subprocess.run([str(executable)],
+            rendered = subprocess.run([str(executable), str(stage / 'cache')],
                                       capture_output=True, text=True, timeout=30)
             self.assertEqual(rendered.returncode, 0, rendered.stderr)
-            self.assertIn('layout passed', rendered.stdout)
+            self.assertIn('handoff passed', rendered.stdout)

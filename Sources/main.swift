@@ -7,6 +7,7 @@ import CoreBluetooth
 import UserNotifications
 import ServiceManagement
 import CoreWLAN
+import ImageIO
 
 var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
 
@@ -45,6 +46,12 @@ struct Transfer: Identifiable, Codable {
     var photosImport: PhotosImporter.Progress?
     var active: Bool { !["complete", "failed", "declined", "cancelled"].contains(state) }
     var progress: TransferProgress { TransferProgress(state: state, completed: completed, total: total) }
+    var offerSummary: String {
+        let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        guard name != "Files", name != "文件", ReceiveOffer.validName(name) else { return size }
+        if count == 1 { return "\(name) · \(size)" }
+        return L("First file: \(name) · Total: \(size)", "首个文件：\(name) · 共 \(size)")
+    }
     var historyName: String {
         if count != 1 || name == "1 files" || name == "1 file" || name == "1 个文件" {
             return fileCountLabel(count)
@@ -115,7 +122,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             stopDeveloperTrace()
             combinedDiagnostics = true
             developerTrace.includeLocal = true
-            startDeveloperTrace()
+            startDeveloperTrace(detailed: true)
         } else {
             if combinedDiagnostics { developerTrace.includeLocal = false }
             combinedDiagnostics = false
@@ -155,18 +162,65 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                      advertising: peripheral?.isAdvertising ?? false, engineReady: engineReady)
     }
 
-    func startDeveloperTrace() {
+    struct LabPeer: Identifiable {
+        let id: String
+        let address: String
+        let name: String
+    }
+    @Published private(set) var labMode = ""
+    @Published private(set) var labStatus = ""
+    @Published private(set) var labReceived = 0
+    @Published private(set) var labPeers: [LabPeer] = []
+    var canTest: Bool { engineReady && receiveSwitchIsOn && !trustedOnly && !busy }
+
+    func setDetailedRecording(_ enabled: Bool) {
+        guard combinedDiagnostics, enabled != (developerTrace.detailed && developerTrace.session != nil) else { return }
+        stopDeveloperTrace()
+        startDeveloperTrace(detailed: enabled)
+    }
+
+    func runLab(_ mode: String, peer: LabPeer? = nil) {
+        guard canTest, developerTrace.detailed, let session = developerTrace.session else { return }
+        var message: [String: Any] = ["command": "lab", "mode": mode, "session": session]
+        if let peer {
+            guard mode == labMode, labPeers.contains(where: { $0.id == peer.id && $0.address == peer.address }) else { return }
+            message["id"] = peer.id
+            message["confirmed"] = true
+            message["attempt"] = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            developerTrace.capture(mode + " confirmed " + peer.address)
+        }
+        labPeers = []
+        if peer == nil { labReceived = 0 }
+        labMode = mode
+        labStatus = command(message) ? "started" : "unavailable"
+    }
+
+    private func labEvent(_ value: [String: Any]) {
+        guard let session = developerTrace.session, developerTrace.detailed,
+              value["session"] as? String == session, value["mode"] as? String == labMode else { return }
+        if let count = value["packets"] as? Int { labReceived = count }
+        if let code = value["code"] as? String { labStatus = code }
+        if let rows = value["candidates"] as? [[String: String]] {
+            labPeers = rows.prefix(8).compactMap { row in
+                guard let id = row["id"], let ip = row["address"] else { return nil }
+                return LabPeer(id: id, address: ip, name: row["name"] ?? "")
+            }
+        }
+    }
+
+    func startDeveloperTrace(detailed: Bool = false) {
         guard UserDefaults.standard.bool(forKey: "developerMode"), developerTrace.session == nil else { return }
         clearDeveloperTrace()
         if combinedDiagnostics {
-            developerTrace.start { [weak self] in self?.stopDeveloperTrace() }
+            developerTrace.start(detailed: detailed) { [weak self] in self?.stopDeveloperTrace() }
         } else {
             developerTrace.start()
         }
         developerTrace.radio(peripheral?.isAdvertising == true ? .advertising : .inactive,
                              name: advertisedName)
         developerTrace.discovered(peers)
-        if engineReady, let session = developerTrace.session, !command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal]) {
+        if detailed { developerTrace.capture("START " + Date().ISO8601Format()) }
+        if engineReady, let session = developerTrace.session, !command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal, "raw": developerTrace.detailed]) {
             developerTrace.radio(.engineStopped)
         }
         traceTimeout = Task { [weak self] in
@@ -180,6 +234,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         traceTimeout?.cancel()
         traceTimeout = nil
         diagnostics.finishCaptures()
+        labMode = ""
+        labPeers = []
+        labStatus = ""
         developerTrace.stop()
         if process?.isRunning == true { command(["command": "ble_trace"]) }
     }
@@ -216,6 +273,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }()
     @Published private(set) var customSharingName = UserDefaults.standard.string(forKey: "customSharingName") ?? ""
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
+    @Published private(set) var nearbyBrands: [String] = []
+    @Published private(set) var receiveOffers: [String: ReceiveOffer] = [:]
     @Published var peers: [Peer] = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
     @Published private(set) var hiddenDevices: HiddenDevices = {
@@ -370,6 +429,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             if url.isFileURL { addFiles([url]) }
+            else if url.scheme == shareURLScheme, url.host == "share-failed" {
+                // Never display arbitrary content from a URL handler.
+                if let failure = ShareFailure(rawValue: url.lastPathComponent),
+                   url.absoluteString == "\(shareURLScheme)://share-failed/\(failure.rawValue)" {
+                    notifyShareFailure(failure)
+                }
+                return
+            }
             else if url.scheme == shareURLScheme, url.host == "control" {
                 // Legacy control URLs now open the ordinary settings window.
                 showSettings()
@@ -377,10 +444,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
             else if url.scheme == shareURLScheme, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host == "share" {
                 guard let items = parts.queryItems, !items.isEmpty, items.allSatisfy({ $0.name == "bookmark" && $0.value != nil }) else {
-                    error = L("URL and text sharing are not supported. Choose files to send.", "不支持 URL 或文本共享，请选择文件发送。"); showWindow(); return
+                    notifyShareFailure(.empty); return
                 }
                 do { addFiles(try fileAccess.resolveShared(items.compactMap(\.value))) }
-                catch { self.error = L("Could not access the shared files. Share them again.", "无法访问共享文件，请重新共享。"); showWindow(); return }
+                catch { notifyShareFailure(.access); return }
             }
         }
         if !selectedFiles.isEmpty { showRecipients() }
@@ -697,20 +764,33 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         for transfer in active { cancel(transfer) }
         if active.isEmpty && !wasRetrying { closeRecipients() }
     }
-    func showRecipients() {
-        if recipientPanel?.isVisible != true { clearPeers() }
-        command(["command": "scan", "value": true])
+    private func prepareRecipientPanel() {
         if recipientPanel == nil {
             let panel = RecipientPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 280), styleMask: [.borderless], backing: .buffered, defer: false)
             panel.title = L("Choose a Recipient", "选择接收设备"); panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false; panel.delegate = self
             panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
+            panel.animationBehavior = .none
             panel.isMovableByWindowBackground = true
             panel.isFloatingPanel = false; panel.level = .normal
-            let hosting = NSHostingView(rootView: RecipientView(model: self))
-            if #available(macOS 13, *) { hosting.sizingOptions = [] }
-            hosting.autoresizingMask = [.width, .height]
-            panel.contentView = hosting; panel.center(); recipientPanel = panel
+            let hosting = NSHostingController(rootView: RecipientView(model: self))
+            hosting.sizingOptions = []
+            panel.contentViewController = hosting
+            recipientPanel = panel
         }
+        // Measure the current state before ordering the panel in. A reused
+        // panel can still have the size of the previous device grid.
+        if let panel = recipientPanel, !panel.isVisible,
+           let hosting = panel.contentViewController as? NSHostingController<RecipientView> {
+            let size = hosting.sizeThatFits(in: CGSize(width: 460, height: CGFloat.greatestFiniteMagnitude))
+            resizeRecipientPanel(to: size, beforeShowing: true)
+        }
+    }
+    func showRecipients() {
+        if recipientPanel?.isVisible != true { clearPeers() }
+        command(["command": "scan", "value": true])
+        let firstPresentation = recipientPanel == nil
+        prepareRecipientPanel()
+        if firstPresentation { recipientPanel?.center() }
         recipientPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateCompletedRecipientDismissal()
     }
@@ -751,8 +831,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         let visibleHeight = recipientPanel?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height ?? 720
         return min(300, max(96, visibleHeight - 220))
     }
-    func resizeRecipientPanel(to size: CGSize) {
-        guard let panel = recipientPanel, panel.isVisible, size.width > 0, size.height > 0 else { return }
+    func resizeRecipientPanel(to size: CGSize, beforeShowing: Bool = false) {
+        guard let panel = recipientPanel, beforeShowing || panel.isVisible, size.width > 0, size.height > 0 else { return }
         let screen = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? panel.frame
         let width = min(ceil(size.width), screen.width - 24)
         let height = min(ceil(size.height), screen.height - 24)
@@ -760,7 +840,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         var origin = NSPoint(x: panel.frame.minX, y: panel.frame.maxY - height)
         origin.x = min(max(origin.x, screen.minX + 12), screen.maxX - width - 12)
         origin.y = min(max(origin.y, screen.minY + 12), screen.maxY - height - 12)
-        panel.setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: true)
+        panel.setFrame(NSRect(origin: origin, size: NSSize(width: width, height: height)), display: !beforeShowing, animate: false)
     }
     func renamePeer(_ peer: Peer) {
         guard !busy else { return }
@@ -827,7 +907,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     private func clearPeers() {
         developerTrace.discovered([])
-        peers = []; lastPeerUpdate = nil
+        nearbyBrands = []; peers = []; lastPeerUpdate = nil
     }
     private func expirePeerUpdates() {
         if let lastPeerUpdate, DispatchTime.now() >= lastPeerUpdate + .seconds(6) { clearPeers() }
@@ -845,6 +925,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
 
     private func startEngine() {
+        receiveOffers.removeAll()
         clearPeers(); outputBuffer.removeAll()
         guard let resource = Bundle.main.resourceURL else { return }
         let executable = resource.appendingPathComponent("Engine/anDropEngine")
@@ -909,6 +990,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
         }
         if receiving && destinationReady && !trustedOnly { configuration["lyra_name"] = displayName }
+        if !receiveSwitchIsOn || trustedOnly {
+            labMode = ""
+            labStatus = ""
+            labPeers = []
+        }
         command(configuration)
         command(["command": "enabled", "value": receiveSwitchIsOn])
     }
@@ -918,6 +1004,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         while let end = outputBuffer.firstIndex(of: 10) {
             let line = outputBuffer[..<end]; outputBuffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
+            if event == "lab" { labEvent(value); continue }
+            if event == "wire_trace" {
+                if let session = developerTrace.session, value["session"] as? String == session,
+                   let text = value["text"] as? String { developerTrace.capture(text) }
+                continue
+            }
             if event == "ble_trace" { developerTrace.consume(value); continue }
             if event != "transfer" { developerTrace.engine(value) }
             diagnostics.record(value)
@@ -939,7 +1031,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             switch event {
             case "ready":
                 if let session = developerTrace.session, !engineReady {
-                    command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal])
+                    command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal, "raw": developerTrace.detailed])
                 }
                 engineReady = true
                 if destinationReady { error = "" }
@@ -952,6 +1044,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "peers":
                 guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
                 lastPeerUpdate = .now()
+                nearbyBrands = value["brand_hints"] as? [String] ?? []
                 peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
                 developerTrace.discovered(peers)
                 attemptOutgoingRetry()
@@ -991,6 +1084,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let v = obj["device_kind"] as? String { transfers[index].deviceKind = v }
         if let v = obj["device_brand"] as? String { transfers[index].deviceBrand = v }
         let t = transfers[index]
+        // Offers are temporary: never encode the manifest or image into transfer history.
+        if t.state == "request", t.direction == "receive" {
+            receiveOffers[id] = ReceiveOffer(event: obj, transfer: t)
+        } else {
+            receiveOffers[id] = nil
+        }
         if t.direction == "receive", t.state != previous || t.peer != previousPeer {
             developerTrace.receivedName(t.peer, from: t.transportIdentifier.flatMap(UUID.init(uuidString:)), transfer: t.id)
         }
@@ -1293,7 +1392,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         updateCompletedRecipientDismissal()
     }
     func decide(_ transfer: Transfer, accept: Bool) {
-        command(["command": "decision", "id": transfer.id, "accept": accept]); UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
+        guard transfers.contains(where: { $0.id == transfer.id && $0.state == "request" }) else { return }
+        if command(["command": "decision", "id": transfer.id, "accept": accept]) {
+            receiveOffers[transfer.id] = nil
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
+        }
     }
     func cancel(_ transfer: Transfer) { command(["command": "cancel", "id": transfer.id]) }
     func reveal(_ transfer: Transfer) {
@@ -1511,12 +1614,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func diagnosticMailItems() -> [Any]? {
         guard let file = diagnosticFile, let content = try? Data(contentsOf: file),
-              content == Data(diagnosticText.utf8) else { return nil }
+              content == (file.pathExtension == "zip" ? try? DiagnosticsStore.archive(Data(diagnosticText.utf8)) : Data(diagnosticText.utf8)) else { return nil }
         let body = L("What happened and how to reproduce it:\n\nExpected behavior:\n\nOther device model:\nOther device OS and version (if known; e.g. Android 16 / ColorOS 16):\nWas a VPN or a device-connectivity app running? If so, which one?\n\nThe attached anDrop diagnostic report includes file types, device metadata and running Mac apps. Please review it before sending.", "遇到的问题及复现步骤：\n预期结果：\n接收端设备型号：\n接收端系统及版本（如知道请填写，例如Android 17 / ColorOS 17）：\n当时是否开启了 VPN 或手机互联类应用（例如OPPO 互联）？如有，请填写名称：\n附件为 anDrop 诊断报告，包含文件类型、设备信息及 Mac 上运行的应用列表。发送前请先检查内容，确认不含敏感信息。")
         let extra = reportPreview?.developer == nil ? "" : L(
             "\n\nThe attachment also includes nearby device names and Bluetooth UUIDs when available, a trace, transfer stages, failure context and system information.",
             "\n\n附件还包含可获取的附近设备名称和蓝牙 UUID、发现与传输日志、传输阶段、失败前后记录及系统环境。")
-        return [body + extra, file]
+        let raw = file.pathExtension == "zip" ? L("\nThe ZIP includes control messages, IP addresses, device IDs and file names.", "\nZIP 含控制通信、IP 地址、设备标识和文件名。") : ""
+        return [body + extra + raw, file]
     }
     func reportBug() {
         guard let items = diagnosticMailItems() else {
@@ -1574,9 +1678,13 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         guard let t = transfers.first(where: { $0.id == id && $0.state == "request" }) else { return }
         let alert = NSAlert()
         alert.messageText = L("\(fileCountLabel(t.count)) from \(t.peer)", "来自 \(t.peer) 的 \(t.count) 个文件")
-        alert.informativeText = t.count == 1
-            ? t.name + " · " + ByteCountFormatter.string(fromByteCount: t.total, countStyle: .file)
-            : L("Save these files to your selected folder?", "将这些文件保存到所选文件夹？")
+        alert.informativeText = t.offerSummary
+        if let offer = receiveOffers[id], offer.hasContent {
+            if !offer.files.isEmpty { alert.informativeText = ByteCountFormatter.string(fromByteCount: t.total, countStyle: .file) }
+            let view = NSHostingView(rootView: ReceiveOfferView(offer: offer).frame(width: 340))
+            view.setFrameSize(view.fittingSize)
+            alert.accessoryView = view
+        }
         alert.addButton(withTitle: L("Accept", "接收"))
         alert.addButton(withTitle: L("Decline", "拒绝"))
         NSApp.activate(ignoringOtherApps: true)
@@ -1626,6 +1734,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
         }
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        postNotification(request, isProgress: isProgress)
+    }
+
+    private func notifyShareFailure(_ failure: ShareFailure) {
+        let content = UNMutableNotificationContent()
+        content.title = L("Couldn’t share files", "共享失败")
+        content.body = failure.message
+        content.categoryIdentifier = "share-failed"
+        content.sound = .default
+        postNotification(UNNotificationRequest(identifier: "share-failed", content: content, trigger: nil), isProgress: false)
+    }
+
+    private func postNotification(_ request: UNNotificationRequest, isProgress: Bool) {
+        let identifier = request.identifier
+        let category = request.content.categoryIdentifier
         UNUserNotificationCenter.current().add(request) { [weak self] error in
             guard error == nil else {
                 if category == "receive" {
@@ -1651,7 +1774,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private static func transferNotificationExpiration(category: String, deliveredAt: Date) -> Date? {
         // Both directions expire, including notifications from older versions
         // without userInfo. Requests and active transfers still need their actions.
-        guard category == "complete" || category == "failed" || category == "reveal-failed" || category == "photos-import-failed" || category == "photos-imported" || category == "photos-imported-with-files" else { return nil }
+        guard category == "share-failed" || category == "complete" || category == "failed" || category == "reveal-failed" || category == "photos-import-failed" || category == "photos-imported" || category == "photos-imported-with-files" else { return nil }
         return deliveredAt.addingTimeInterval(3 * 60)
     }
     private func scheduleNotificationCleanup(at deadline: Date) {
@@ -1779,8 +1902,7 @@ struct RecipientView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable().frame(width: 42, height: 42)
+                AppArtwork(size: 42)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(applicationDisplayName).font(.system(size: 19, weight: .semibold))
                     Text(model.recipientFiles.count == 1 ? model.recipientFiles[0].lastPathComponent : L("\(model.recipientFiles.count) files", "\(model.recipientFiles.count) 个文件"))
@@ -1788,15 +1910,25 @@ struct RecipientView: View {
                 }
                 Spacer(minLength: 12)
                 if let file = model.recipientFiles.first {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
-                        .resizable().scaledToFit().frame(width: 32, height: 40)
+                    Image(nsImage: FileIcons.image(for: file))
+                        .renderingMode(.original).resizable().scaledToFit().frame(width: 40, height: 40)
                         .accessibilityHidden(true)
                 }
             }.padding(.bottom, 12)
             Divider()
             if model.visiblePeers.isEmpty {
                 VStack(spacing: 12) {
-                    ProgressView().controlSize(.small)
+                    if model.nearbyBrands.isEmpty || !model.supportedRecipients.isEmpty {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        HStack(spacing: 8) {
+                            ForEach(model.nearbyBrands.prefix(5), id: \.self) { brand in
+                                BrandMark(brand: brand, size: 36)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(model.nearbyBrands.joined(separator: ", "))
+                    }
                     Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
                     // Otherwise a fully hidden list looks like a discovery failure.
                     Text(model.supportedRecipients.isEmpty
@@ -1919,7 +2051,8 @@ private struct RecipientTile: View {
         VStack(spacing: 6) {
             avatar.accessibilityHidden(true)
             name.accessibilityLabel(accessibleName)
-            Text(retrying ? L("Looking for device…", "正在查找设备…") : transfer.progress.label(chinese: appLanguage() == "zh"))
+            let status = transfer.progress.recipientLabel(detail: transfer.detail, chinese: appLanguage() == "zh")
+            Text(retrying ? L("Looking for device…", "正在查找设备…") : status)
                 .font(.system(size: 11)).monospacedDigit()
                 .foregroundStyle(!retrying && model.canRetry(transfer) ? Color.red : Color.blue)
                 .lineLimit(2).multilineTextAlignment(.center)
@@ -1939,6 +2072,8 @@ private struct RecipientTile: View {
                         else { model.retryOutgoing(transfer.id) }
                     } label: { transferPresentation(transfer, selectingAgain: replacement != nil) }
                     .id(replacement?.id ?? transfer.id)
+                    .help(transfer.detail)
+                    .accessibilityHint(transfer.detail)
                     .buttonStyle(.plain)
                     .disabled(!model.receiving || !model.engineReady || retrying)
                     .accessibilityLabel(replacement == nil
@@ -1949,10 +2084,6 @@ private struct RecipientTile: View {
                 }
                 if transfer.active {
                     Button(L("Cancel", "取消")) { model.cancel(transfer) }.font(.caption).buttonStyle(.plain)
-                }
-                if !transfer.detail.isEmpty, model.canRetry(transfer) {
-                    Text(transfer.detail).font(.system(size: 10)).foregroundStyle(.secondary)
-                        .lineLimit(3).multilineTextAlignment(.center).help(transfer.detail)
                 }
             } else {
                 // One click starts this recipient without hiding or disabling others.
@@ -1970,7 +2101,6 @@ private struct RecipientTile: View {
             }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 4)
-        .help([model.peerTitle(peer), model.peerSubtitle(peer)].filter { !$0.isEmpty }.joined(separator: " · "))
         .contextMenu { if transfer == nil { commands } }
     }
 }
@@ -2000,30 +2130,165 @@ private struct RecipientProgressRing: View {
     }
 }
 
+private struct BrandMark: View {
+    let brand: String
+    let size: CGFloat
+
+    var body: some View {
+        Circle().fill(BrandLogos.background(for: brand).map { Color(nsColor: $0) } ?? (BrandLogos.image(for: brand) == nil ? Color(nsColor: .quaternaryLabelColor) : .white))
+            .overlay {
+                if brand == "Apple" {
+                    Image(systemName: "apple.logo").font(.system(size: size * 30/62)).foregroundStyle(.primary)
+                } else if let logo = BrandLogos.image(for: brand) {
+                    if brand.lowercased() == "poco" {
+                        Image(nsImage: logo).resizable().scaledToFit().frame(width: size * 1.2)
+                            .frame(width: size, height: size).clipShape(Circle())
+                    } else if brand.lowercased() == "xiaomi" {
+                        Image(nsImage: logo).resizable().scaledToFill()
+                            .frame(width: size, height: size).clipShape(Circle())
+                    } else {
+                        let isHuawei = brand.lowercased() == "huawei"
+                        Image(nsImage: logo).renderingMode(BrandLogos.usesWhiteLogo(for: brand) ? .template : .original).resizable().scaledToFit()
+                            .foregroundStyle(.white).frame(width: size * (isHuawei ? 44 : 50)/62, height: size * (isHuawei ? 38 : 44)/62)
+                    }
+                } else if brand == "JOVI" {
+                    Text("JOVI").font(.system(size: size / 4, weight: .semibold))
+                } else {
+                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 25)).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 0.5))
+    }
+}
+
+struct ReceiveOffer {
+    struct File {
+        let name: String
+        let bytes: Int64
+    }
+    let files: [File]
+    let thumbnail: NSImage?
+    var hasContent: Bool { thumbnail != nil || !files.isEmpty }
+
+    init(event: [String: Any], transfer: Transfer) {
+        files = Self.checkedFiles(event, transfer)
+        thumbnail = Self.image(event["offerThumbnail"] as? String)
+    }
+
+    private static func image(_ text: String?) -> NSImage? {
+        guard let text, text.utf8.count <= 43_692, let bytes = Data(base64Encoded: text),
+              bytes.count <= 32_768, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.jpeg",
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, (1...256).contains(w),
+              let h = props[kCGImagePropertyPixelHeight] as? Int, (1...256).contains(h),
+              let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return NSImage(cgImage: bitmap, size: .zero)
+    }
+
+    private static func integer(_ raw: Any?) -> Int64? {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              ["i","s","l","q","I","S","L","Q"].contains(String(cString: n.objCType)) else { return nil }
+        return Int64(n.stringValue)
+    }
+
+    private static func checkedFiles(_ event: [String: Any], _ transfer: Transfer) -> [File] {
+        guard transfer.state == "request", transfer.direction == "receive",
+              let brand = transfer.deviceBrand, ["vivo", "Xiaomi"].contains(brand),
+              transfer.deviceIdentifier == nil, transfer.transportIdentifier == nil,
+              event["id"] as? String == transfer.id, event["device_brand"] as? String == brand,
+              event["state"] as? String == "request", event["direction"] as? String == "receive",
+              integer(event["count"]) == Int64(transfer.count), integer(event["total"]) == transfer.total,
+              let rows = event["offeredFiles"] as? [[Any]], rows.count == transfer.count,
+              (2...(brand == "vivo" ? 10000 : 256)).contains(rows.count) else { return [] }
+        var remaining = transfer.total
+        var budget = 192 * 1024
+        var files = [File]()
+        for row in rows {
+            guard row.count == 2, let name = row[0] as? String,
+                  !files.isEmpty || name.utf8.elementsEqual(transfer.name.utf8),
+                  let size = integer(row[1]), size >= 0, size <= remaining,
+                  name.utf8.count <= budget,
+                  let label = checkedName(name, confirmationBrand: brand) else { return [] }
+            remaining -= size
+            budget -= name.utf8.count
+            files.append(File(name: label, bytes: size))
+        }
+        return remaining == 0 ? files : []
+    }
+
+    static func validName(_ name: String) -> Bool {
+        checkedName(name, confirmationBrand: nil) != nil
+    }
+
+    private static func checkedName(_ name: String, confirmationBrand: String?) -> String? {
+        guard (1...240).contains(name.utf8.count), name != ".", name != ".." else { return nil }
+        let scalars = name.unicodeScalars
+        var hasSeparator = false
+        var visible = false
+        for scalar in scalars {
+            guard scalar != "/" && scalar != "\\" && scalar != ":" else { return nil }
+            switch scalar.properties.generalCategory {
+            case .control, .format: return nil
+            case .lineSeparator, .paragraphSeparator: hasSeparator = true
+            default:
+                if !scalar.properties.isWhitespace && !scalar.properties.isDefaultIgnorableCodePoint { visible = true }
+            }
+        }
+        if visible && !hasSeparator { return name }
+        // Only the confirmation list can quote these names. Xiaomi rejects whitespace-only offers.
+        guard let confirmationBrand,
+              confirmationBrand == "vivo" || !scalars.allSatisfy({ $0.properties.isWhitespace }),
+              hasSeparator || scalars.allSatisfy({ $0.properties.isWhitespace || $0 == "\u{FE0F}" || $0 == "\u{3164}" })
+        else { return nil }
+        // The colon cannot occur in a literal name, so a sender cannot imitate an escape.
+        return scalars.map { scalar in
+            guard scalar.properties.isWhitespace || scalar.properties.isDefaultIgnorableCodePoint else { return String(scalar) }
+            return String(format: "[Unicode: U+%04X]", scalar.value)
+        }.joined()
+    }
+
+}
+
+struct ReceiveOfferView: View {
+    let offer: ReceiveOffer
+    var body: some View {
+        if offer.hasContent {
+            HStack(alignment: .top, spacing: 12) {
+                if let image = offer.thumbnail {
+                    Image(nsImage: image).resizable().scaledToFit().frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel(L("Sender preview", "对方提供的预览"))
+                }
+                if !offer.files.isEmpty {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(offer.files.indices, id: \.self) { index in
+                                let file = offer.files[index]
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(verbatim: file.name).fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(verbatim: ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
+                                        .foregroundStyle(.secondary).fixedSize()
+                                }
+                            }
+                        }.font(.callout).padding(.trailing, 6)
+                    }.frame(height: CGFloat(min(offer.files.count, 5)) * 23)
+                } else {
+                    Text(L("Sender preview", "对方提供的预览")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 struct RecipientAvatar: View {
     let peer: Peer
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Circle().fill(BrandLogos.background(for: peer.brand).map { Color(nsColor: $0) } ?? (BrandLogos.image(for: peer.brand) == nil ? Color(nsColor: .quaternaryLabelColor) : .white))
-            .overlay {
-                if peer.brand == "Apple" {
-                    Image(systemName: "apple.logo").font(.system(size: 30)).foregroundStyle(.primary)
-                } else if let logo = BrandLogos.image(for: peer.brand) {
-                    if peer.brand == "Xiaomi" {
-                        Image(nsImage: logo).resizable().scaledToFill()
-                            .frame(width: 62, height: 62).clipShape(Circle())
-                    } else {
-                        let isHuawei = peer.brand == "Huawei" || peer.brand == "HUAWEI"
-                        Image(nsImage: logo).renderingMode(BrandLogos.usesWhiteLogo(for: peer.brand) ? .template : .original).resizable().scaledToFit()
-                            .foregroundStyle(.white).frame(width: isHuawei ? 44 : 50, height: isHuawei ? 38 : 44)
-                    }
-                } else {
-                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 25)).foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 62, height: 62)
-            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 0.5))
+        BrandMark(brand: peer.brand, size: 62)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: peer.symbol)
                     .font(.system(size: 13, weight: .medium))
@@ -2056,6 +2321,12 @@ struct TransferListView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(transfer.historyName, systemImage: transfer.historySymbol).font(.headline).lineLimit(2)
                         Text(transfer.peer).font(.callout).foregroundStyle(.secondary)
+                        if transfer.state == "request", let offer = model.receiveOffers[transfer.id] {
+                            if offer.files.isEmpty && transfer.count > 1 {
+                                Text(verbatim: transfer.offerSummary).font(.caption).lineLimit(2)
+                            }
+                            ReceiveOfferView(offer: offer)
+                        }
                         Text(transfer.active ? transferProgressTitle(transfer) : transfer.label)
                             .font(.callout).monospacedDigit()
                         if transfer.active, let fraction = transfer.progress.fraction {
@@ -2201,6 +2472,10 @@ struct DiagnosticsView: View {
                 Text(L("Full report for support@takeruf.com. Includes recorded nearby device names, Bluetooth UUIDs, transfer logs, system information and running apps. Review the attachment before sending.",
                        "完整报告将作为邮件附件发给 support@takeruf.com，包含已记录的附近设备名称、蓝牙 UUID、传输日志、系统环境和运行中的应用。发送前请检查附件。"))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if details.wire != nil {
+                    Text(L("ZIP preview · May include IP addresses, device IDs, file names and control data.",
+                           "ZIP 内容预览 · 可能包含 IP 地址、设备标识、文件名和控制通信。")).font(.callout)
+                }
                 DiagnosticPreview(details: details, text: model.diagnosticText)
             } else {
                 Text(L("Review this log before emailing support@takeruf.com. It contains transfer stages, errors, file types, device information and running Mac apps. File names, file contents, device names, network addresses and credentials are excluded.", "请检查日志内容后再发送至 support@takeruf.com。日志包含传输阶段、错误、文件类型、设备信息及 Mac 上运行的应用；不包含文件名、文件内容、设备名称、网络地址或密钥。"))

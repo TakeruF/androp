@@ -15,6 +15,9 @@ final class DeveloperTrace: ObservableObject {
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var session: String?
     @Published var includeLocal = false
+    @Published private(set) var detailed = false
+    @Published private(set) var packets: [String] = []
+    private var packetBytes = 0
     private var archive: [Entry] = []
     private var archiveLimit: (() -> Void)?
     var reportEntries: [Entry] { archive.isEmpty ? entries : archive }
@@ -27,9 +30,10 @@ final class DeveloperTrace: ObservableObject {
                                   "connecting", "connected", "read", "write", "notification", "subscribed",
                                   "subscribe_error", "disconnected", "connect_error", "read_error", "write_error"]
 
-    func start(onArchiveLimit: (() -> Void)? = nil) {
+    func start(detailed: Bool = false, onArchiveLimit: (() -> Void)? = nil) {
         if session != nil { stop() }
         clear()
+        self.detailed = detailed && includeLocal && onArchiveLimit != nil
         archiveLimit = onArchiveLimit
         started = ProcessInfo.processInfo.systemUptime
         session = UUID().uuidString
@@ -51,6 +55,8 @@ final class DeveloperTrace: ObservableObject {
     func clear() {
         entries.removeAll()
         archive.removeAll()
+        packets.removeAll()
+        packetBytes = 0
     }
 
     private func append(_ text: String, local: String? = nil) {
@@ -65,6 +71,23 @@ final class DeveloperTrace: ObservableObject {
             if archive.count == 10_000 { stop() }
         }
     }
+
+    func capture(_ text: String) {
+        guard detailed, session != nil else { return }
+        packetBytes += text.utf8.count
+        guard packetBytes <= 4_194_304, packets.count < 10_000 else {
+            append("WIRE LIMIT")
+            archiveLimit?()
+            return
+        }
+        packets.append(String(format: "+%.3fs  ", ProcessInfo.processInfo.systemUptime - started) + text)
+    }
+
+    enum Marker: String, CaseIterable {
+        case phoneShare, visible, missing, prompt, accepted, rejected
+    }
+
+    func mark(_ marker: Marker) { append("MARK  " + marker.rawValue) }
 
     // Kept separate from the redacted text export. The prefixes match the timeline.
     static func deviceDetails(_ entries: [Entry]) -> [String] {
@@ -146,6 +169,9 @@ final class DeveloperTrace: ObservableObject {
         var label = "MAC  " + state.rawValue
         if !name.isEmpty { label += "  ADV 8881 · GATT 9999 · marker B [42] · name " + String(name.utf8.count) + " B" }
         append(label, local: identity(name, nil))
+        if detailed && !name.isEmpty {
+            capture("MAC ADV 8881 nameHex=" + name.utf8.map { String(format: "%02X", $0) }.joined())
+        }
     }
 
     enum Operation: String {
@@ -161,6 +187,12 @@ final class DeveloperTrace: ObservableObject {
             if data.first == 0x7b, data.count <= 65536,
                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 line += Self.payload(keys: Array(object.keys), control: nil)
+                if detailed && operation == .readResponse {
+                    let values = object.filter { ["pv", "state", "isFast"].contains($0.key) && $0.value is NSNumber }
+                    if let encoded = try? JSONSerialization.data(withJSONObject: values, options: .sortedKeys) {
+                        capture("GATT " + uuid + " read " + String(decoding: encoded, as: UTF8.self))
+                    }
+                }
             } else if data.count <= 6 {
                 line += Self.payload(keys: nil, control: String(data: data, encoding: .ascii))
             }

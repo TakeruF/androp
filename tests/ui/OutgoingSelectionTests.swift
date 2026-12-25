@@ -4,12 +4,26 @@
 
 extension AppModel {
     func exerciseCombinedReport() throws {
+        var failure = Transfer(id: "decline", direction: "send", state: "failed")
+        failure.detail = "对方已拒绝接收文件。首次传输时，请在手机的华为分享中选择“所有人可见”。"
+        precondition(failure.progress.recipientLabel(detail: failure.detail, chinese: true) == "对方已拒绝" && canRetry(failure))
+        failure.detail = "The phone declined the files. For the first transfer, set Huawei Share on the phone to Everyone."
+        precondition(failure.progress.recipientLabel(detail: failure.detail, chinese: false) == "Declined")
+        failure.detail = "对方已取消传输。"
+        precondition(failure.progress.recipientLabel(detail: failure.detail, chinese: true) == "对方已取消")
+        precondition(failure.progress.recipientLabel(detail: "No response. Keep sharing open.", chinese: true) == "对方未响应")
+        precondition(failure.progress.recipientLabel(detail: "传输连接超时。请检查网络。", chinese: false) == "Timed out")
+        precondition(failure.progress.recipientLabel(detail: "Unknown error", chinese: true) == "发送失败")
         let defaults = selectionTestDefaults
         defaults.set(true, forKey: "developerMode")
         defer { defaults.removeObject(forKey: "developerMode") }
         let transport = UUID(), id = UUID().uuidString
         enableCombinedDiagnostics(true)
         precondition(combinedDiagnostics && developerTrace.includeLocal)
+        precondition(developerTrace.detailed && developerTrace.session != nil)
+        let first = developerTrace.session
+        setDetailedRecording(false)
+        precondition(combinedDiagnostics && !developerTrace.detailed && developerTrace.session != nil && developerTrace.session != first)
         developerTrace.gatt(.subscribe, "9895", transport)
         updateTransfer(["id": id, "direction": "receive", "state": "verifying", "peer": "Tablet Test", "transport_identifier": transport.uuidString])
         updateTransfer(["id": id, "state": "failed", "detail": "unstructured private error"])
@@ -32,8 +46,37 @@ extension AppModel {
         precondition(!developerTrace.report.contains(transport.uuidString))
         try Data("changed".utf8).write(to: file)
         precondition(diagnosticMailItems() == nil)
+        setDetailedRecording(true)
+        let traceSession = developerTrace.session!
+        func inject(_ session: String, _ text: String) throws {
+            let obj = ["event": "wire_trace", "session": session, "text": text]
+            consume(try JSONSerialization.data(withJSONObject: obj) + Data([10]))
+        }
+        try inject("stale", "OLD")
+        try inject(traceSession, "TCP10191 192.168.1.22 example.txt")
+        developerTrace.mark(.prompt)
+        stopDeveloperTrace()
+        try inject(traceSession, "LATE")
+        prepareDiagnostics(for: nil)
+        let attachment = diagnosticMailItems()![1] as! URL
+        precondition(attachment.pathExtension == "zip")
+        precondition(developerTrace.packets.filter { $0.contains("TCP10191") }.count == 1)
+        precondition(!developerTrace.packets.contains { $0.contains("OLD") || $0.contains("LATE") })
+        precondition(!developerTrace.report.contains("example.txt"))
+        precondition(diagnosticText.contains("TCP10191") && diagnosticText.contains("MARK  prompt"))
+        let unzip = Process(), pipe = Pipe()
+        unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        unzip.arguments = ["-p", attachment.path, "anDrop-report.json"]
+        unzip.standardOutput = pipe
+        try unzip.run()
+        let contents = pipe.fileHandleForReading.readDataToEndOfFile()
+        unzip.waitUntilExit()
+        precondition(unzip.terminationStatus == 0 && contents == Data(diagnosticText.utf8))
+        try Data("changed".utf8).write(to: attachment)
+        precondition(diagnosticMailItems() == nil)
         enableCombinedDiagnostics(false)
         prepareDiagnostics(for: id)
+        precondition(!diagnosticText.contains("TCP10191"))
         precondition(reportPreview?.developer == nil && diagnosticMailItems() != nil)
         precondition(!diagnosticText.contains("Tablet Test") && !diagnosticText.contains(transport.uuidString))
     }
@@ -65,10 +108,85 @@ extension AppModel {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        for pixels in [34, 38, 42, 44, 68, 76, 84, 88] {
+            let artwork = AppArtwork.artwork(pixels: pixels)!
+            precondition(artwork.width == pixels && artwork.height == pixels)
+        }
+        prepareRecipientPanel()
+        let panel = recipientPanel!
+        precondition(!panel.isVisible && panel.animationBehavior == .none)
+        precondition(panel.frame.width == 460 && panel.frame.height > 200, "initial size: \(panel.frame)")
+        let initialSize = panel.frame.size
+        panel.setContentSize(NSSize(width: 460, height: 490))
+        prepareRecipientPanel()
+        precondition(panel.frame.size == initialSize && panel.frame.height < 490, "reopened: \(panel.frame), expected \(initialSize)")
+        recipientPanel = nil
         let first = folder.appendingPathComponent("前回.txt")
         let second = folder.appendingPathComponent("今回.pdf")
         let third = folder.appendingPathComponent("追加.png")
         for file in [first, second, third] { try Data("selection fixture".utf8).write(to: file) }
+        for brand in ["REDMI", "POCO", "OnePlus", "realme", "iQOO"] {
+            precondition(BrandLogos.background(for: brand) != nil)
+            precondition(BrandLogos.image(for: brand.lowercased())?.isValid == true)
+        }
+        for brand in ["Xiaomi", "vivo"] {
+            let item = Transfer(id: "batch", direction: "receive", state: "request",
+                                name: "one.txt", count: 2, total: 5, deviceBrand: brand)
+            var event: [String: Any] = ["id": item.id, "state": "request", "direction": "receive",
+                                        "device_brand": brand, "count": 2, "total": 5,
+                                        "offeredFiles": [["one.txt", 3], ["two.pdf", 2]]]
+            let json = try JSONSerialization.data(withJSONObject: event)
+            let decoded = try JSONSerialization.jsonObject(with: json) as! [String: Any]
+            let offer = ReceiveOffer(event: decoded, transfer: item)
+            precondition(offer.files.map(\.name) == ["one.txt","two.pdf"])
+            for row: [Any] in [["../escape", 2], ["fake", 1], ["bool", true], ["double", 2.0], ["a\u{202e}b", 2]] {
+                event["offeredFiles"] = [["one.txt", 3], row]
+                precondition(ReceiveOffer(event: event, transfer: item).files.isEmpty)
+            }
+            event["offerThumbnail"] = "invalid"
+            precondition(ReceiveOffer(event: event, transfer: item).thumbnail == nil)
+        }
+        // ZIP uses the white page with a dark zipper. Other archives keep the gray page.
+        let iconTypes: [(String, FileIcons.Kind)] = [
+            ("docx", .document), ("pptx", .presentation), ("xlsx", .spreadsheet),
+            ("pdf", .pdf), ("mp4", .video), ("mp3", .audio), ("unknown", .generic),
+            ("jpg", .image), ("zip", .zip), ("7z", .archive), ("apk", .apk),
+            ("dmg", .installer), ("exe", .windows), ("ipa", .ios), ("hap", .harmony),
+            ("epub", .ebook), ("java", .code), ("ttf", .font), ("vcf", .contact), ("ics", .calendar)
+        ]
+        var icons = Set<ObjectIdentifier>()
+        for (ext, expected) in iconTypes {
+            precondition(FileIcons.kind(extension: ext, type: nil) == expected)
+            let icon = FileIcons.image(for: folder.appendingPathComponent("Example." + ext.uppercased()))
+            precondition(icon.isValid && icon.size == NSSize(width: 24, height: 24))
+            icons.insert(ObjectIdentifier(icon))
+        }
+        let folderIcon = FileIcons.image(for: folder)
+        precondition(folderIcon.isValid && folderIcon.size == NSSize(width: 24, height: 24))
+        icons.insert(ObjectIdentifier(folderIcon))
+        precondition(icons.count == iconTypes.count + 1)
+        precondition(FileIcons.kind(extension: "", type: .zip) == .zip)
+        precondition(FileIcons.kind(extension: "rar", type: .zip) == .archive)
+        let aliases: [(String, [String])] = [
+            ("apk", ["aab", "apks", "xapk", "apkm"]), ("dmg", ["pkg"]), ("exe", ["msi"]),
+            ("epub", ["mobi", "azw3"]), ("java", ["swift", "js", "py", "json"]), ("ttf", ["otf"])
+        ]
+        for (ext, alternatives) in aliases {
+            let icon = FileIcons.image(for: folder.appendingPathComponent("Example." + ext))
+            for alias in alternatives {
+                precondition(FileIcons.image(for: folder.appendingPathComponent("Example." + alias)) === icon)
+            }
+        }
+        for (ext, expected) in [("apk", FileIcons.Kind.apk), ("ipa", .ios), ("hap", .harmony), ("epub", .ebook)] {
+            precondition(FileIcons.kind(extension: ext, type: .archive) == expected)
+        }
+        precondition(FileIcons.kind(extension: "", type: .sourceCode) == .code)
+        precondition(FileIcons.kind(extension: "", type: .script) == .code)
+        precondition(FileIcons.kind(extension: "", type: .font) == .font)
+        precondition(FileIcons.kind(extension: "", type: .image) == .image)
+        precondition(FileIcons.kind(extension: "unknown", type: nil) == .generic)
+        precondition(FileIcons.image(for: first) === FileIcons.image(for: folder.appendingPathComponent("a.docx")))
+
         let peer = Peer(id: "mock-phone", name: "Test phone", brand: "OPPO", kind: .phone)
 
         func selectPeer() {
