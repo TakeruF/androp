@@ -1224,8 +1224,8 @@ private struct XiaomiPairingSheet<Artwork: View>: View {
             .font(.callout).padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
         } else if let image = model.qr {
-            Text(L("On your phone, open Xiaomi Account, scan this code and approve sign-in.",
-                   "打开手机上的「小米账号」，点「扫一扫」，扫码后确认登录。"))
+            Text(L("On your phone, go to Settings → Xiaomi Account → Scan.\nScan this code and confirm sign-in.",
+                   "在手机上打开「设置 → 小米账号 → 扫一扫」，扫码确认登录。"))
             Image(decorative: image, scale: 1).interpolation(.none).resizable()
                 .frame(width: 220, height: 220).padding(12)
                 .background(.white, in: RoundedRectangle(cornerRadius: 12))
