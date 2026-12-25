@@ -37,6 +37,7 @@ struct Transfer: Identifiable, Codable {
     var total: Int64 = 0
     var completed: Int64 = 0
     var detail = ""
+    var xiaomiGuestFallback: Bool?
     var paths: [String] = []
     var deviceIdentifier: String?
     var transportIdentifier: String?
@@ -1099,6 +1100,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if let v = obj["total"] as? Int64 { transfers[index].total = v }
         if let v = obj["completed"] as? Int64 { transfers[index].completed = v }
         if let v = obj["detail"] as? String { transfers[index].detail = v }
+        if obj["xiaomi_guest_fallback"] as? Bool == true { transfers[index].xiaomiGuestFallback = true }
         if let files = obj["files"] as? [[String: Any]] { transfers[index].paths = files.compactMap { $0["path"] as? String } }
         if let identifier = obj["device_identifier"] as? String {
             if ReceiveAccessPolicy.persistentID(identifier) { transfers[index].deviceIdentifier = identifier }
@@ -2080,6 +2082,9 @@ private struct RecipientTile: View {
                 .font(.system(size: 11)).monospacedDigit()
                 .foregroundStyle(!retrying && model.canRetry(transfer) ? Color.red : Color.blue)
                 .lineLimit(2).multilineTextAlignment(.center)
+            if transfer.xiaomiGuestFallback == true {
+                Text(L("Guest mode", "访客模式")).font(.system(size: 10)).foregroundStyle(.secondary)
+            }
             if model.canRetry(transfer), !retrying {
                 Text(selectingAgain ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
                     .font(.system(size: 10)).foregroundStyle(.secondary)

@@ -480,6 +480,9 @@ extension AppModel {
         precondition(outgoing.isEmpty)
         send(to: promoted128)
         let firstLyraID = outgoing[0].id
+        updateTransfer(["id": firstLyraID, "state": "connecting", "xiaomi_guest_fallback": true])
+        updateTransfer(["id": firstLyraID, "state": "waiting"])
+        precondition(transfers.first { $0.id == firstLyraID }?.xiaomiGuestFallback == true)
 
         peers = [medium128, medium256, unrelated]
         precondition(Set(visiblePeers.map(\.id)) == [medium128.id, unrelated.id])
@@ -502,6 +505,7 @@ extension AppModel {
         peers = [medium128, medium256]; lastPeerUpdate = .now()
         attemptOutgoingRetry()
         let retryLyraID = outgoing[0].id
+        precondition(transfers.first { $0.id == retryLyraID }?.xiaomiGuestFallback == nil)
         precondition(retryLyraID != firstLyraID && outgoing[0].peer.id == medium128.id)
 
         updateTransfer(["id": retryLyraID, "state": "failed"])

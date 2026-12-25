@@ -83,8 +83,14 @@ def chunk(cipher, position, data, stream=1):
 
 
 class Express:
+    part_size = BUSINESS_PART_SIZE
+
     def __init__(self, session):
         self.session = session
+
+    @property
+    def event_control(self):
+        return self.session.control
 
     async def write(self, kind, body):
         channel = struct.pack('!BBBBH10x', 16, 0, kind, 16, 16+len(body)) + body
@@ -108,6 +114,9 @@ class Express:
         self.channel = reply.get(2)
         require(reply.get(3, 0) == 0 and isinstance(self.channel, int)
                 and 0 < self.channel <= 0xffffffff, 'proxy_rejected')
+        return await self.hello()
+
+    async def hello(self):
         hello = await self.event(1)
         key, count = value(hello, 4, 5), value(hello, 5, 1)
         port = value(hello, 3, 3)
@@ -135,6 +144,16 @@ class Express:
             require(result.get(2, task) == task, 'task_id')
         require(result.get(1) == serial and result.get(3, 0) == 0, 'not_accepted')
 
+    async def accept_single(self, task):
+        await self.receipt(2, 1)
+
+    async def finish(self, task, *, batch=False, timeout=40):
+        await self.post(business(2, 7, message((1, 2), (2, task))))
+        if batch:
+            await self.receipt(8, 2, task, timeout=timeout)
+        else:
+            await self.receipt(8, 2)
+
     async def open_lanes(self, stack, count, port):
         sock = self.session.control.sock
         lanes = []
@@ -156,7 +175,7 @@ class Express:
             invitation = message((1, 1), (2, b'anDrop Mac'), (3, task), (5, info),
                                  (7, b'android.intent.action.SEND'), (10, app_id.encode()))
             await self.post(business(1, 1, invitation))
-            await self.receipt(2, 1)
+            await self.accept_single(task)
             stage('accepted')
             await self.post(choice(3, number(0, 0), number(1, 1), offset(2, len(data)),
                                    node(5, 3, b''), node(5, 4, name), node(5, 5, b'1')))
@@ -180,14 +199,13 @@ class Express:
             done = await self.event(5)
             require(value(done, 1, 3) == 1 and value(done, 2, 3) == 1, 'stream_failed')
             stage('confirming')
-            await self.post(business(2, 7, message((1, 2), (2, task))))
-            await self.receipt(8, 2)
+            await self.finish(task)
             stage('complete')
 
     async def post_invitation(self, payload):
-        pieces = range(0, len(payload), BUSINESS_PART_SIZE)
+        pieces = range(0, len(payload), self.part_size)
         require(0 < len(pieces) <= MAX_BUSINESS_PARTS, 'file_limit')
-        control = self.session.control
+        control = self.event_control
         loop = asyncio.get_running_loop()
         async with asyncio.timeout(20):
             for pos in pieces:
@@ -199,7 +217,7 @@ class Express:
                     except TimeoutError:
                         continue
                     await control.input(packet)
-                end = pos + BUSINESS_PART_SIZE
+                end = pos + self.part_size
                 await self.post(business_part(1, payload[pos:end], end < len(payload)))
 
     async def send_batch(self, files, app_id, stage, progress=None):
@@ -253,8 +271,7 @@ class Express:
                 require(value(result, 1, 3) == stream and value(result, 2, 3) == 1, 'stream_failed')
                 done += file.size
             stage('confirming')
-            await self.post(business(2, 7, message((1, 2), (2, task))))
             # Allow time for the receiver to save the batch, with a five-minute ceiling.
             receipt_timeout = min(300, 60 + done / (16 * 1024 * 1024))
-            await self.receipt(8, 2, task, timeout=receipt_timeout)
+            await self.finish(task, batch=True, timeout=receipt_timeout)
             stage('complete')

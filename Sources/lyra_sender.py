@@ -16,6 +16,7 @@ from android_files import safe_name
 from file_types import file_mime_type
 from lyra_control import Control, ProtocolError
 from lyra_session import Session
+from lyra_account_sender import account_channel, _APP
 from lyra_express import Express, MAX_BATCH_FILES
 from lyra_routes import find_link
 from network_routes import interfaces, lan_socket
@@ -123,8 +124,20 @@ async def send_selected(engine, session, target, paths, translate):
     scan = engine.lyra_task
     selected = route = engine.lyra_peers.get(target.peer_id)
     before_invitation = True
+    binding = getattr(engine, 'xiaomi_binding', None)
+    label = getattr(engine, 'xiaomi_name', None)
+    linked = bool(binding and binding.active is True and label)
+    if linked:
+        generation = binding.generation
+        session['xiaomi_account'] = True
+
+    def check_binding():
+        if linked and (binding is not engine.xiaomi_binding or not binding.active
+                       or generation != binding.generation):
+            raise asyncio.CancelledError
 
     def check_active(links=None):
+        check_binding()
         if session.get('cancel_requested') or asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         if not engine.scan_enabled or not engine.discovering or scan is not engine.lyra_task:
@@ -147,7 +160,8 @@ async def send_selected(engine, session, target, paths, translate):
         phase = step
         # Both Express send paths signal invitation before the first write.
         # Latch shut even for an unrecognised later phase or a partial write.
-        if step not in ('sync', 'negotiate', 'key_agreement', 'key_derived',
+        check_binding()
+        if step not in ('lyra_negotiate', 'lyra_key_agree', 'lyra_service', 'sync', 'negotiate', 'key_agreement', 'key_derived',
                         'encrypted_service', 'service_accepted', 'express'):
             before_invitation = False
         if step == 'invitation':
@@ -175,11 +189,18 @@ async def send_selected(engine, session, target, paths, translate):
                 batch, total = await asyncio.to_thread(batch_sources, paths)
                 name = batch[0].name.decode()
                 engine.update(session, 'preparing', name=name, count=count)
-            digest = await asyncio.to_thread(build_digest)
+            digest = None if linked else await asyncio.to_thread(build_digest)
             app_id = os.environ.get('ANDROP_BUNDLE_ID') or 'local.androp.lyra'
 
             def progress(n):
+                check_binding()
                 engine.progress(session, n, total)
+
+            async def transfer(express, application):
+                if count == 1:
+                    await express.send(name.encode(), data, application, stage, mime, progress)
+                else:
+                    await express.send_batch(batch, application, stage, progress)
 
             candidate = target
             for attempt in range(2):
@@ -191,6 +212,27 @@ async def send_selected(engine, session, target, paths, translate):
                 phase = 'connecting'
                 if not attempt:
                     engine.update(session, 'connecting', total=total, count=count, name=name)
+                if linked:
+                    try:
+                        with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
+                            check_active()
+                            sock.connect((candidate.host, candidate.port))
+                            async with account_channel(sock, binding, label, candidate,
+                                                       stage, check_binding) as express:
+                                await transfer(express, _APP.decode())
+                        break
+                    except (ValueError, KeyError, TypeError, OSError) as error:
+                        # Only retry setup. An invitation may already be visible
+                        # even if the first write or its acknowledgement fails.
+                        if (not before_invitation or isinstance(error, ProtocolError)
+                                and str(error) in ('expired', 'file_limit', 'not_accepted')):
+                            raise
+                        check_active()
+                        linked = session['xiaomi_account'] = False
+                        phase = 'connecting'
+                        engine.update(session, 'connecting', xiaomi_guest_fallback=True)
+                        digest = await asyncio.to_thread(build_digest)
+                # Always open a new guest transport, pinned to this observation.
                 with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
                     check_active()
                     try:
@@ -198,11 +240,7 @@ async def send_selected(engine, session, target, paths, translate):
                         channel = Session(Control(sock))
                         await channel.negotiate(candidate.medium, stage)
                         await channel.open_service(app_id, digest, stage)
-                        express = Express(channel)
-                        if count == 1:
-                            await express.send(name.encode(), data, app_id, stage, mime, progress)
-                        else:
-                            await express.send_batch(batch, app_id, stage, progress)
+                        await transfer(Express(channel), app_id)
                         break
                     except OSError as error:
                         if attempt or not group or not before_invitation or not route_failure(error):

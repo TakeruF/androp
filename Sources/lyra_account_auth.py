@@ -149,6 +149,14 @@ class Peer:
         return _current(self._issuer, self._local, self._leaf)
 
     @_guard
+    def verify_share_proof(self, raw: bytes) -> None:
+        """Proof inside this peer's already authenticated connection."""
+        proof = fields(raw)
+        _require(self._valid() and proof.keys() == {1, 2}
+                 and type(proof[1]) is bytes and len(proof[1]) == 32)
+        self._leaf.public_key().verify(proof[2], proof[1], _SIGNATURE)
+
+    @_guard
     def verify_device_credential(self, raw: bytes) -> None:
         """Additional binding inside the authenticated Networking channel only."""
         _require(self._valid())
@@ -171,6 +179,12 @@ class _Account:
     @property
     def short_id(self):
         return self.full_id[:8]
+
+    @_guard
+    def share_proof(self) -> bytes:
+        _require(_current(self._issuer, self._leaf))
+        challenge = secrets.token_bytes(32)
+        return pb((1, challenge), (2, self._key.sign(challenge, _SIGNATURE)))
 
     @_guard
     def device_credential(self) -> bytes:

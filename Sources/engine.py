@@ -1141,6 +1141,11 @@ class Engine:
                 s=self.session;self.notify('cancel',s.get('central'));self.update(s,'failed',detail=transfer_error_detail(e,receiving=s.get('direction')=='receive'));await self.reset(s)
             else:emit('error',detail=str(e))
     async def _stop_bound_lyra(self):
+        sends = [s['task'] for s in self.outgoing.values() if s.get('xiaomi_account')]
+        for task in sends:
+            task.cancel()
+        if sends:
+            await asyncio.gather(*sends, return_exceptions=True)
         listener = self.lyra_listener
         if listener and self.linked_listener is listener:
             listener.cancel()
