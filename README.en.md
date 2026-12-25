@@ -8,6 +8,8 @@
 > **Xiaomi Share is available in 1.4.0.** Compatibility varies by model and network. Some devices may not appear or may fail to transfer files. See the [compatibility table](docs/compatibility.en.md).
 >
 > On **HarmonyOS 4.2 and earlier**, users have also reported that their phone and Mac cannot find each other through Huawei Share. [See device test results](docs/testing.en.md)
+>
+> **Help bring anDrop to more devices!** I’m looking for contributors to add support for phones and tablets beyond Xiaomi, OPPO, and HarmonyOS devices. If you’d like to help analyze sharing protocols, write code, or test transfers on your device, please email [me@takeruf.com](mailto:me@takeruf.com).
 
 [<img src="https://raw.githubusercontent.com/machiav3lli/oandbackupx/main/badge_github.png" alt="Get it on GitHub" height="60">](https://github.com/TakeruF/androp/releases/latest)
 
