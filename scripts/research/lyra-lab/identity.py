@@ -140,9 +140,12 @@ def _endpoint(value, origin, paths=None):
 
 
 def _login_response(obj, *, initial=False):
+    if not initial and type(obj.get('code')) is int and obj['code'] == 70036:
+        raise IdentityError('qr_login_failed')
     if not initial or 'code' in obj:
         _success(obj)
     _check(obj.get('sid', 'miconnect') == 'miconnect'
+           and type(obj.get('securityStatus', 0)) is int and obj.get('securityStatus', 0) == 0
            and obj.get('result', 'ok') == 'ok' and obj.get('success', True) is True
            and obj.get('approved', True) is True and not obj.get('error') and not obj.get('denied')
            and not any(obj.get(k) for k in ('notificationUrl', 'captchaUrl', 'verifyUrl', 'verificationUrl')),
@@ -286,6 +289,18 @@ async def _exchange(client, exchange, *, beta=False):
     raise IdentityError('callback_failed')
 
 
+def _signed_callback(exchange, nonce, security):
+    """Bind the Xiaomi STS request to this approval, preserving the original query bytes."""
+    _check(str(exchange.origin()) == _LOGIN_STS and exchange.raw_path == '/sts', 'unapproved_endpoint')
+    # Xiaomi returns a decimal integer. Never round a 19-digit nonce through a float.
+    _check(type(nonce) in (int, str) and re.fullmatch(r'0|-?[1-9][0-9]{0,18}', str(nonce))
+           and -(1 << 63) <= int(nonce) < (1 << 63))
+    # miconnect STS specifies a SHA-1 digest over the exact approved fields.
+    signature = _b64(hashlib.sha1(f'nonce={nonce}&{security}'.encode('ascii')).digest())
+    separator = '&' if exchange.raw_query_string else '?'
+    return _endpoint(str(exchange) + separator + urlencode({'clientSign': signature}), _LOGIN_STS, {'/sts'})
+
+
 async def _sign_in(client, show_qr, *, beta=False, on_approved=None, deadline=None):
     started = datetime.now(timezone.utc)
     if beta:
@@ -341,7 +356,10 @@ async def _sign_in(client, show_qr, *, beta=False, on_approved=None, deadline=No
             # locally, including image download, pipe writes and validation.
             lifetime = min(lifetime, math.ceil(deadline.remaining()))
         try:
-            answer = await show_qr(image, lifetime)
+            # The account beta stages the validated image until this exact
+            # poll has been sent. The standalone Lab keeps its display API.
+            answer = (await show_qr(image, lifetime, poll_url=poll_url) if beta
+                      else await show_qr(image, lifetime))
         except Exception as exc:
             if beta and isinstance(exc, TimeoutError):
                 raise TimeoutError from None
@@ -373,7 +391,12 @@ async def _sign_in(client, show_qr, *, beta=False, on_approved=None, deadline=No
     exchange = _endpoint(_text(approved, 'location'), origin, _STS_PATHS if beta else None)
     _check(exchange.raw_path == callback.raw_path, 'unapproved_endpoint')
     if beta:
-        _check(_query_fields(callback).items() <= _query_fields(exchange).items(), 'unapproved_endpoint')
+        fields = _query_fields(exchange)
+        _check(_query_fields(callback).items() <= fields.items(), 'unapproved_endpoint')
+        if origin == _LOGIN_STS:
+            _check(not any(key.lower() == 'clientsign' for key in fields), 'unapproved_endpoint')
+            if 'nonce' in approved:
+                exchange = _signed_callback(exchange, approved['nonce'], security)
         # A poll can complete on the same loop turn as its timeout. Commit
         # only a fully verified, in-time approval, before any STS request.
         deadline.remaining()

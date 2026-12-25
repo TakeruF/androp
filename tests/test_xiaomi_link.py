@@ -123,6 +123,7 @@ class BetaService(MockService):
         self.sent_headers = CIMultiDict()
         self.cookie_jar = None
         self.delays = {}
+        self.expected_exchange = None
 
     async def reply(self, url, response):
         # The request has already been accepted. Delay only the response.
@@ -134,6 +135,7 @@ class BetaService(MockService):
     async def client(self, **options):
         async with super().client(**options):
             self.headers = CIMultiDict(options['headers'])
+            self.request_class = options.get('request_class')
             self.cookie_jar = lab.aiohttp.CookieJar()
             yield self
 
@@ -156,6 +158,8 @@ class BetaService(MockService):
         if str(url) in (self.image_url, self.poll_url):
             self.test.assertEqual(method, 'GET')
             self.check_request(url, options)
+            if self.request_class:
+                self.request_class.sent(method, lab.URL(url, encoded=True))
             if str(url) == self.poll_url and self.invalid == 'http':
                 raise ConnectionRefusedError(MARKER)
             if str(url) == self.poll_url and self.invalid == 'timeout':
@@ -185,7 +189,7 @@ class BetaService(MockService):
     @asynccontextmanager
     async def get(self, url, **options):
         self.check_request(url, options)
-        self.test.assertEqual(str(url), self.approved['location'])
+        self.test.assertEqual(str(url), self.expected_exchange or self.approved['location'])
         response = Response(status=self.status)
         if self.redirect:
             response.headers['Location'] = self.redirect
@@ -196,6 +200,42 @@ class BetaService(MockService):
 
 
 class XiaomiLinkTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_poll_must_dispatch_before_display_and_keeps_the_session_cookie(self):
+        http = lab.aiohttp
+        poll = lab.URL(LOGIN_POLL, encoded=True)
+
+        async def attempt(client, stage, *, deadline, **kwargs):
+            client.cookie_jar.update_cookies_from_headers(
+                ['deviceId=synthetic; Domain=.account.xiaomi.com; Path=/; Secure'],
+                lab.URL(lab.ACCOUNT + '/pass/serviceLogin'))
+            await stage(png(), 120, poll_url=poll)
+            self.assertEqual(order, [])
+            with patch.object(client.connector, 'connect', AsyncMock(return_value=MagicMock())):
+                await lab._request(client, poll, beta=True)
+
+        async def send(request, connection):
+            self.assertEqual(request.url, poll)
+            self.assertIn('deviceId=synthetic', request.headers['Cookie'])
+            self.assertEqual(order, [])
+            if fail:
+                raise http.ClientOSError(MARKER)
+            order.append('dispatched')
+            return response
+
+        async def start(connection):
+            order.append('waiting')
+            raise http.ServerDisconnectedError(MARKER)
+
+        for fail in (True, False):
+            order = []
+            response = MagicMock()
+            response.start = start
+            with (self.subTest(fail=fail), patch.object(lab, '_sign_in', attempt),
+                  patch.object(http.ClientRequest, 'send', send),
+                  self.assertRaisesRegex(lab.IdentityError, '^https_failed$')):
+                await link._link(lambda **event: order.append(event['event']))
+            self.assertEqual(order, [] if fail else ['dispatched', 'qr', 'waiting'])
+
     async def test_beta_session_does_not_replay_get_after_disconnect(self):
         # Exercise aiohttp's own retry loop. Never resolve or connect to a host.
         http = lab.aiohttp
@@ -271,7 +311,8 @@ class XiaomiLinkTests(unittest.TestCase):
                     progress.append('approved')
                 self.assertEqual(names, progress + ['failed'])
                 self.assertEqual(set(events[-1]), {'event', 'reason'})
-                self.assertIn(events[-1]['reason'], {'invalid', 'expired', 'denied', 'network', 'timeout', 'unavailable'})
+                self.assertIn(events[-1]['reason'], {'invalid', 'expired', 'denied', 'qrLoginFailed',
+                                                     'network', 'timeout', 'unavailable'})
             # The validated poll is request four. Notify the host before STS.
             self.assertEqual(approvals, [4] if 'approved' in names else [])
             if 'approved' in names:
@@ -427,6 +468,39 @@ class XiaomiLinkTests(unittest.TestCase):
         self.server.anonymous_start()
         self.record()
         self.assertEqual(self.server.requests, ANONYMOUS_REQUESTS)
+
+    def test_qr_70036_is_distinct_and_terminal_only_during_sign_in(self):
+        self.server.anonymous_start()
+        error = dict(code=70036, desc=MARKER)
+        for stage, count in ((self.server.challenge, 2), (self.server.approved, 4)):
+            with patch.dict(stage, error, clear=True):
+                self.assert_anonymous_failure(count, 'qrLoginFailed')
+        for endpoint, count in ((ISSUER, 6), (LEAF, 7)):
+            with self.certificate_reply(endpoint, lambda raw: Response(error)):
+                self.assert_anonymous_failure(count, 'invalid')
+
+    def test_sts_signature_preserves_opaque_ticket_and_exact_nonce(self):
+        self.server.anonymous_start()
+        for nonce, signature in ((9223372036854775807, '5SbjaoeZwbT03NdTfr0a16Cpov8%3D'),
+                                 ('-9223372036854775808', 'FcZA%2FjolL%2BDR0K47wBAOVkm6z1M%3D')):
+            self.server.requests.clear()
+            self.server.approved['nonce'] = nonce
+            self.server.expected_exchange = ANONYMOUS_REQUESTS[4] + '&clientSign=' + signature
+            self.record()
+            self.assertEqual(self.server.requests, ANONYMOUS_REQUESTS[:4] +
+                             [self.server.expected_exchange, ISSUER, LEAF])
+
+    def test_invalid_or_ambiguous_sts_challenge_stops_before_approval(self):
+        self.server.anonymous_start()
+        for nonce in (None, True, 1.5, '0003', '1.0', '1 ', '1&sid=other', 1 << 63, -(1 << 63) - 1):
+            with self.subTest(nonce=nonce), patch.dict(self.server.approved, nonce=nonce):
+                self.assert_anonymous_failure(4, 'invalid')
+        for key in ('clientSign', 'ClientSign'):
+            with patch.dict(self.server.approved, nonce=1, location=ANONYMOUS_REQUESTS[4] + '&' + key + '=x'):
+                self.assert_anonymous_failure(4, 'invalid')
+        for status in (16, False, '0'):
+            with patch.dict(self.server.approved, securityStatus=status):
+                self.assert_anonymous_failure(4, 'denied')
 
     def assert_anonymous_failure(self, count, reason):
         self.server.requests.clear()

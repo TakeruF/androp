@@ -4246,8 +4246,8 @@ if CommandLine.arguments.dropFirst().contains(where: { $0 == "--beta-offline-che
 if CommandLine.arguments.dropFirst().elementsEqual(["--beta-offline-check"]) {
     precondition(Bundle.main.bundleIdentifier == "com.takeruf.anDrop.beta")
     #if XIAOMI_ACCOUNT_BETA
-    precondition(applicationVersion == "1.4.0-xiaomi-account-beta.4")
-    precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "14035")
+    precondition(applicationVersion == "1.4.0-xiaomi-account-beta.5")
+    precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "14045")
     #else
     precondition(applicationVersion == "1.4.0-xiaomi-beta.2")
     precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "14031")

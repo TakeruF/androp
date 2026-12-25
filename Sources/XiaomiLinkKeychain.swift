@@ -182,7 +182,7 @@ nonisolated struct XiaomiEngineTrust: Sendable {
 
     static func isAccountEdition(bundleID: String?, version: String?, build: String?) -> Bool {
         bundleID == XiaomiLinkKeychainScope.bundleID &&
-        version == "1.4.0-xiaomi-account-beta.4" && build == "14035"
+        version == "1.4.0-xiaomi-account-beta.5" && build == "14045"
     }
 
     static var bundledURL: URL? {

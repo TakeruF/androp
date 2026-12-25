@@ -1025,6 +1025,17 @@ import Testing
                                      failure: afterQR ? .denied : .qrRequestFailed)
     }
 
+    @Test func qrLoginFailureOnlyAppliesBeforeApproval() async throws {
+        let failure = failedLine(.qrLoginFailed)
+        let qr = try qrLine(png())
+        try await expectFreshConsent(failure, failure: .qrLoginFailed)
+        try await expectFreshConsent(qr + failure, failure: .qrLoginFailed)
+        try await expectFreshConsent(qr + approvedLine + failure, failure: .invalid,
+                                     registrationMayExist: true)
+        var check = XiaomiAccountReply(.check(try fixture()))
+        #expect(throws: XiaomiLinkFailure.invalid) { try check.receive(failure) { _, _ in } }
+    }
+
     @Test(arguments: [XiaomiLinkFailure.timeout, .qrExpired, .registrationTimeout])
     func linkTimeoutDependsOnProgressAndRequiresNewConsent(expected: XiaomiLinkFailure) async throws {
         var progress = Data()

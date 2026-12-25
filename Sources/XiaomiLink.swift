@@ -11,7 +11,7 @@ import SwiftUI
 
 nonisolated enum XiaomiLinkFailure: String, Error {
     case invalid, expired, denied, network, timeout, unavailable, keychain, cancelled
-    case locked, keychainLocked, changed, qrRequestFailed, qrExpired, approvalUnknown, registrationTimeout
+    case locked, keychainLocked, changed, qrRequestFailed, qrLoginFailed, qrExpired, approvalUnknown, registrationTimeout
 
     @MainActor var message: String {
         switch self {
@@ -19,6 +19,8 @@ nonisolated enum XiaomiLinkFailure: String, Error {
         case .expired: L("Registration expired.", "注册已过期。")
         case .qrRequestFailed: L("Couldn’t get the Xiaomi Account sign-in QR code. Click “Link Xiaomi Account…” to try again.",
                                  "小米账号登录二维码请求失败。请点击“关联小米账号…”重试。")
+        case .qrLoginFailed: L("Xiaomi couldn’t complete QR sign-in (70036). Click “Link Xiaomi Account…” for a new code and scan it in Xiaomi Account on your phone.",
+                               "小米账号扫码登录失败（70036）。请点击“关联小米账号…”获取新二维码，用手机「小米账号」中的扫一扫重试。")
         case .qrExpired: L("QR approval timed out. Click “Link Xiaomi Account…” to get a new code.",
                            "二维码授权超时。请点击“关联小米账号…”获取新二维码。")
         case .approvalUnknown: L("Time ran out before anDrop could confirm whether you approved on your phone.",
@@ -175,6 +177,7 @@ enum XiaomiAccountRequest {
             guard object.count == 2, let reason = object["reason"] as? String,
                   let error = XiaomiLinkFailure(rawValue: reason),
                   [.invalid, .expired, .denied, .network, .timeout, .unavailable].contains(error)
+                    || (error == .qrLoginFailed && (phase == .fetching || phase == .waiting))
             else { throw XiaomiLinkFailure.invalid }
             if phase == .fetching && error == .denied { throw XiaomiLinkFailure.qrRequestFailed }
             if error == .timeout { throw timeoutFailure(reportedByHelper: true) }
@@ -1112,7 +1115,8 @@ struct XiaomiLinkSettings: View {
                 if let image = model.qr {
                     Image(decorative: image, scale: 1).interpolation(.none).resizable()
                         .frame(width: 220, height: 220).privacySensitive()
-                    Text(L("Scan and approve on your phone. Keep this code private.", "请用自己的手机扫码并确认，切勿分享二维码。"))
+                    Text(L("Scan in Xiaomi Account on your phone and approve sign-in. Keep this code private. If your phone shows 70036, cancel and request a new code.",
+                           "请用手机「小米账号」中的扫一扫扫码并确认登录，切勿分享二维码。若手机提示 70036，请取消后重新获取二维码。"))
                 }
             } else {
                 controls

@@ -156,15 +156,43 @@ async def _send_once(request, handler):
 async def _link(emit):
     sign_in = identity._BetaDeadline(identity._BETA_SIGN_IN_SECONDS)
     registration = None
+    pending = None
+    displayed = False
 
-    async def show_qr(image, seconds):
+    async def stage_qr(image, seconds, *, poll_url):
+        nonlocal pending
+        _require(pending is None and not displayed)
         _check_png(image)
-        png = identity._b64(image)
-        emit(event='qr', png=png, seconds=min(seconds, math.ceil(sign_in.remaining())))
+        pending = (poll_url, identity._b64(image), seconds)
+        sign_in.remaining()
+
+    class SignInRequest(aiohttp.ClientRequest):
+        async def send(self, conn):
+            # aiohttp's headers trace runs *before* the GET is written.
+            # send() returns after dispatch, before waiting for the long reply.
+            response = await super().send(conn)
+            try:
+                self.sent(self.method, self.url)
+            except BaseException:
+                response.close()
+                raise
+            return response
+
+        @staticmethod
+        def sent(method, url):
+            nonlocal pending, displayed
+            if pending is None:
+                return
+            expected, png, seconds = pending
+            _require(method == 'GET' and url == expected and not displayed)
+            pending = None
+            emit(event='qr', png=png, seconds=min(seconds, math.ceil(sign_in.remaining())))
+            displayed = True
+            sign_in.remaining()
 
     def approved():
         nonlocal registration
-        _require(registration is None)
+        _require(displayed and registration is None)
         sign_in.remaining()
         registration = identity._BetaDeadline(_REGISTRATION_SECONDS)
         deadline.reschedule(registration.end)
@@ -174,8 +202,8 @@ async def _link(emit):
     try:
         async with asyncio.timeout_at(sign_in.end) as deadline:
             async with aiohttp.ClientSession(headers=_HEADERS, trust_env=False, auto_decompress=False,
-                                             middlewares=(_send_once,)) as client:
-                credentials = await identity._sign_in(client, show_qr, beta=True, on_approved=approved,
+                                             request_class=SignInRequest, middlewares=(_send_once,)) as client:
+                credentials = await identity._sign_in(client, stage_qr, beta=True, on_approved=approved,
                                                       deadline=sign_in)
             try:
                 _require(registration is not None)
@@ -260,7 +288,7 @@ def main() -> int:
     except LinkError as exc:
         reason = str(exc)
     except identity.IdentityError as exc:
-        reason = {'not_approved': 'denied', 'https_failed': 'network',
+        reason = {'not_approved': 'denied', 'qr_login_failed': 'qrLoginFailed', 'https_failed': 'network',
                   'expired': 'expired', 'timed_out': 'timeout'}.get(str(exc), 'invalid')
     except TimeoutError:
         reason = 'timeout'
@@ -271,7 +299,7 @@ def main() -> int:
     except Exception:
         reason = 'unavailable'
     try:
-        if reason not in ('invalid', 'expired', 'denied', 'network', 'timeout', 'unavailable'):
+        if reason not in ('invalid', 'expired', 'denied', 'qrLoginFailed', 'network', 'timeout', 'unavailable'):
             reason = 'unavailable'
         _emit(event='failed', reason=reason)
     except Exception:

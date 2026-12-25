@@ -95,11 +95,11 @@ class XiaomiAccountBuildTests(unittest.TestCase):
         result = simulate(*ACCOUNT, ANDROP_SIGN_IDENTITY=signer, ANDROP_XIAOMI_ACCOUNT_PROFILE='/fake',
                           ANDROP_OUTPUT='/repo/build/xiaomi-account-beta/anDrop Beta.app')
         self.assertEqual(result.info['CFBundleIdentifier'], 'com.takeruf.anDrop.beta')
-        self.assertEqual(result.info['anDropDisplayVersion'], '1.4.0-xiaomi-account-beta.4')
+        self.assertEqual(result.info['anDropDisplayVersion'], '1.4.0-xiaomi-account-beta.5')
         for info in (result.info, result.share_info):
             self.assertEqual(info['CFBundleShortVersionString'], '1.4.0')
-            self.assertEqual(info['CFBundleVersion'], '14035')
-        self.assertEqual(str(result.final), '/repo/build/xiaomi-account-beta-4/anDrop Beta.app')
+            self.assertEqual(info['CFBundleVersion'], '14045')
+        self.assertEqual(str(result.final), '/repo/build/xiaomi-account-beta-5/anDrop Beta.app')
         result.prepare.assert_called_once_with('com.takeruf.anDrop.beta', signer, '/fake')
         result.prepare.return_value.embed.assert_called_once()
         result.prepare.return_value.verify.assert_called_once()

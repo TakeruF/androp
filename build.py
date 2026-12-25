@@ -31,7 +31,7 @@ if BETA:
   raise SystemExit('Choose one beta and build it on its own, with the complete engine.')
  VERSION='1.4.0'
  if XIAOMI_ACCOUNT_BETA:
-  BUILD, BETA_DIR, BETA_SUFFIX='14035','xiaomi-account-beta-4','-xiaomi-account-beta.4'
+  BUILD, BETA_DIR, BETA_SUFFIX='14045','xiaomi-account-beta-5','-xiaomi-account-beta.5'
   research=ROOT/'scripts/research'
   account_license=research/'lyra-lab/LICENSE.hyperclix.txt'
   account_helpers=[research/'xiaomi-beta'/f'{module}.py' for module in ('xiaomi_link',*XIAOMI_ACCOUNT_MODULES)]

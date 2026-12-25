@@ -166,8 +166,8 @@ nonisolated struct XiaomiLinkKeychainTests {
 
     @Test func onlyTheAccountEditionCanLaunchTheLinkedEngine() {
         let id = "com.takeruf.anDrop.beta"
-        let version = "1.4.0-xiaomi-account-beta.4", build = "14035"
-        let oldVersion = "1.4.0-xiaomi-account-beta.3", oldBuild = "14034"
+        let version = "1.4.0-xiaomi-account-beta.5", build = "14045"
+        let oldVersion = "1.4.0-xiaomi-account-beta.4", oldBuild = "14035"
         #expect(XiaomiEngineTrust.isAccountEdition(bundleID: id, version: version, build: build))
         #expect(!XiaomiEngineTrust.isAccountEdition(bundleID: "com.takeruf.anDrop", version: version, build: build))
         #expect(!XiaomiEngineTrust.isAccountEdition(bundleID: id, version: oldVersion, build: oldBuild))
