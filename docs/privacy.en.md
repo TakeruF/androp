@@ -1,10 +1,12 @@
 # anDrop Privacy Policy
 
-Last updated: December 22, 2026
+Last updated: December 24, 2026
 
 anDrop is developed and provided by **TakeruF**. This policy covers the macOS app and its Finder Share extension, including the GitHub distribution and any Mac App Store distribution. Their update mechanisms differ as described below.
 
 ## Files and nearby devices
+
+When the sender provides them, the confirmation window can show file names, sizes and a thumbnail of the first image. When you send images via OPPO Share or a compatible service, the selected device can request a thumbnail of the first image before accepting the transfer (up to 256 pixels on the longest side and 32 KiB). Previewing it does not require downloading the original.
 
 anDrop uses Bluetooth to discover compatible nearby devices and your local network to send and receive files. File contents and transfer metadata, including file names and sizes, are exchanged with the other device involved in the transfer. File transfers do not pass through a developer-operated server, and anDrop does not automatically upload your files to TakeruF.
 
@@ -27,6 +29,8 @@ anDrop keeps a bounded recent diagnostic log and failure snapshots on your Mac t
 Developer Mode has a separate, opt-in discovery and transfer log. Recording stops after 10 minutes or when Settings closes. During normal recording, the latest 500 events stay in memory until you clear them, start another recording, disable Developer Mode or quit. You can opt in to seeing device names and Bluetooth UUIDs on this Mac before starting. Exported text uses session numbers and omits names, device identifiers and raw payloads. It can include device type, manufacturer, signal strength, protocol flags, byte counts, timing and errors. You choose where to save the file. Nothing is sent automatically.
 
 **Enable All Diagnostics** starts a new recording and includes nearby device names and Bluetooth UUIDs in reports, including identifiers of devices outside the selected transfer. The screen shows the most recent 500 events. The attachment includes all recorded events up to preview time, transfer stages, Mac and radio status, and any saved context for the selected failure. Recording stops after 10 minutes, 10,000 events or when Settings closes. The last 20 failure logs and 10 generated reports can remain on this Mac after you clear the on-screen log. Turn off this option to return to standard reports. Review the attachment before sending.
+
+**Enable All Diagnostics** turns on **Record raw control data** by default. You can turn it off. Switching replaces the current recording, so save any report you need first. Its ZIP contains JSON that may include nearby device names and identifiers, IP addresses, ports, file names and sizes, selected Bluetooth advertisement and control fields, stack frames and network interface details. File contents and recognized passwords, keys and authentication tokens are excluded. Review the preview before sending manually. Recording stops after ten minutes, at the event limit, at approximately 4 MiB of control records or when Settings closes. Starting a compatibility test may send discovery messages on the LAN. Verify the phone’s Wi-Fi address before allowing a response.
 
 Diagnostics are not automatically sent. If you choose to report a problem, anDrop prepares an email draft with a report attached. You can review, edit or cancel it before sending. If you send it to **support@takeruf.com**, TakeruF receives your email address, message and attachments, including anything you add yourself. Do not include files or information you do not want to share. Your email provider also processes the message under its own terms.
 

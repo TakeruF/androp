@@ -10,6 +10,14 @@ Introduced in development1.0.1/10006 and first publicly released with 1.1.0. Fai
 
 With **Enable All Diagnostics** on, the same JSON file includes a `developer` section. `trace` holds the current recording, including captured device names and Bluetooth UUIDs, with relative times. `devices` lists the observed identities. `stages` uses recorded events for the selected transfer. `environment` covers the Mac, engine, advertising, Bluetooth and Wi-Fi power state. When available, `failure` includes the environment at failure, up to 150 events through the failure and the next 50 events within 10 seconds. Stopping early or previewing immediately may shorten that window. The timeline covers application events and excludes raw packets and file contents.
 
+In Settings → Developer, turn on Developer Mode and Enable All Diagnostics. Expand Compatibility tests and select your phone brand. Use the same trusted Wi-Fi network and temporarily allow receiving from Everyone. Verify the phone’s IP in its Wi-Fi settings before confirming. Restore the previous receiving scope when done.
+
+- **vivo / iQOO** Select Listen for phone, share a small file from vivo Share, verify the address and choose Allow once. Select the Mac on the phone and approve the file on the Mac. For the reverse test, leave the phone’s send screen, keep sharing visible and use Find phone → Request connection. The test ends at the phone’s reply. It does not pair or upload files.
+- **HONOR** Test discovery and the initial authentication request from the phone, or search from the Mac. Pairing and file transfers are unavailable on this path.
+- **Other** Leave Settings open and use the existing share menu. Use Mark action for phone prompts and decisions. Stop recording and use Preview Report to review the JSON in the ZIP.
+
+**Enable All Diagnostics** turns on **Record raw control data** by default. You can turn it off. Switching replaces the current recording, so save any report you need first. Its ZIP contains JSON that may include nearby device names and identifiers, IP addresses, ports, file names and sizes, selected Bluetooth advertisement and control fields, stack frames and network interface details. File contents and recognized passwords, keys and authentication tokens are excluded. Review the preview before sending manually. Recording stops after ten minutes, at the event limit, at approximately 4 MiB of control records or when Settings closes. Starting a compatibility test may send discovery messages on the LAN. Verify the phone’s Wi-Fi address before allowing a response.
+
 ### Standard fields
 
 - appVersion/macOS/architecture describe the app and Mac at export.

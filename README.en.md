@@ -98,11 +98,15 @@ Select a pane below to see a screenshot with sample data.
 
 To trace a problem, enable **Developer Mode**, optionally select **Show device names and Bluetooth UUIDs locally**, then click **Start Recording**. Open the recipient picker to observe discovery, or reproduce an incoming transfer. Click **Stop** and **Export Redacted Log…** to save the timeline. The log covers events visible to anDrop. P, C and T identify peripherals, centrals and transfers within the session. Hex values show known markers and flags. They do not represent a full radio capture.
 
-For a full report, select **Developer → Enable All Diagnostics** before reproducing the issue. This starts a new recording. **Preview Report & Email…** shows the recorded stages, devices, environment and complete JSON attachment. It includes nearby device names and Bluetooth UUIDs. Review the file before sending the draft. The separate **Export Redacted Log…** action still removes names and device IDs.
+For a full report, select **Developer → Enable All Diagnostics** before reproducing the issue. This includes raw control data by default. You can turn it off. Detailed reports are ZIP files and may include IP addresses and file names. **Preview Report…** shows the recorded stages, devices, environment and full JSON report. It includes nearby device names and Bluetooth UUIDs. Review the file before sending the draft. The separate **Export Redacted Log…** action still removes names and device IDs.
+
+See [Diagnostics](docs/diagnostics.en.md) for detailed recording and vivo and HONOR compatibility tests.
 
 **Automatically import pictures and videos to Photos** is off by default. Once enabled and authorized, anDrop removes successfully imported pictures, videos and Live Photos from the save folder. They remain in Photos. Other files and unsuccessful imports stay in the save folder.
 
 ## Receive scope and trusted devices
+
+When the sender provides them, the confirmation window can show file names, sizes and a thumbnail of the first image. When you send images via OPPO Share or a compatible service, the selected device can request a thumbnail of the first image before accepting the transfer (up to 256 pixels on the longest side and 32 KiB). Previewing it does not require downloading the original.
 
 Choose **Trusted Devices Only** or **Everyone** in the menu bar or Settings → Transfers. **Automatically accept from trusted devices** is on by default in both modes. Turn it off in Settings to approve each transfer. Untrusted devices always require approval in Everyone mode.
 
