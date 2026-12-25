@@ -302,7 +302,7 @@ final class DiagnosticsStore {
             "lan_" + family + "_" + $0
         }
     })
-    static let codes: Set<String> = ["oshare_gatt_mismatch", "oshare_gatt_ready", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_idle_timeout", "send_status_early", "send_status_invalid_type", "send_status_wrong_task", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"]
+    static let codes: Set<String> = ["oshare_gatt_mismatch", "oshare_gatt_ready", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_route_wait", "receive_route_expired", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_idle_timeout", "send_status_early", "send_status_invalid_type", "send_status_wrong_task", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"]
     /// Native Huawei UDP transport phases. Each value is a fixed token chosen by
     /// the transport itself, never a host, interface or OS message.
     static let transportPhases: Set<String> = ["transport_enumerate", "transport_interface", "transport_socket", "transport_broadcast", "transport_interface_bind", "transport_bind", "transport_multicast_join", "transport_multicast_interface", "transport_nonblocking", "transport_receive", "transport_send", "transport_send_partial", "transport_payload", "transport_target", "transport_unavailable"]
@@ -379,16 +379,18 @@ final class DiagnosticsStore {
             }
             return result
         }()
+        let routeEvent = event == "diagnostic" && value["phase"] as? String == "connect"
+            && ["receive_connect_interrupted", "receive_route_wait", "receive_route_expired"].contains(value["detail"] as? String ?? "")
         var entry = Event(time: now.ISO8601Format(), event: event,
                      transfer: transferID(value["transfer_id"] as? String ?? value["id"] as? String),
                      direction: allowed("direction", ["send", "receive"]), state: allowed("state", states),
                      code: allowed("detail", codes), phase: allowed("phase", phases),
                      errorType: rawType.map { errorTypes.contains($0) ? $0 : "OtherError" },
                      errno: integer(value["errno"], in: -65535...65535),
-                     connectionIssue: ["receive_connect_interrupted", "receive_failed"].contains(value["detail"] as? String ?? "") && value["phase"] as? String == "connect"
+                     connectionIssue: ["receive_connect_interrupted", "receive_route_wait", "receive_failed"].contains(value["detail"] as? String ?? "") && value["phase"] as? String == "connect"
                         ? allowed("connection_issue", ["local_address_family_mismatch", "multiple_socket_errors", "interface_unavailable", "errno_unavailable"]) : nil,
-                     networkMode: value["detail"] as? String == "receive_network_offer" ? allowed("mode", ["lan", "direct"]) : nil,
-                     attempt: value["detail"] as? String == "receive_connect_attempt" ? (value["attempt"] as? Int).flatMap { (1...4).contains($0) ? $0 : nil } : nil,
+                     networkMode: routeEvent || value["detail"] as? String == "receive_network_offer" ? allowed("mode", ["lan", "direct"]) : nil,
+                     attempt: routeEvent || value["detail"] as? String == "receive_connect_attempt" ? integer(value["attempt"], in: 1...4) : nil,
                      previewIssue: isHuaweiReceive ? allowed("preview_issue", ["field_layout", "name_size", "thumbnail_size", "metadata_size", "repeated_preview"]) : nil,
                      previewFields: previewFields,
                      receiveModule: isHuaweiReceive ? allowed("receive_module", ["channels", "batch", "transfer", "auth", "offer", "runtime"]) : nil,
@@ -457,7 +459,7 @@ final class DiagnosticsStore {
             switch code {
             case "huawei_transport_failed":
                 entry.failureKind = FailureKind.transport(entry.errno)
-            case "lan_trace", "receive_connect_interrupted", "receive_udp_probe_unavailable",
+            case "lan_trace", "receive_connect_interrupted", "receive_route_wait", "receive_udp_probe_unavailable",
                  "receive_udp_probe_result", "receive_failed", "send_failed", "huawei_send_failed",
                  "huawei_receive_failed", "huawei_identity_unavailable", "huawei_runtime_stopped", "huawei_incoming_rejected":
                 if let kind = value["failure_kind"] as? String {

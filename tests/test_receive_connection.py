@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import ClientConnectorError, ClientConnectorSSLError, WSServerHandshakeError
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
-from engine import Engine, TransferError, connect_receive_channel, connection_error_fields, transfer_error_detail, control_message, LANTrace, archive_issue
+from engine import Engine, TransferError, connect_receive_route, connect_receive_channel, connection_error_fields, transfer_error_detail, control_message, LANTrace, archive_issue
 from aiohttp import WSMessage, WSMsgType
 
 class ReceiveConnectionTests(unittest.IsolatedAsyncioTestCase):
@@ -196,6 +196,33 @@ class ReceiveConnectionTests(unittest.IsolatedAsyncioTestCase):
             operation=AsyncMock(side_effect=error)
             with self.assertRaises(type(error)):await connect_receive_channel(operation,Mock())
             self.assertEqual(operation.await_count,1)
+
+    async def test_oppo_grace_expires_once_and_preserves_error(self):
+        session=dict(brand='OPPO',route_mode='lan')
+        error=ClientConnectorError(None,ConnectionRefusedError('private'))
+        diagnostic=Mock()
+        with patch('engine.asyncio.sleep',new_callable=AsyncMock) as sleep:
+            for _ in range(2):
+                with self.assertRaises(ClientConnectorError) as result:
+                    await connect_receive_route(session,AsyncMock(side_effect=error),diagnostic)
+                self.assertIs(result.exception,error)
+            sleep.assert_awaited_once_with(4)
+        self.assertEqual([c.args[0] for c in diagnostic.call_args_list if c.args[0].startswith('receive_route')],
+                         ['receive_route_wait','receive_route_expired'])
+        self.assertNotIn('private',str(diagnostic.call_args_list))
+
+    async def test_route_grace_scope_and_cancellation(self):
+        with patch('engine.asyncio.sleep',new_callable=AsyncMock) as sleep:
+            for brand,mode,error in [('OPPO','direct',TimeoutError()),('vivo','lan',TimeoutError()),
+                                     ('OPPO','lan',PermissionError(errno.EACCES,'denied')),
+                                     ('OPPO','lan',ssl.SSLError()),('OPPO','lan',WSServerHandshakeError(None,()))]:
+                with self.assertRaises(type(error)):
+                    await connect_receive_route(dict(brand=brand,route_mode=mode),AsyncMock(side_effect=error),Mock())
+            sleep.assert_not_awaited()
+            sleep.side_effect=asyncio.CancelledError
+            with self.assertRaises(asyncio.CancelledError):
+                await connect_receive_route(dict(brand='OPPO',route_mode='lan'),AsyncMock(side_effect=TimeoutError()),Mock())
+            sleep.assert_awaited_once()
 
     async def test_active_receiver_is_not_expired_by_offer_timer(self):
         engine=Engine();session={'id':'test','state':'connecting','task':object()};engine.session=session

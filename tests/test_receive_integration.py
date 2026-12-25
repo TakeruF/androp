@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from engine import Engine,wire,parse_wire,sender_identifier,Keys
 
 class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,
+    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,late_direct=False,same_port=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,
                        version_index=1,numbered_entries=False,vivo_union=False,trial_pin=None,wrong_receipt=False,
                        http_failure=None,oshare=None):
         files=files or {'日本語.txt':b'synthetic file\n','empty.bin':b''}
@@ -103,6 +103,8 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async def connect(client,*args,**kwargs):
                 nonlocal connect_attempts
                 connect_attempts+=1
+                if late_direct and connect_attempts==1:
+                    raise ClientConnectorError(None,ConnectionRefusedError('no errno'))
                 if connect_attempts==1:raise ClientConnectorError(None,OSError('synthetic socket failure'))
                 return await original_connect(client,*args,**kwargs)
             def observe(event,**values):
@@ -112,7 +114,7 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     asyncio.current_task().cancel()
             try:
                 with patch('engine.emit',side_effect=observe),\
-                     patch.object(ClientSession,'ws_connect',connect) if unknown_connect_failure else contextlib.nullcontext():
+                     patch.object(ClientSession,'ws_connect',connect) if unknown_connect_failure or late_direct else contextlib.nullcontext():
                     if oshare:
                         # Start at the ordinary 8881 GATT handoff, using no
                         # trust record or preexisting network session.
@@ -151,9 +153,11 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             if udp_conflict:occupied.bind(('127.0.0.1',port+1))
                             with patch('engine.local_endpoint',return_value='127.0.0.1'),patch('engine.direct_local_address',side_effect=lambda h:'127.0.0.1' if h=='127.0.0.1' else None),patch('engine.private_ipv4',return_value=True):
                                 if replace_route:
-                                    await engine.replace_receive_route(session,'127.0.0.1',stale_port,False)
+                                    if late_direct:session['brand']='OPPO'
+                                    await engine.replace_receive_route(session,'127.0.0.1',port if same_port else stale_port,late_direct)
+                                    expected='receive_route_wait' if late_direct else 'receive_connect_interrupted'
                                     for _ in range(900):
-                                        if any(e.get('detail')=='receive_connect_interrupted' for e in events):break
+                                        if any(e.get('detail')==expected for e in events):break
                                         await asyncio.sleep(.01)
                                     else:self.fail('Old listener did not refuse the connection')
                                 payload={'ssid':'synthetic','ip':session['keys'].encrypt('192.168.49.1'),'port':session['keys'].encrypt(str(port))}
@@ -256,6 +260,19 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
         events=await self.transfer(delayed_close=True)
         self.assertEqual(sum(e.get('state')=='complete' for e in events),1)
         self.assertFalse(any(e.get('state')=='failed' for e in events))
+    async def test_oppo_late_direct_offer_after_terminal_lan_error(self):
+        events=await self.transfer(replace_route=True,late_direct=True)
+        self.assertEqual([e['mode'] for e in events if e.get('detail')=='receive_network_offer'],['lan','direct'])
+        wait,=[e for e in events if e.get('detail')=='receive_route_wait']
+        self.assertEqual((wait['attempt'],wait['connection_issue']),(1,'errno_unavailable'))
+        self.assertEqual([e['transfer_id'] for e in events if e.get('detail')=='receive_download_start'],[wait['transfer_id']])
+        self.assertFalse(any(e.get('detail') in ('receive_failed','receive_route_expired') for e in events))
+
+    async def test_oppo_direct_mode_change_with_same_endpoint(self):
+        events=await self.transfer(replace_route=True,late_direct=True,same_port=True)
+        self.assertEqual([e['mode'] for e in events if e.get('detail')=='receive_network_offer'],['lan','direct'])
+        self.assertEqual(sum(e.get('detail')=='receive_download_start' for e in events),1)
+
     async def test_unknown_connection_error_recovers_before_one_download(self):
         events=await self.transfer(unknown_connect_failure=True)
         self.assertEqual([e['attempt'] for e in events if e.get('detail')=='receive_connect_attempt'],[1,2])

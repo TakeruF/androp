@@ -448,6 +448,33 @@ async def connect_receive_channel(operation,diagnostic):
                 await asyncio.sleep(delays[attempt])
 
 
+OPPO_ROUTE_GRACE_SECONDS=4
+
+
+async def connect_receive_route(session,operation,diagnostic):
+    # A replacement offer cancels this task via replace_receive_route. Keep the
+    # original error for expiry, and never replay an established WebSocket.
+    try:
+        return await connect_receive_channel(operation,diagnostic)
+    except (ClientSSLError,ssl.SSLError,ServerFingerprintMismatch,WSServerHandshakeError):
+        raise
+    except OSError as error:
+        if (session.get('route_mode')!='lan' or oshare_vendor(session.get('brand'))!='OPPO'
+                or session.get('route_wait_used') or session.get('cancel_requested')
+                or session.get('channel_established')):
+            raise
+        fields=connection_error_fields(error)
+        if fields.get('errno') not in (errno.EHOSTUNREACH,errno.ENETUNREACH,errno.ECONNRESET,
+                errno.ECONNREFUSED,errno.ECONNABORTED,errno.ETIMEDOUT,errno.EADDRNOTAVAIL) and not (
+                isinstance(error,(ClientConnectorError,TimeoutError)) and 'errno' not in fields):
+            raise
+        session['route_wait_used']=True
+        diagnostic('receive_route_wait',mode='lan',**transfer_failure_fields(error,connection=fields))
+        await asyncio.sleep(OPPO_ROUTE_GRACE_SECONDS)
+        diagnostic('receive_route_expired',mode='lan')
+        raise
+
+
 async def unpack(archive_path, destination, count, total, progress):
     destination=Path(destination).resolve(strict=True)
     if not destination.is_dir(): raise ValueError('Save folder is unavailable')
@@ -710,7 +737,10 @@ class Engine:
         async with s.setdefault('route_lock',asyncio.Lock()):
             if self.session is not s or s.get('channel_established'):return
             route=(host,port)
-            if s.get('route')==route:return
+            mode='lan' if is_lan else 'direct'
+            # The LAN hint can resolve a direct offer to the previous endpoint.
+            switch_to_direct=(s.get('route_mode')=='lan' and not is_lan and oshare_vendor(s.get('brand'))=='OPPO')
+            if s.get('route')==route and not switch_to_direct:return
             try:local=local_endpoint(host,port)
             except Exception as error:
                 LANTrace(s)('local_route','failed',error=error)
@@ -729,8 +759,9 @@ class Engine:
                 if old_udp:old_udp.close()  # Also covers a task cancelled before it starts.
                 emit('diagnostic',detail='receive_endpoint_replaced',transfer_id=s['id'])
             if self.session is not s or s.get('cancel_requested'):return
+            s['route_mode']=mode
             s['route']=route;s['route_changes']=s.get('route_changes',0)+1;s['local_address']=local
-            emit('diagnostic',detail='receive_network_offer',transfer_id=s['id'],mode='lan' if is_lan else 'direct')
+            emit('diagnostic',detail='receive_network_offer',transfer_id=s['id'],mode=mode)
             udp=None
             try:
                 udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -769,7 +800,12 @@ class Engine:
         ws=None;taskid='';phase='connect';saved=[]
         trace=LANTrace(s)
         trace.attempt=s.get('route_changes')
-        def diagnostic(code,**fields):emit('diagnostic',detail=code,transfer_id=s['id'],phase=phase,**fields)
+        def diagnostic(code,**fields):
+            if code=='receive_connect_attempt':
+                s['connect_attempt']=fields['attempt']
+            if code in ('receive_connect_interrupted','receive_route_wait','receive_route_expired'):
+                fields.update(attempt=s.get('connect_attempt'),mode=s.get('route_mode'))
+            emit('diagnostic',detail=code,transfer_id=s['id'],phase=phase,**fields)
         async def sample_bandwidth():
             started=time.monotonic();error=None
             try:
@@ -813,7 +849,7 @@ class Engine:
                 factory,options=client_socket_factory(local),{}
             connector=TCPConnector(local_addr=(local,0),socket_factory=factory,force_close=direct)
             async with ClientSession(timeout=timeout,trust_env=False,connector=connector,**options) as client:
-                async with await connect_receive_channel(lambda: client.ws_connect(f'https://{host}:{port}/websocket',ssl=context,max_msg_size=131072),diagnostic) as ws:
+                async with await connect_receive_route(s,lambda: client.ws_connect(f'https://{host}:{port}/websocket',ssl=context,max_msg_size=131072),diagnostic) as ws:
                     s['channel_established']=True
                     phase='bandwidth';diagnostic('receive_connected')
                     connection=ws._response.connection

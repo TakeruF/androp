@@ -190,6 +190,16 @@ import Testing
     ]))
     #expect(attempt.attempt == 4)
     #expect(DiagnosticsStore.sanitized(["event": "diagnostic", "detail": "receive_connect_attempt", "attempt": 5])?.attempt == nil)
+    for code in ["receive_connect_interrupted", "receive_route_wait", "receive_route_expired"] {
+        let entry = try #require(DiagnosticsStore.sanitized([
+            "event": "diagnostic", "detail": code, "phase": "connect", "mode": "lan",
+            "attempt": 2, "transfer_id": id, "host": "private.example"
+        ]))
+        #expect(entry.code == code && entry.networkMode == "lan" && entry.attempt == 2)
+        #expect(entry.transfer == id.lowercased())
+        let encoded = try JSONEncoder().encode(entry)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("private.example"))
+    }
     // Older stored reports omit these fields and must remain readable.
     let decoded = try JSONDecoder().decode(DiagnosticsStore.Event.self, from: Data("{\"time\":\"2026-10-21T11:12:27Z\",\"event\":\"diagnostic\",\"code\":\"receive_failed\"}".utf8))
     #expect(decoded.connectionIssue == nil && decoded.networkMode == nil && decoded.attempt == nil)
