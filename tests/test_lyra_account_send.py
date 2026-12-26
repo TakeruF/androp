@@ -105,8 +105,8 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
     async def serve(self, invalid=False, *, channel_reply=None):
         phone, r = self.phone, self.remote
         await r.sync(phone, b'Phone', ch._APP)
-        peer = await r.pair(phone, ch._NETWORK, self.mac.full_id)
-        await r.service(ch._NETWORK, ch._APP)
+        peer = await r.pair(phone, self.mac.full_id)
+        await r.service()
         data = await r.read_data(4)
         ch._check_device(fields(fields(data[1:])[5])[2], phone, peer)
         feature = pb((1, ch._ANDROID_FEATURE), (2, ch._ANDROID), (4, 1))

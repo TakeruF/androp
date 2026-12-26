@@ -14,8 +14,8 @@ import socket
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from lyra_account_codec import _check, fields, pb
-from lyra_account_session import (_ANDROID, _DARWIN, _LAN, _NETWORK,
-                                  _SHARE, _TRANSFER, _Session, _check_feature, _feature)
+from lyra_account_session import (_ANDROID, _DARWIN, _LAN, _SHARE,
+                                  _TRANSFER, _Session, _check_feature, _feature)
 from lyra_control import ProtocolError
 from lyra_discovery import DEVICE_KINDS
 from lyra_express import Express, business, choice, node, number
@@ -40,21 +40,29 @@ class ChannelRejected(ProtocolError):
         self.status = status - (1 << 32) if status >> 31 else status
 
 
+class LinkLost(ProtocolError):
+    """The phone never answered on a kept connection. Nothing was offered yet."""
+
+    def __init__(self):
+        super().__init__('link_lost')
+
+
 class AccountSender(_Session):
     async def connect(self, account, label, target):
         await self.sync(account, label, _ANDROID)
         if (DEVICE_KINDS.get(self.kind) != target.kind
                 or self.short.encode() != target._instance.upper()):
             raise ProtocolError('expired')
-        peer = await self.pair(account, _NETWORK, None)
-        await self.networking(account, label, peer, _ANDROID)
+        peer = await self.pair(account, None)
+        await self.networking(account, label, peer)
         await self.open_share(account, peer)
 
-    async def open_share(self, account, peer):
+    async def open_share(self, account, peer, local=2):
         self.wire._mark('lyra_service')
         previous = self.remote
-        self.local, self.remote = 2, None
+        self.local, self.remote = local, None
         self.full = secrets.randbelow(0x7fffffff) + 1
+        self.wire.claim(self)
         nonce = secrets.token_bytes(8)
         credential = pb((1, 2), (3, account.share_proof()))
         group = pb((1, 1), (3, credential))
@@ -154,13 +162,16 @@ class AccountExpress(Express):
 
 
 @asynccontextmanager
-async def account_channel(control, binding, label, target, stage, validate):
-    channel = AccountSender(control, False, stage)
+async def account_channel(control, binding, label, target, stage, validate, *, link=None):
+    channel = link.sender(stage) if link else AccountSender(control, False, stage)
     try:
         with lan_socket(control.sock.getsockname()[0], socket.SOCK_DGRAM) as media:
             lane = Lane(media, account=True)
             async with asyncio.timeout(20):
-                await channel.connect(binding.account(), label.encode(), target)
+                if link:
+                    await link.open_share(channel)
+                else:
+                    await channel.connect(binding.account(), label.encode(), target)
                 validate()
                 await channel.media(lane)
             def check():

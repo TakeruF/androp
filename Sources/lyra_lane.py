@@ -32,12 +32,9 @@ class Lane(Control):
         self.account = account
 
     async def associate(self, session):
-        self.account = hasattr(session, 'read_sdk')
+        self.account = hasattr(session, 'port_request')
         if self.account:
-            info = await session.read_sdk(2)
-            require(info.keys() == {1, 2, 3, 4} and info[3] == session.full, 'port_session')
-            key, request = port_parameters(info, session.full, None)
-            require(request < 2**32, 'port_request_id')
+            key, request = await session.port_request()
         else:
             packet = await session.control.read()
             require(len(packet) >= 50 and packet[:2] == b'\x29\x04' and packet[4:6] == b'\1\1',

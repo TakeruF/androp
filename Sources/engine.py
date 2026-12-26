@@ -330,6 +330,8 @@ class Engine:
         self.xiaomi_name=None
         self.xiaomi_binding=None
         self.linked_listener=None
+        from lyra_account_link import PhoneLinks
+        self.phone_links=PhoneLinks(self,emit,t)
         self.lyra_peers={}
         self.lyra_successes=lyra_routes.RecentSuccesses()
         self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.brand_hints={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()
@@ -391,8 +393,7 @@ class Engine:
         def authorized():
             if account is None:
                 return self.may_receive(s['central'],identity)
-            return (s.get('protocol') == 'lyra' and self.xiaomi_name
-                    and self.lyra_listener is asyncio.current_task() and account.valid(self))
+            return s.get('protocol') == 'lyra' and self.xiaomi_name and account.valid(self)
 
         if s.get('protocol') in ('lyra', 'vivo_pc'):
             identity=None  # Public sharing never establishes persistent trust.
@@ -662,14 +663,20 @@ class Engine:
             def observed(event):
                 if self.lyra_task is not task or task.done() or not self.scan_enabled or not self.discovering:
                     return
+                self.phone_links.seen(event)
                 if isinstance(event, lyra_discovery.Withdrawal):
-                    self.lyra_successes.withdraw(event)
-                    removed = [key for key, route in self.lyra_peers.items() if event.matches(route[0])]
+                    hidden = self.account_route(event.account_candidate)
+                    if hidden is None:
+                        self.lyra_successes.withdraw(event)
+                    removed = [key for key, route in self.lyra_peers.items() if event.matches(route[0])
+                               and not (hidden and route[0].account_only)]
                     for key in removed:
                         del self.lyra_peers[key]
                     if removed:
                         self.publish_peers()
-                    return
+                    if hidden is None:
+                        return
+                    event = hidden
                 now = self.prune_peers()
                 if lyra_routes.refresh(self.lyra_peers, event, now, PEER_TTL, self.lyra_successes):
                     self._publish_peers(now)
@@ -683,6 +690,29 @@ class Engine:
                         self.publish_peers()
             task=self.launch(observe())
             self.lyra_task=task
+
+    def account_route(self, candidate):
+        """A phone that hides from strangers. Listed only while its account proof holds."""
+        if candidate is None:
+            return None
+        shown = self.phone_links.shown(candidate)
+        route = self.lyra_peers.get(candidate.peer_id)
+        if (shown is None and route and route[0].account_only
+                and any(s['peer_id'] == candidate.peer_id for s in self.outgoing.values())):
+            return route[0]  # The running send proves the account again itself.
+        return shown
+
+    def xiaomi_link_changed(self, link):
+        now = self.prune_peers()
+        candidate = link.candidate
+        if (link.online and candidate and candidate.account_only and self.scan_enabled and self.discovering
+                and self.lyra_task and not self.lyra_task.done()):
+            if shown := self.phone_links.shown(candidate):
+                lyra_routes.refresh(self.lyra_peers, shown, now, PEER_TTL, self.lyra_successes)
+        for key, route in list(self.lyra_peers.items()):
+            if getattr(route[0], 'account_only', False) and self.account_route(route[0]) is None:
+                del self.lyra_peers[key]
+        self._publish_peers(now)
 
     def clear_peers(self):
         self.brand_hints.clear()
@@ -1055,6 +1085,7 @@ class Engine:
                 if self.lyra_listener and (new_name!=self.lyra_name or linked_name!=self.xiaomi_name
                                            or obj.get('destination')!=self.destination):
                     self.lyra_listener.cancel()
+                if linked_name!=self.xiaomi_name:self.launch(self.phone_links.stop())
                 self.lyra_name=self.xiaomi_name=None
                 LANG=obj.get('language','en')
                 self.trusted_only=bool(obj.get('trusted_only',False))
@@ -1146,6 +1177,7 @@ class Engine:
             task.cancel()
         if sends:
             await asyncio.gather(*sends, return_exceptions=True)
+        await self.phone_links.stop()
         listener = self.lyra_listener
         if listener and self.linked_listener is listener:
             listener.cancel()
@@ -1160,6 +1192,7 @@ class Engine:
             self.launch(self.xiaomi_binding.watch(_binding_channel))
         from lyra_listen import supervise
         self.launch(supervise(self,emit,t))
+        self.launch(self.phone_links.watch())
         self.read_state();self.launch(self.scanning());self.launch(self.huawei.run());emit('ready')
         reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)
         await asyncio.get_running_loop().connect_read_pipe(lambda:protocol,sys.stdin)

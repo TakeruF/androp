@@ -7,7 +7,7 @@ import dns.rdatatype
 import dns.exception
 import dns.wire
 import base64
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import ipaddress
 import os
 import socket
@@ -35,6 +35,8 @@ class Candidate:
     _instance: bytes = field(default=b'', compare=False)
     local_address: str | None = None
     network: ipaddress.IPv4Network | None = None
+    # Not shared with everyone. Usable only through a verified same account.
+    account_only: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -49,6 +51,7 @@ class Withdrawal:
     port: int
     local_address: str | None = None
     network: ipaddress.IPv4Network | None = None
+    account_candidate: Candidate | None = field(default=None, compare=False)
 
     def matches(self, candidate: Candidate) -> bool:
         if _route_key(self) != _route_key(candidate):
@@ -61,6 +64,11 @@ class Withdrawal:
 def _route_key(advertisement):
     return (advertisement._instance, advertisement.host, advertisement.interface,
             advertisement.kind, advertisement.medium, advertisement.port)
+
+
+def display_name(label):
+    return ''.join(c for c in label.decode('utf-8', 'replace')
+                   if unicodedata.category(c)[0] not in 'CZ' or c == ' ').strip()[:64]
 
 
 def _is_subnet_host(ip, network):
@@ -134,17 +142,14 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses):
     if share is None or port is None or port < 1024:
         return None
     kind = DEVICE_KINDS[body[2]]
-    if ttl == 0 or not share:
+    if ttl == 0:
         if encoded in (canonical, canonical.rstrip(b'=')):
             event = Withdrawal(instance, str(ip), link.interface, kind, int(medium), port,
                                local_address=link.address, network=link.network)
             return event, not share
         return None
 
-    name = ''
-    if label and not flags & 8:
-        name = ''.join(c for c in label.decode('utf-8', 'replace')
-                       if unicodedata.category(c)[0] not in 'CZ' or c == ' ').strip()[:64]
+    name = '' if flags & 8 else display_name(label or b'')
     # Never redirect an already displayed row to another IP, port or name.
     interface = link.interface.encode()
     material = b'|'.join((instance, ip.packed, port.to_bytes(2, 'big'),
@@ -159,6 +164,12 @@ def _parse_txt(instance, strings, ttl, sender, link, local_addresses):
     group = hashlib.sha256(group_material).hexdigest()
     event = Candidate(int(medium), str(ip), port, link.interface, ttl, peer_id, name, kind, group,
                       _instance=instance, local_address=link.address, network=link.network)
+    if not share:
+        if encoded not in (canonical, canonical.rstrip(b'=')):
+            return None
+        return Withdrawal(instance, str(ip), link.interface, kind, int(medium), port,
+                          local_address=link.address, network=link.network,
+                          account_candidate=replace(event, account_only=True)), True
     return event, False
 
 
@@ -231,7 +242,7 @@ def _advertisements(raw, sender, link, local_addresses):
             yield event
 
 
-async def discover(link, local_addresses, seconds, *, preferred_networks=()):
+async def discover(link, local_addresses, seconds, *, preferred_networks=(), every=4):
     loop = asyncio.get_running_loop()
     from network_routes import bind_interface
 
@@ -253,7 +264,7 @@ async def discover(link, local_addresses, seconds, *, preferred_networks=()):
         while (now := loop.time()) < end:
             if now >= next_query:
                 await loop.sock_sendto(sock, packet, dest)
-                next_query = now + 4
+                next_query = now + every
             try:
                 raw, sender = await asyncio.wait_for(
                     loop.sock_recvfrom(sock, 9001), min(next_query, end) - now)
@@ -271,7 +282,7 @@ def _binding_priority(link):
     return (-link.network.prefixlen, ipaddress.IPv4Address(link.address))
 
 
-async def observe(callback):
+async def observe(callback, *, seconds=12, every=4):
     """Deliver candidates and withdrawals while refreshing interface bindings."""
     from network_routes import interfaces
 
@@ -282,7 +293,8 @@ async def observe(callback):
                                    and other.network.overlaps(link.network)
                                    and _binding_priority(other) < _binding_priority(link))
         try:
-            async for event in discover(link, local, 12, preferred_networks=preferred_networks):
+            async for event in discover(link, local, seconds, preferred_networks=preferred_networks,
+                                        every=every):
                 callback(event)
         except OSError:
             pass

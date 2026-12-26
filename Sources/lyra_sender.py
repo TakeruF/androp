@@ -16,7 +16,7 @@ from android_files import safe_name
 from file_types import file_mime_type
 from lyra_control import Control, ProtocolError
 from lyra_session import Session
-from lyra_account_sender import account_channel
+from lyra_account_sender import LinkLost, account_channel
 from lyra_express import Express, MAX_BATCH_FILES
 from lyra_routes import find_link
 from network_routes import interfaces, lan_socket
@@ -127,6 +127,7 @@ async def send_selected(engine, session, target, paths, translate):
     binding = getattr(engine, 'xiaomi_binding', None)
     label = getattr(engine, 'xiaomi_name', None)
     linked = bool(binding and binding.active is True)
+    phone_links = getattr(engine, 'phone_links', None)
     if linked:
         generation = binding.generation
         session['xiaomi_account'] = True
@@ -210,13 +211,26 @@ async def send_selected(engine, session, target, paths, translate):
                 links = await asyncio.to_thread(interfaces)
                 check_active(links)
                 link = find_link(candidate, links, selected.lifetime.link if group else None)
-                if not link:
+                # A phone that hides from strangers is never sent to as a guest.
+                hidden = getattr(candidate, 'account_only', False)
+                if not link or hidden and not linked:
                     raise ProtocolError('expired')
                 phase = 'connecting'
                 if not attempt:
                     engine.update(session, 'connecting', total=total, count=count, name=name)
                 if linked:
                     control = None
+                    kept = await phone_links.ready(candidate) if phone_links else None
+                    if kept:
+                        try:
+                            async with account_channel(kept.control, binding, label, candidate,
+                                                       stage, check_binding, link=kept) as express:
+                                await transfer(express, None)
+                            break
+                        except LinkLost:
+                            kept.drop()
+                            check_active()
+                            phase = 'connecting'
                     try:
                         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
                             check_active()
@@ -229,7 +243,7 @@ async def send_selected(engine, session, target, paths, translate):
                     except OSError as error:
                         # Preserve only the initial no-response case. Once the
                         # peer has answered, even a timeout is terminal.
-                        if (control is None or control.received_packet or phase != 'connecting'
+                        if (hidden or control is None or control.received_packet or phase != 'connecting'
                                 or not before_invitation or not route_failure(error)):
                             raise
                         check_active()

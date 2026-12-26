@@ -98,12 +98,14 @@ class Control:
     def __init__(self, sock):
         self.sock = sock
         self.received_packet = False
+        self.heard = time.monotonic()
         self.send_next = self.recv_next = 0
         self.unacked = {}
         self.pending = {}
         self.parts = bytearray()
         self.remaining = None
         self.buffer = bytearray()
+        self.writing = asyncio.Lock()  # A frame may need several segments.
 
     async def send(self, command, seq, stamp, data=b''):
         header = HEADER.pack(CONVERSATION, command, 0, 128, stamp, seq,
@@ -113,6 +115,7 @@ class Control:
     async def input(self, packet):
         # Even an ACK or an incomplete frame rules out a silent endpoint.
         self.received_packet = True
+        self.heard = time.monotonic()
         pos = 0
         while pos < len(packet):
             if len(packet) - pos < HEADER.size:
@@ -163,7 +166,8 @@ class Control:
         for seq, (frame, retry) in list(self.unacked.items()):
             if now >= retry:
                 await self.send(PUSH, seq, int(now * 1000) & 0xffffffff, frame)
-                self.unacked[seq] = (frame, now + 0.35)
+                if seq in self.unacked:  # Another task may have read its ACK.
+                    self.unacked[seq] = (frame, now + 0.35)
 
     async def read(self, timeout=5):
         loop = asyncio.get_running_loop()
@@ -179,12 +183,16 @@ class Control:
                         if reply[0] == 9:
                             _, physical = unpack(reply)
                             if physical.get(2) == 4 and isinstance(physical.get(6), bytes):
-                                await self.write(envelope(9, message((2, 5), (7, physical[6]))))
+                                async with self.writing:
+                                    await self.write(envelope(9, message((2, 5), (7, physical[6]))))
                                 continue
                         return reply
                 await self.flush()
                 try:
-                    packet = await asyncio.wait_for(loop.sock_recv(self.sock, 65535), 0.35)
+                    # Only poll while something may need resending. A lasting
+                    # connection would otherwise wake the Mac all day.
+                    packet = await asyncio.wait_for(loop.sock_recv(self.sock, 65535),
+                                                    0.35 if self.unacked else None)
                 except TimeoutError:
                     continue
                 await self.input(packet)

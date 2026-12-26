@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Lyra AccountPair on the normal app's bounded control transport."""
-import asyncio
-import base64
 import hashlib
 import re
 import secrets
@@ -9,7 +7,6 @@ import struct
 import time
 
 from lyra_account_codec import _check, _check_network_info, fields, pb
-from lyra_express import choice as frame, node
 
 _SDK = struct.Struct("!BBBBH10x")
 _APP = b'com.takeruf.anDrop'
@@ -17,10 +14,15 @@ _ANDROID = b'com.miui.mishare.connectivity'  # Remote peer only.
 _ANDROID_FEATURE = b'miLyraShare'
 _TRANSFER = b'miLyraShareTransfer'
 _OWN = _APP + b':' + _TRANSFER
+# Android lists a computer (type 21) that registered miLyraShare, then always
+# dials this address for it. It names a service, not our app or its publisher.
+# HyperClix session/device.rs registers the same pair, with empty data.
+_PC_APP = b'pcmanager'
+_PC = 21
+_DIALED = _PC_APP + b':' + _TRANSFER
 _NETWORK = b'00150323'
 _LAN, _PAIR, _SHARE = 128, 16, 48
-_PC, _DARWIN = 21, 5
-_LINK = base64.b64encode(frame(1, node(5, 0, b''), node(1, 1, b'\0'))) + b'\0'
+_DARWIN = 5
 
 
 class _Wire:
@@ -28,10 +30,14 @@ class _Wire:
         self.control = control
         self._mark = stage
 
+    def claim(self, session):
+        """Announce the connection number that this session just chose."""
+
     async def _write(self, kind, body):
         data = struct.pack('!BBH', kind << 3 | 1, 4, len(body) + 4) + body
-        for start in range(0, len(data), 1100):
-            await self.control.write(data[start:start+1100])
+        async with self.control.writing:
+            for start in range(0, len(data), 1100):
+                await self.control.write(data[start:start+1100])
 
     async def _physical(self, kind, content, net=None):
         packet = pb((1, net), (2, kind), (kind + 2, content))
@@ -60,9 +66,10 @@ def _check_feature(raw, account, own_nonce):
 def _network_device(account, name):
     credential = account.device_credential()
     group = pb((1, 1), (3, pb((1, 3), (4, credential))))
-    service = pb((1, _TRANSFER), (2, _APP), (4, 1))
+    services = [(14, pb((1, service), (2, app), (4, 1))) for app, service in (
+        (_PC_APP, _ANDROID_FEATURE), (_PC_APP, _TRANSFER), (_APP, _TRANSFER))]
     return pb((1, name), (2, account.device_type), (3, account.full_id.encode()),
-              (4, account.account_id.encode()), (14, service), (15, group),
+              (4, account.account_id.encode()), *services, (15, group),
               (20, name), (21, _LAN), (23, account.short_id.encode()))
 
 
@@ -93,17 +100,25 @@ def _check_device(raw, account, peer):
             _check(service.get(4) == 1 and name not in seen)
             seen.add(name)
     _check(required in seen)
+    return device
 
 
-def _user_info(request):
-    return pb((1, _DARWIN), (2, _APP), (4, _LINK if request else None), (6, 1))
+def _sdk_message(packet):
+    """Bytes 6 to 8 may number the message (Mi Clip file_channel.rs control)."""
+    _check(len(packet) >= _SDK.size
+           and packet[:6] == _SDK.pack(16, 0, packet[2], 16, len(packet))[:6])
+    return packet[2], fields(packet[_SDK.size:])
 
 
-def _check_user(raw, application, request):
-    user = fields(raw)
-    _check(user.keys() <= {1, 2, 4, 6} and user[2] == application and user[6] == 1
-           and user[1] == (_DARWIN if application == _APP else 1)
-           and user.get(4, b'') == (_LINK if request else b''))
+def _port_key(info, full):
+    """Key and request number for the media lane, bound to this connection."""
+    key, request, connection = info[4], info[1], info[3]
+    # Android writes its random connection number as a signed 32-bit value.
+    _check(type(connection) is int and connection & 0xffffffff == full
+           and connection in (full, full | 0xffffffff << 32)
+           and info.get(2, 1) == 1 and type(key) is bytes and len(key) == 32
+           and type(request) is int and 0 < request < 2**32)
+    return key, request
 
 
 class _Session:
@@ -117,6 +132,8 @@ class _Session:
         self.local = 128 if server else 1
         self.remote = self.full = self.session = None
         self.negative = False
+        self.short = self.kind = None
+        self.device_name = b''
 
     async def sync(self, account, name, application):
         device = pb((2, account.short_id.encode()), (3, 1),
@@ -143,10 +160,10 @@ class _Session:
         _check(remote[3] == 1 and remote[4] == account.account_id[:4].encode()
                and (self.server or remote_app == application)
                and re.fullmatch(rb'[A-F0-9]{8}', remote[2]))
+        self.short, self.kind = remote[2].decode(), remote[5]
         if self.server:
             reply = pb((1, sync[1]), (2, device), (3, _LAN))
             await self.wire._physical(2, reply, packet.get(1))
-        self.short, self.kind = remote[2].decode(), remote[5]
 
     async def write(self, kind, data):
         inner = pb((1, kind), (kind + 1, data))
@@ -181,31 +198,26 @@ class _Session:
         _check(inner.keys() == {1, kind + 1} and inner[1] == kind)
         return fields(inner[kind + 1])
 
-    async def pair(self, account, service, expected_full, previous=None):
+    async def pair(self, account, expected_full):
         self.wire._mark('lyra_negotiate')
-        last_full, last_remote = self.full, self.remote
-        if previous is not None:
-            self.local += 1
         self.full = None if self.server else secrets.randbelow(0xffffffff) + 1
         self.remote = None
-        trust = _PAIR if service == _NETWORK else _SHARE
+        if not self.server:
+            self.wire.claim(self)
         nonce = secrets.token_bytes(8)
-        sync = pb((1, 10000), (2, _PAIR if self.server else trust),
-                  (4, service), (5, _feature(account, nonce)))
+        sync = pb((1, 10000), (2, _PAIR), (4, _NETWORK), (5, _feature(account, nonce)))
         if not self.server:
             await self.write(5, sync)
         other = await self.read(5)
-        _check(self.full != last_full and self.remote != last_remote
-               and other.keys() == {1, 2, 4, 5} and 0 < other[1] <= 120000
-               and other[2] == (trust if self.server else _PAIR) and other[4] == service)
+        _check(other.keys() == {1, 2, 4, 5} and 0 < other[1] <= 120000
+               and other[2] == _PAIR and other[4] == _NETWORK)
         _check_feature(other[5], account, nonce)
         if self.server:
             await self.write(5, sync)
 
         self.wire._mark('lyra_key_agree')
         factory = account.server if self.server else account.client
-        session = self.session = factory(self.kind, self.short,
-                                         expected_full=expected_full, peer=previous)
+        session = self.session = factory(self.kind, self.short, expected_full=expected_full)
         if not self.server:
             await self.write(6, pb((1, 1), (2, session.client_notify())))
         # Two peer messages per role in the full AccountPair exchange.
@@ -219,45 +231,31 @@ class _Session:
         peer = session.peer
         _check(peer.device_type == self.kind and peer.short_id == self.short
                and peer.full_id != account.full_id
-               and (expected_full is None or expected_full == peer.full_id)
-               and (previous is None or previous == peer))
+               and (expected_full is None or expected_full == peer.full_id))
         return peer
 
-    async def service(self, service, application):
+    async def service(self):
+        """Open the device registry. Shares have their own requests."""
         self.wire._mark('lyra_service')
-        network = service == _NETWORK
-        trust = _PAIR if network else _SHARE
         if self.server:
             request = await self.read(1)
-            _check(request.keys() <= {1, 2, 3, 4, 5, 6, 7}
-                   and request[1] == 1 and request[2] == service and request[4] == trust
+            _check(request.keys() <= {1, 2, 4, 5, 6, 7}
+                   and request[1] == 1 and request[2] == _NETWORK and request[4] == _PAIR
                    and 0 < request[5] <= 120000 and request.get(6, _LAN) == _LAN
                    and request.get(7, 1) == 1)
-            if network:
-                _check(3 not in request)
-            else:
-                _check(service == _OWN and application == _APP)
-                _check_user(request[3], _peer_application(self.session.peer.device_type), True)
-            response = pb((1, 0), (2, None if network else _user_info(False)), (3, 1))
-            await self.write(2, response)
+            await self.write(2, pb((1, 0), (3, 1)))
             ack = await self.read(3)
             _check(ack.keys() <= {1} and ack.get(1, 0) == 0)
         else:
-            request = pb((1, 1), (2, service), (3, None if network else _user_info(True)),
-                         (4, trust), (5, 10000), (7, 1))
-            await self.write(1, request)
+            await self.write(1, pb((1, 1), (2, _NETWORK), (4, _PAIR), (5, 10000), (7, 1)))
             response = await self.read(2)
-            _check(response.keys() <= {1, 2, 3} and type(response.get(1, 0)) is int)
+            _check(response.keys() <= {1, 3} and type(response.get(1, 0)) is int)
             self.negative = response.get(1, 0) != 0
             _check(not self.negative and response[3] == 1)
-            if network:
-                _check(2 not in response)
-            else:
-                _check_user(response[2], application, False)
             await self.write(3, b'')
 
-    async def networking(self, account, name, peer, application):
-        await self.service(_NETWORK, application)
+    async def networking(self, account, name, peer):
+        await self.service()
         device = _network_device(account, name)
         if not self.server:
             sync = pb((1, 1), (5, pb((1, 1), (2, device))))
@@ -272,7 +270,8 @@ class _Session:
             _check(body.keys() == {1, 2} and body[1] == 1)
         else:
             _check(body.keys() <= {1, 2, 3} and body.get(1, 0) == 0 and body[2] == 1)
-        _check_device(body[op + 1], account, peer)
+        label = _check_device(body[op + 1], account, peer).get(1)
+        self.device_name = label if type(label) is bytes else b''
         if self.server:
             reply = pb((1, 2), (6, pb((2, 1), (3, device))))
             await self.write_data(4, b'\0' + reply)
@@ -292,39 +291,15 @@ class _Session:
         await self.write_data(5, header + payload)
 
     async def read_sdk(self, op):
-        packet = await self.read_data(5)
-        _check(packet[:_SDK.size] == _SDK.pack(16, 0, op, 16, len(packet)))
-        return fields(packet[_SDK.size:])
+        kind, info = _sdk_message(await self.read_data(5))
+        _check(kind == op)
+        return info
+
+    async def port_request(self):
+        info = await self.read_sdk(2)
+        return _port_key(info, self.full)
 
     def release(self):
         if self.session is not None:
             self.session.close()
             self.session = None
-
-
-class AccountReceiver(_Session):
-    peer_application = _ANDROID
-
-    def __init__(self, control, stage, binding):
-        super().__init__(control, True, stage)
-        self.binding = binding
-        self.generation = binding.generation
-        self.verified = None
-
-    def valid(self, engine):
-        return (self.verified is not None and self.binding is engine.xiaomi_binding
-                and self.binding.active and self.generation == self.binding.generation
-                and self.session is not None and self.session.complete
-                and self.session.peer == self.verified and self.verified._valid())
-
-    async def accept(self, label):
-        account = self.binding.account()
-        async with asyncio.timeout(20):
-            await self.sync(account, label, _APP)
-            _check(self.kind in (1, 2))
-            peer = await self.pair(account, _NETWORK, None)
-            await self.networking(account, label, peer, _APP)
-            self.release()
-            await self.pair(account, _OWN, peer.full_id, peer)
-            await self.service(_OWN, _APP)
-            self.verified = peer

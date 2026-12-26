@@ -52,6 +52,17 @@ def events(raw, sender=SENDER, link=LINK):
     return list(_advertisements(raw, sender, link, LOCAL))
 
 
+class AccountRouteTests(unittest.TestCase):
+    def test_nonpublic_route_is_withdrawn_from_public_discovery(self):
+        raw = packet(txt(share=SHARE_OFF))
+        self.assertEqual(list(candidates(raw, SENDER, LINK, LOCAL)), [])
+        withdrawal, = events(raw)
+        self.assertIsInstance(withdrawal, Withdrawal)
+        self.assertIsInstance(withdrawal.account_candidate, Candidate)
+        goodbye, = events(packet(txt(ttl=0, share=SHARE_OFF)))
+        self.assertIsNone(goodbye.account_candidate)
+
+
 def record_orders(first, second):
     for leading, trailing in ((first, second), (second, first)):
         yield packet(leading, trailing)

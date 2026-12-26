@@ -20,6 +20,7 @@ import sys
 import warnings
 
 from cryptography import x509
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -314,6 +315,15 @@ class _Session:
     def decrypt(self, data: bytes) -> bytes:
         _require(self.complete)
         return self._records.open(data)
+
+    def try_decrypt(self, data):
+        """decrypt() for a session that other channels share. A record made with
+        another key is refused without ending the session."""
+        _require(self.complete)
+        try:
+            return self._records.open(data)
+        except (InvalidTag, AuthError):
+            return None
 
     @_guard
     def take_private_data(self) -> bytes | None:

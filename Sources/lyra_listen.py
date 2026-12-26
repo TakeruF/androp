@@ -29,31 +29,21 @@ def allowed(engine):
     return bool((engine.lyra_name and not engine.trusted_only) or linked(engine))
 
 
-async def open_service(engine, control, ident, label, stage, binding):
-    if binding:
-        from lyra_account_session import AccountReceiver
-        from lyra_account_codec import fields as decode
-        first = await control.read()
-        family, physical = unpack(first)
-        require(family == 9 and physical.get(2) == 1, 'sync_request')
-        device = decode(decode(physical[3], repeated=(6,))[2])
-        control.buffer[:0] = first
-        # Sync fields select a protocol only. Account proof failures are terminal.
-        if (device.get(3) == 1
-                and device.get(4) == binding.account().account_id[:4].encode()):
-            receiver = AccountReceiver(control, stage, binding)
-            try:
-                await receiver.accept(label)
-                require(receiver.valid(engine), 'account_unavailable')
-                return receiver, receiver
-            except BaseException:
-                receiver.release()
-                raise
-    require(engine.lyra_name and not engine.trusted_only, 'guest_disabled')
-    engine.linked_listener = None
-    receiver = Receiver(control)
-    await receiver.accept_service(ident, label, stage)
-    return receiver, None
+def link_label(engine):
+    """The Mac's name in Lyra device records, at most 15 whole UTF-8 bytes."""
+    return engine.xiaomi_name.encode()[:15].decode('utf-8', 'ignore').rstrip().encode()
+
+
+async def same_account(control, binding):
+    """Which protocol the caller speaks. These fields are a claim, not a proof."""
+    from lyra_account_codec import fields as decode
+    first = await control.read()
+    family, physical = unpack(first)
+    require(family == 9 and physical.get(2) == 1, 'sync_request')
+    device = decode(decode(physical[3], repeated=(6,))[2])
+    control.buffer[:0] = first
+    return (device.get(3) == 1
+            and device.get(4) == binding.account().account_id[:4].encode())
 
 
 async def supervise(engine, emit, t):
@@ -67,8 +57,9 @@ async def supervise(engine, emit, t):
         await asyncio.sleep(1)
 
 
-def advertisement(ident, port, name, *, linked_pc=False):
-    data = (bytes([0, 0, 21 if linked_pc else MACBOOK_TYPE]) + ident + bytes([1, 1, 128, 2, len(name)]) + name
+def advertisement(ident, port, name, *, linked_pc=False, public_sharing=True):
+    share_flag = 0x80 if public_sharing else 0
+    data = (bytes([0, 0, 21 if linked_pc else MACBOOK_TYPE]) + ident + bytes([1, 1, share_flag, 2, len(name)]) + name
             + bytes([10, 3, 1]) + port.to_bytes(2, 'big'))
     rows = [b'AppData=' + base64.b64encode(data), b'MediumType=128', b'CH=0']
     if linked_pc:
@@ -79,10 +70,10 @@ def advertisement(ident, port, name, *, linked_pc=False):
 
 
 @contextmanager
-def announce(link, ident, port, name, *, linked_pc=False):
+def announce(link, ident, port, name, *, linked_pc=False, public_sharing=True):
     dns = ctypes.CDLL(None)
     ref = ctypes.c_void_p()
-    txt = advertisement(ident, port, name, linked_pc=linked_pc)
+    txt = advertisement(ident, port, name, linked_pc=linked_pc, public_sharing=public_sharing)
     register = dns.DNSServiceRegister
     register.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint32, ctypes.c_uint32,
                          *([ctypes.c_char_p]*4), ctypes.c_uint16, ctypes.c_uint16,
@@ -140,20 +131,16 @@ def publish(tmp, name, digest, folder, saved):
     _publish(tmp.name, name, tmp.tell(), digest, folder, saved)
 
 
-async def listen(engine, emit, t):
+async def receive(engine, emit, t, open_service, enabled, *, device_type=None):
+    """Take one share, from its opened service up to the saved files."""
     active = tmp = batch = account = None
-    binding = linked(engine)
-    if binding:
-        engine.linked_listener = asyncio.current_task()
     saved = []
-    phase = 'listen'
+    phase = 'sync'
+    destination = engine.destination
 
     def stage(step):
         nonlocal phase
         phase = step
-
-    def enabled():
-        return allowed(engine) and engine.lyra_listener is asyncio.current_task()
 
     def check_destination():
         require(account is None or account.valid(engine), 'account_unavailable')
@@ -162,7 +149,6 @@ async def listen(engine, emit, t):
     async def approve(name, size, *, count=1):
         nonlocal active, tmp
         require(enabled() and not engine.busy, 'busy')
-        device_type = sync_device_type(packet)
         if account:
             require(account.valid(engine), 'account_unavailable')
             if account.kind == 1:
@@ -208,11 +194,66 @@ async def listen(engine, emit, t):
         engine.complete_received_files(active, saved, len(saved), sum(item['bytes'] for item in saved))
 
     try:
-        destination = engine.destination
         folder = Path(destination).resolve(strict=True)
-        label = (engine.xiaomi_name if binding else engine.lyra_name).encode()
-        if binding:
-            label = label[:15].decode('utf-8', 'ignore').rstrip().encode()
+        opened = await open_service(stage)
+        if opened is None:
+            return
+        session, account = opened
+        batch = IncomingBatch(folder, approve, check_destination,
+                              lambda: engine.update(active, 'confirming'), saved)
+        accepted = await Inbox(session).receive(approve, save, stage,
+                                                lambda n, total: engine.progress(active, n, total),
+                                                batch=batch)
+        if accepted:
+            complete()
+        else:
+            engine.update(active, 'declined')
+    except asyncio.CancelledError:
+        if batch is not None and batch.committed:
+            complete()
+        elif active:
+            engine.update(active, 'cancelled', files=saved)
+        raise
+    except Exception as exc:
+        reason = report_failure(emit, phase, exc)
+        if batch is not None and batch.committed:
+            complete()
+        elif active:
+            if reason == 'disk_space':
+                detail = t('Not enough free disk space.', '磁盘空间不足。')
+            else:
+                detail = t('Lyra receive failed during ', 'Lyra 接收失败，阶段为 ') + phase
+            engine.update(active, 'failed', detail=detail, files=saved)
+    finally:
+        try:
+            if tmp is not None:
+                tmp.close()
+            if batch is not None:
+                batch.close()
+        finally:
+            if active:
+                await engine.reset(active)
+
+
+def report_failure(emit, phase, exc):
+    reason = str(exc) if isinstance(exc, ProtocolError) else ''
+    emit('diagnostic', detail='lyra_receive_failed', phase=phase, error_type=type(exc).__name__,
+         reason=reason if reason.isascii() and reason.isidentifier() and len(reason) <= 40 else '')
+    return reason
+
+
+async def listen(engine, emit, t):
+    """Advertise this Mac until one caller connects, then serve or hand it over."""
+    binding = linked(engine)
+    if binding:
+        engine.linked_listener = asyncio.current_task()
+
+    def enabled():
+        return allowed(engine) and engine.lyra_listener is asyncio.current_task()
+
+    try:
+        Path(engine.destination).resolve(strict=True)
+        label = link_label(engine) if binding else engine.lyra_name.encode()
         require(0 < len(label) <= 15, "label")
         links = await asyncio.to_thread(interfaces)
         link = next((x for x in links if x.interface.startswith('en') and
@@ -222,7 +263,7 @@ async def listen(engine, emit, t):
             return
         ident = bytes.fromhex(binding.account().short_id) if binding else engine.lyra_ident
         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
-            args = dict(linked_pc=True) if binding else {}
+            args = dict(linked_pc=True, public_sharing=bool(engine.lyra_name and not engine.trusted_only)) if binding else {}
             with announce(link, ident, sock.getsockname()[1], label, **args):
                 emit('diagnostic', detail='lyra_listening')
                 loop = asyncio.get_running_loop()
@@ -235,50 +276,27 @@ async def listen(engine, emit, t):
                         continue
                     if eligible(link, peer, packet) and not engine.busy:
                         break
-            require(enabled() and not engine.busy, 'busy')
-            sock.connect(peer)
-            control = Control(sock)
-            await control.input(packet)
-            session, account = await open_service(engine, control, ident, label, stage, binding)
-            batch = IncomingBatch(folder, approve, check_destination,
-                                  lambda: engine.update(active, 'confirming'), saved)
-            accepted = await Inbox(session).receive(approve, save, stage,
-                                                    lambda n, total: engine.progress(active, n, total),
-                                                    batch=batch)
-            if accepted:
-                complete()
-            else:
-                engine.update(active, 'declined')
-    except asyncio.CancelledError:
-        if batch is not None and batch.committed:
-            complete()
-        elif active:
-            engine.update(active, 'cancelled', files=saved)
-        raise
-    except Exception as exc:
-        reason = str(exc) if isinstance(exc, ProtocolError) else ''
-        emit('diagnostic', detail='lyra_receive_failed', phase=phase, error_type=type(exc).__name__,
-             reason=reason if reason.isascii() and reason.isidentifier() and len(reason) <= 40 else '')
-        if batch is not None and batch.committed:
-            complete()
-        elif active:
-            if reason == 'disk_space':
-                detail = t('Not enough free disk space.', '磁盘空间不足。')
-            else:
-                detail = t('Lyra receive failed during ', 'Lyra 接收失败，阶段为 ') + phase
-            engine.update(active, 'failed', detail=detail, files=saved)
-        elif phase == 'listen':
-            await asyncio.sleep(8)
-    finally:
-        try:
-            if account:
-                account.release()
-            if getattr(engine, 'linked_listener', None) is asyncio.current_task():
+
+            async def open_guest(stage):
+                require(enabled() and not engine.busy, 'busy')
+                sock.connect(peer)
+                control = Control(sock)
+                await control.input(packet)
+                if binding and await same_account(control, binding):
+                    # A phone of ours may keep this connection open for hours.
+                    # Its account proof is never replaced by guest mode.
+                    engine.phone_links.adopt(sock, control)
+                    return None
+                require(engine.lyra_name and not engine.trusted_only, 'guest_disabled')
                 engine.linked_listener = None
-            if tmp is not None:
-                tmp.close()
-            if batch is not None:
-                batch.close()
-        finally:
-            if active:
-                await engine.reset(active)
+                receiver = Receiver(control)
+                await receiver.accept_service(ident, label, stage)
+                return receiver, None
+
+            await receive(engine, emit, t, open_guest, enabled, device_type=sync_device_type(packet))
+    except Exception as exc:
+        report_failure(emit, 'listen', exc)
+        await asyncio.sleep(8)
+    finally:
+        if getattr(engine, 'linked_listener', None) is asyncio.current_task():
+            engine.linked_listener = None
