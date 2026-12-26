@@ -241,8 +241,6 @@ class Inbox:
             self.serial = 1
             stage('invitation')
             offer = await self.request(1)
-            if hasattr(self.session, 'peer_application'):
-                require(offer.get(10) == self.session.peer_application, 'peer_application')
             multiple = isinstance(offer.get(5), tuple)
             if batch is not None:
                 entry = offer.get(5)
