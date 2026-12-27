@@ -3,6 +3,24 @@
 import Foundation
 import Testing
 
+@MainActor @Test func linkOpenFailureKeepsOnlyKnownSubstage() throws {
+    let input: [String: Any] = [
+        "event": "diagnostic", "detail": "xiaomi_link_closed",
+        "phase": "link_open_candidate_id", "error_type": "ValueError", "reason": "private device ID"
+    ]
+    let event = try #require(DiagnosticsStore.sanitized(input))
+    #expect(event.phase == "link_open_candidate_id")
+    #expect(event.errorType == "ValueError")
+    var unknown = input
+    unknown["phase"] = "link_open_private_value"
+    #expect(DiagnosticsStore.sanitized(unknown)?.phase == nil)
+    let mismatch = try #require(DiagnosticsStore.sanitized([
+        "event": "diagnostic", "detail": "xiaomi_link_mismatch", "phase": "link_open_account_hint_device"
+    ]))
+    #expect(mismatch.code == "xiaomi_link_mismatch")
+    #expect(mismatch.phase == "link_open_account_hint_device")
+}
+
 @MainActor @Test func fileChannelFailureKeepsOnlyTheStage() throws {
     let event = try #require(DiagnosticsStore.sanitized([
         "event": "transfer", "direction": "send", "state": "failed",

@@ -9,6 +9,7 @@ import base64
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
+import re
 import secrets
 import socket
 import tempfile
@@ -418,6 +419,65 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('xiaomi_link_closed', self.codes())
         self.engine.phone_links.observe(candidate)  # It must not be asked at every advertisement.
         self.assertEqual(self.engine.phone_links.links, [])
+
+    async def refused_sync(self, change):
+        """Alter the phone's first reply. Return what the diagnostics then show."""
+        end, link, _ = await self.connect(wait=False)
+        original = link.main.wire._read
+
+        async def read(kind):
+            _, physical = await original(kind)
+            body = fields(physical[4], repeated=(6,))
+            device = fields(body[2])
+            change(body, device)
+            body[2] = pb(*device.items())
+            infos = body.pop(6, ())
+            physical[4] = pb(*body.items(), *((6, value) for value in infos))
+            return kind, physical
+
+        with patch.object(link.main.wire, '_read', read):
+            with suppress(Exception):
+                async with asyncio.timeout(1):
+                    await end.serve()
+            await self.until(lambda: not self.engine.phone_links.links)
+        self.assertNotIn('xiaomi_link_ready', self.codes())
+        [closed] = [event for event in self.events if event['detail'] == 'xiaomi_link_closed']
+        self.assertEqual((closed['error_type'], closed['reason']), ('ValueError', ''))
+        stages = [event for event in self.events if event['detail'] == 'xiaomi_link_mismatch']
+        self.assertTrue(all(event.keys() <= {'detail', 'phase'} for event in stages), stages)
+        self.assertEqual(closed['phase'], stages[0]['phase'])
+        return [event['phase'] for event in stages]
+
+    async def test_wrong_sync_account_hint_has_redacted_open_phase(self):
+        def change(_, device):
+            device[4] = b'bad!'
+        self.assertEqual(await self.refused_sync(change), ['link_open_account_hint'])
+
+    async def test_missing_account_hint_has_its_own_phase(self):
+        def change(_, device):
+            del device[4]
+        self.assertEqual(await self.refused_sync(change), ['link_open_account_hint_absent'])
+
+    async def test_one_attempt_names_every_difference_in_the_reply(self):
+        def change(body, device):
+            body[1] += 1
+            body[3] = 64
+            device[2] = b'0A0B0C0D'
+            device[3] = 2
+            device[4] = bytes.fromhex('0A0B0C0D')  # As Mi Clip fills it in.
+            device[5] = 2
+        self.assertEqual(await self.refused_sync(change), [
+            'link_open_sync_time', 'link_open_sync_medium', 'link_open_device_version',
+            'link_open_account_hint_device', 'link_open_candidate_type', 'link_open_candidate_id'])
+
+    def test_every_open_phase_survives_the_diagnostics_filter(self):
+        root = Path(__file__).parent.parent / 'Sources'
+        used = set()
+        for name in ('lyra_account_link.py', 'lyra_account_session.py'):
+            used |= set(re.findall(r"'(link_open_[a-z_]+)'", (root / name).read_text())) - {'link_open_'}
+        swift = (root / 'Diagnostics.swift').read_text()
+        listed = swift[swift.index('linkOpenPhases: Set<String> = ['):]
+        self.assertEqual(used, set(re.findall(r'"(link_open_[a-z_]+)"', listed[:listed.index(']\n')])))
 
     async def test_plain_service_request_is_ignored(self):
         end, _, _ = await self.connect()

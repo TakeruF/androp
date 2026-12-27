@@ -335,10 +335,14 @@ class PhoneLink:
         self.peer = self.task = None
         self.online = self.closed = False
         self.phase = 'link_open'
+        self.open_phase = self.phase
         self.started = time.monotonic()
         self.malformed = 0
 
     def mark(self, stage):
+        if stage.startswith('link_open_'):
+            self.open_phase = stage
+            return
         if stage in ('lyra_negotiate', 'lyra_key_agree'):
             stage = 'link_proof'
         if stage in ('link_proof', 'link_service'):
@@ -346,7 +350,11 @@ class PhoneLink:
 
     def report(self, code, error):
         reason = str(error) if isinstance(error, ProtocolError) else ''
-        self.links.emit('diagnostic', detail=code, phase=self.phase, error_type=type(error).__name__,
+        phase = self.open_phase if self.phase == 'link_open' else self.phase
+        if self.phase == 'link_open':
+            for stage in self.main.mismatches:
+                self.links.emit('diagnostic', detail='xiaomi_link_mismatch', phase=stage)
+        self.links.emit('diagnostic', detail=code, phase=phase, error_type=type(error).__name__,
                         reason=reason if reason.isidentifier() and len(reason) <= 40 else '')
 
     def current(self):
@@ -411,17 +419,18 @@ class PhoneLink:
         main = self.main
         async with asyncio.timeout(SETUP):
             if self.client:
-                expected = main.short
-                await main.sync(self.account, self.label, _ANDROID)
-                _check(lyra_discovery.DEVICE_KINDS.get(main.kind) == self.candidate.kind
-                       and main.short == expected)
+                kinds = {n for n, kind in lyra_discovery.DEVICE_KINDS.items() if kind == self.candidate.kind}
+                await main.sync(self.account, self.label, _ANDROID, mark_open=self.mark,
+                                expected=(kinds, main.short))
                 self.synced.set()
                 self.proven(await main.pair(self.account, None))
                 self.phase = 'link_registry'
                 await main.networking(self.account, self.label, self.peer)
             else:
-                await main.sync(self.account, self.label, _APP)
+                await main.sync(self.account, self.label, _APP, mark_open=self.mark)
+                self.mark('link_open_candidate_type')
                 _check(main.kind in lyra_discovery.DEVICE_KINDS)
+                self.open_phase = self.phase
                 self.synced.set()
                 await self.authenticated.wait()
         if self.client:

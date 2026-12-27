@@ -78,6 +78,28 @@ def _peer_application(kind):
     return _APP if kind == _PC else _ANDROID
 
 
+def _plain_network_info(raw):
+    try:
+        _check_network_info(raw)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _hint_stage(device):
+    """What the peer sent where we send the start of the account ID.
+
+    HyperClix sends the same as we do. Mi Clip sends its raw device ID there.
+    Neither compares what the phone returns.
+    """
+    hint, short = device.get(4), device.get(2)
+    if hint is None:
+        return 'link_open_account_hint_absent'
+    if type(hint) is bytes and type(short) is bytes and hint.hex().upper().encode() == short:
+        return 'link_open_account_hint_device'
+    return 'link_open_account_hint'
+
+
 def _check_device(raw, account, peer):
     device = fields(raw, repeated=(14,))
     _check(device[2] == peer.device_type and device[3] == peer.full_id.encode()
@@ -133,9 +155,11 @@ class _Session:
         self.remote = self.full = self.session = None
         self.negative = False
         self.short = self.kind = None
+        self.mismatches = []
         self.device_name = b''
 
-    async def sync(self, account, name, application):
+    async def sync(self, account, name, application, *, mark_open=lambda _: None, expected=None):
+        mark_open('link_open_write')
         device = pb((2, account.short_id.encode()), (3, 1),
                     (4, account.account_id[:4].encode()), (5, account.device_type),
                     (6, name), (9, _LAN))
@@ -143,25 +167,48 @@ class _Session:
             stamp = time.time_ns() // 1_000_000
             body = pb((1, stamp), (2, device), (3, _LAN), (5, _LAN))
             await self.wire._physical(1, body, 1)
+        mark_open('link_open_frame')
         _, packet = await self.wire._read(1)
+        mark_open('link_open_sync_fields')
         op = 1 if self.server else 2
         _check(packet[2] == op and packet.keys() <= {1, 2, op + 2})
         sync = fields(packet[op + 2], repeated=(6,))
-        _check(type(sync[1]) is int and sync[3] in (_LAN, 256) and 4 not in sync)
-        if self.server:
-            _check(sync.get(5, sync[3]) == _LAN and type(packet.get(1, 0)) is int)
-        else:
-            _check(sync[1] == stamp and packet.get(1, 1) == 1 and sync.get(5, 0) == 0)
-        # K90 NetworkInfo is metadata only. Never retarget the selected link.
-        for info in sync.get(6, ()):
-            _check_network_info(info)
+        mark_open('link_open_device_fields')
         remote = fields(sync[2])
-        remote_app = _peer_application(remote[5])
-        _check(remote[3] == 1 and remote[4] == account.account_id[:4].encode()
-               and (self.server or remote_app == application)
-               and re.fullmatch(rb'[A-F0-9]{8}', remote[2]))
-        self.short, self.kind = remote[2].decode(), remote[5]
+        # Compare everything before giving up, so that one attempt with a real
+        # phone names each difference. Only the stage is kept, never a value.
+        medium, kind, short = sync.get(3), remote.get(5), remote.get(2)
+        known = type(kind) is int and kind in (1, 2, _PC)
+        checks = [
+            ('link_open_sync_auth', 4 not in sync),
+            ('link_open_sync_time', type(sync.get(1)) is int and (self.server or sync[1] == stamp)),
+            ('link_open_sync_medium', medium in (_LAN, 256))]
         if self.server:
+            checks += [
+                ('link_open_sync_medium_dup', sync.get(5, medium) == _LAN),
+                ('link_open_sync_id', type(packet.get(1, 0)) is int)]
+        else:
+            checks += [
+                ('link_open_sync_id', packet.get(1, 1) == 1),
+                ('link_open_sync_medium_dup', sync.get(5, 0) == 0)]
+        checks += [
+            # K90 NetworkInfo is metadata only. Never retarget the selected link.
+            ('link_open_network_info', all(map(_plain_network_info, sync.get(6, ())))),
+            ('link_open_device_type', known and (self.server or _peer_application(kind) == application)),
+            ('link_open_device_version', remote.get(3) == 1),
+            (_hint_stage(remote), remote.get(4) == account.account_id[:4].encode()),
+            ('link_open_device_id', type(short) is bytes and bool(re.fullmatch(rb'[A-F0-9]{8}', short)))]
+        if expected:
+            checks += [
+                ('link_open_candidate_type', known and kind in expected[0]),
+                ('link_open_candidate_id', short == expected[1].encode())]
+        self.mismatches = [stage for stage, ok in checks if not ok]
+        if self.mismatches:
+            mark_open(self.mismatches[0])
+            _check(False)
+        self.short, self.kind = short.decode(), kind
+        if self.server:
+            mark_open('link_open_write')
             reply = pb((1, sync[1]), (2, device), (3, _LAN))
             await self.wire._physical(2, reply, packet.get(1))
 
