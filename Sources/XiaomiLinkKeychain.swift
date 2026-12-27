@@ -11,6 +11,9 @@ nonisolated enum XiaomiLinkKeychainError: Error, Equatable {
 nonisolated struct XiaomiLinkRecord: Sendable {
     let data: Data
     let expiresAt: Date
+    // Earlier builds registered this Mac as a generic PC (21). Its type is part
+    // of the certificate, so such a record can only be shown and removed.
+    let isMac: Bool
 
     private struct Fields: Decodable {
         let version: Int
@@ -26,7 +29,7 @@ nonisolated struct XiaomiLinkRecord: Sendable {
     init(validating data: Data) throws {
         guard data.count <= 16_384, Self.hasStrictShape(data),
               let fields = try? JSONDecoder().decode(Fields.self, from: data),
-              fields.version == 1, fields.deviceType == 21,
+              fields.version == 1, [14, 21].contains(fields.deviceType),
               fields.expiresAt > 0,
               fields.userID.wholeMatch(of: /[1-9][0-9]{0,31}/) != nil,
               fields.deviceID.wholeMatch(of: /androp-mac-[0-9a-f]{32}/) != nil,
@@ -37,6 +40,7 @@ nonisolated struct XiaomiLinkRecord: Sendable {
         else { throw XiaomiLinkKeychainError.invalidRecord }
 
         self.data = data
+        isMac = fields.deviceType == 14
         expiresAt = Date(timeIntervalSince1970: TimeInterval(fields.expiresAt))
     }
 

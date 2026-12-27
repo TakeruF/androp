@@ -25,7 +25,10 @@ import xiaomi_identity as identity
 
 _HEADERS = {'User-Agent': 'anDrop (com.takeruf.anDrop; Mac; Darwin)',
             'Accept-Encoding': 'identity'}
-_PC = 21  # OTHER_PC. No caller-selectable device type or application identity.
+# MACBOOK, as Mi Clip registers a Mac (account.rs device_certificate). It is part
+# of the certificate, so earlier registrations (OTHER_PC, 21) must link again.
+# No caller-selectable device type or application identity.
+DEVICE_TYPE = 14
 _REGISTRATION_SECONDS = 90  # Also enforced independently by XiaomiAccountReply.
 _MAX_RECORD = 16384
 _MAX_COMMAND = 4 * ((_MAX_RECORD + 2) // 3) + 128
@@ -82,7 +85,7 @@ def _validate(data):
     record = _object(data)
     _require(record.keys() == _FIELDS)
     _require(type(record['version']) is int and record['version'] == 1)
-    _require(type(record['deviceType']) is int and record['deviceType'] == _PC)
+    _require(type(record['deviceType']) is int and record['deviceType'] == DEVICE_TYPE)
     _require(type(record['expiresAt']) is int and record['expiresAt'] > 0)
     _require(re.fullmatch(r'[1-9][0-9]{0,31}', record['userID']))
     _require(re.fullmatch(r'androp-mac-[0-9a-f]{32}', record['deviceID']))
@@ -99,7 +102,7 @@ def _validate(data):
     if issuer.subject == issuer.issuer:
         issuer.verify_directly_issued_by(issuer)
     _require(issuer.public_key() != key.public_key())
-    name = identity._device_name(record['deviceID'], record['userID'], _PC)
+    name = identity._device_name(record['deviceID'], record['userID'], DEVICE_TYPE)
     identity._verify_device(issuer, leaf, name, key)
     _require(record['expiresAt'] == _expiry(issuer, leaf))
     now = datetime.now(timezone.utc)
@@ -210,11 +213,11 @@ async def _link(emit):
                 registration.remaining()
                 user_id = credentials['UserId']
                 device_id = 'androp-mac-' + secrets.token_hex(16)
-                key, issuer, leaf = await identity._issue(credentials, device_id, _PC, headers=_HEADERS,
+                key, issuer, leaf = await identity._issue(credentials, device_id, DEVICE_TYPE, headers=_HEADERS,
                                                           beta=True, deadline=registration)
             finally:
                 credentials.clear()
-            data = _encode(dict(version=1, userID=user_id, deviceID=device_id, deviceType=_PC,
+            data = _encode(dict(version=1, userID=user_id, deviceID=device_id, deviceType=DEVICE_TYPE,
                                 privateKey=_private_pem(key), issuer=issuer.public_bytes(_PEM).decode('ascii'),
                                 certificate=leaf.public_bytes(_PEM).decode('ascii'), expiresAt=_expiry(issuer, leaf)))
             validate_record(data)

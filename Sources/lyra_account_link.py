@@ -351,11 +351,15 @@ class PhoneLink:
     def report(self, code, error):
         reason = str(error) if isinstance(error, ProtocolError) else ''
         phase = self.open_phase if self.phase == 'link_open' else self.phase
-        if self.phase == 'link_open':
-            for stage in self.main.mismatches:
-                self.links.emit('diagnostic', detail='xiaomi_link_mismatch', phase=stage)
+        self.describe()
         self.links.emit('diagnostic', detail=code, phase=phase, error_type=type(error).__name__,
                         reason=reason if reason.isidentifier() and len(reason) <= 40 else '')
+
+    def describe(self):
+        """Name each difference in the first reply once, whether or not it mattered."""
+        stages, self.main.mismatches = self.main.mismatches, []
+        for stage in stages:
+            self.links.emit('diagnostic', detail='xiaomi_link_mismatch', phase=stage)
 
     def current(self):
         return (self.binding is linked(self.engine) and self.generation == self.binding.generation)
@@ -422,6 +426,7 @@ class PhoneLink:
                 kinds = {n for n, kind in lyra_discovery.DEVICE_KINDS.items() if kind == self.candidate.kind}
                 await main.sync(self.account, self.label, _ANDROID, mark_open=self.mark,
                                 expected=(kinds, main.short))
+                self.describe()
                 self.synced.set()
                 self.proven(await main.pair(self.account, None))
                 self.phase = 'link_registry'
@@ -431,6 +436,7 @@ class PhoneLink:
                 self.mark('link_open_candidate_type')
                 _check(main.kind in lyra_discovery.DEVICE_KINDS)
                 self.open_phase = self.phase
+                self.describe()
                 self.synced.set()
                 await self.authenticated.wait()
         if self.client:
@@ -643,7 +649,8 @@ class PhoneLinks:
                 await link.run()
         except FAILURES as error:
             link.report('xiaomi_link_closed', error)
-            if link.phase == 'link_open' and not isinstance(error, OSError):
+            if (link.phase == 'link_open' and not isinstance(error, OSError)
+                    or str(error) == 'other_account'):
                 # It answered but is not ours, such as a neighbour's phone.
                 self._postpone(short, OTHER_ACCOUNT)
             elif time.monotonic() - link.started > 2 * IDLE:

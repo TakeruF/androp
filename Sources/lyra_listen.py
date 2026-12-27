@@ -59,7 +59,7 @@ async def supervise(engine, emit, t):
 
 def advertisement(ident, port, name, *, linked_pc=False, public_sharing=True):
     share_flag = 0x80 if public_sharing else 0
-    data = (bytes([0, 0, 21 if linked_pc else MACBOOK_TYPE]) + ident + bytes([1, 1, share_flag, 2, len(name)]) + name
+    data = (bytes([0, 0, MACBOOK_TYPE]) + ident + bytes([1, 1, share_flag, 2, len(name)]) + name
             + bytes([10, 3, 1]) + port.to_bytes(2, 'big'))
     rows = [b'AppData=' + base64.b64encode(data), b'MediumType=128', b'CH=0']
     if linked_pc:

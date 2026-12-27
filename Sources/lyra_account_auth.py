@@ -175,7 +175,7 @@ class _Account:
     _issuer: x509.Certificate
     _leaf: x509.Certificate
     _key: ec.EllipticCurvePrivateKey
-    device_type = 21  # OTHER_PC, fixed by xiaomi_link.validate_record
+    device_type = xiaomi_link.DEVICE_TYPE  # Checked by validate_record.
 
     @property
     def short_id(self):
@@ -259,7 +259,7 @@ class _Session:
 
     def __init__(self, account, server, peer_type, short, full, peer, cached):
         _require(_current(account._issuer, account._leaf))
-        _require(type(peer_type) is int and peer_type in (1, 2, 21))
+        _require(type(peer_type) is int and peer_type in (1, 2, xiaomi_link.DEVICE_TYPE))
         _require(type(short) is str and re.fullmatch('[0-9A-F]{8}', short)
                  and short != account.short_id)
         _require(full is None or (type(full) is str and re.fullmatch('[0-9A-F]{64}', full)

@@ -344,7 +344,7 @@ class XiaomiLinkTests(unittest.TestCase):
         record = self.record()
         self.assertEqual(set(record), {'version', 'userID', 'deviceID', 'deviceType', 'privateKey',
                                        'issuer', 'certificate', 'expiresAt'})
-        self.assertEqual((record['version'], record['userID'], record['deviceType']), (1, '123', 21))
+        self.assertEqual((record['version'], record['userID'], record['deviceType']), (1, '123', 14))
         self.assertRegex(record['deviceID'], r'^androp-mac-[a-f0-9]{32}$')
         self.assertTrue(record['privateKey'].startswith('-----BEGIN PRIVATE KEY-----'))
         self.assertEqual(self.client.call_count, 2)
@@ -375,7 +375,7 @@ class XiaomiLinkTests(unittest.TestCase):
         cases = [b'\xff', raw + b'\n', b'\xef\xbb\xbf' + raw, raw + b' ' * 16384,
                  b'{"version":1,' + raw[1:], raw.replace(b'{', b'{\r', 1), b'[]',
                  encode(dict(record, session=MARKER)), encode({k: v for k, v in record.items() if k != 'issuer'})]
-        for key, bad in [('version', True), ('version', 1.0), ('version', 2), ('deviceType', 21.0),
+        for key, bad in [('version', True), ('version', 1.0), ('version', 2), ('deviceType', 14.0), ('deviceType', 21),
                          ('deviceType', 4), ('userID', 123), ('userID', '0'), ('userID', '0123'),
                          ('userID', '999'), ('userID', '１２３'), ('deviceID', 'androp-mac-' + 'A'*32),
                          ('deviceID', other['deviceID']), ('privateKey', other['privateKey']),

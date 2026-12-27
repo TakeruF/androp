@@ -10,9 +10,9 @@ import Testing
     deinit { try? FileManager.default.removeItem(at: lockDirectory) }
 
     // Only single-byte placeholders inside the PEM envelopes.
-    private func fixture(expired: Bool = false) throws -> XiaomiLinkRecord {
+    private func fixture(expired: Bool = false, deviceType: Int = 14) throws -> XiaomiLinkRecord {
         let expires = expired ? 42 : Int(Date().timeIntervalSince1970) + 3600
-        let json = #"{"version":1,"userID":"123","deviceID":"androp-mac-00000000000000000000000000000000","deviceType":21,"privateKey":"-----BEGIN PRIVATE KEY-----\nQQ==\n-----END PRIVATE KEY-----\n","issuer":"-----BEGIN CERTIFICATE-----\nQg==\n-----END CERTIFICATE-----\n","certificate":"-----BEGIN CERTIFICATE-----\nQw==\n-----END CERTIFICATE-----\n","expiresAt":\#(expires)}"#
+        let json = #"{"version":1,"userID":"123","deviceID":"androp-mac-00000000000000000000000000000000","deviceType":\#(deviceType),"privateKey":"-----BEGIN PRIVATE KEY-----\nQQ==\n-----END PRIVATE KEY-----\n","issuer":"-----BEGIN CERTIFICATE-----\nQg==\n-----END CERTIFICATE-----\n","certificate":"-----BEGIN CERTIFICATE-----\nQw==\n-----END CERTIFICATE-----\n","expiresAt":\#(expires)}"#
         return try XiaomiLinkRecord(validating: Data(json.utf8))
     }
 
@@ -981,6 +981,26 @@ import Testing
         model.unlink()
         try await waitFor { !model.busy }
         #expect(model.state == .empty)
+    }
+
+    @Test func registrationAsGenericPCMustBeLinkedAgain() async throws {
+        // Builds up to 14146 registered type 21. Never hand such a record to the engine.
+        let current = try fixture()
+        let store = Memory(try fixture(deviceType: 21)), fake = Fake(current), engine = Engine(current)
+        let model = XiaomiLinkModel(storage: store, helper: fake, lockDirectory: lockDirectory)
+        model.engineReady(engine)
+        try await waitFor { model.failure != nil && !model.busy }
+        #expect(model.state == .unverified && model.failure == .outdated)
+        #expect(fake.checks == 0 && engine.binds == 0 && !model.canUseBinding)
+        model.beginUnlink()
+        model.unlink()
+        try await waitFor { !model.busy }
+        #expect(model.state == .empty && model.failure == nil)
+        model.begin()
+        model.confirmLink()
+        try await waitFor { engine.binds == 1 }
+        #expect(model.isLinked && fake.links == 1)
+        #expect(throws: XiaomiLinkKeychainError.invalidRecord) { try self.fixture(deviceType: 4) }
     }
 
     @Test func failedStorageAndConcurrentRegistration() async throws {

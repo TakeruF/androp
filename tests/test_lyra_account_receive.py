@@ -100,7 +100,7 @@ class AccountReceiveTests(unittest.IsolatedAsyncioTestCase):
                 txt = advertisement(bytes.fromhex(self.mac.short_id), 5000, b'Mac',
                                     linked_pc=True, public_sharing=public)
                 data = base64.b64decode(txt[9:1+txt[0]])
-                self.assertEqual(data[2], 21)
+                self.assertEqual(data[2], 14)
                 self.assertEqual(data[7:10], bytes([1, 1, flag]))
                 self.assertIn(b'anDropSvc=' + ch._OWN, txt)
                 self.assertNotIn(self.mac.account_id.encode(), txt)

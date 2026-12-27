@@ -21,16 +21,17 @@ import unittest
 import lyra_account_link as link_module
 import lyra_account_session as ch
 import lyra_listen
+import xiaomi_link
 from lyra_account_codec import fields, pb
 from lyra_control import Control
 from lyra_discovery import Candidate, Withdrawal
 from lyra_lane import Lane
-from lyra_receiver import Inbox
+from lyra_receiver import Inbox, MACBOOK_TYPE
 from lyra_sender import batch_sources
 from test_lyra_account_receive import PhoneTransfer, bound_engine, local, phone_account
 from test_lyra_account_send import mishare_accepts
 
-DIALED = b'pcmanager:miLyraShareTransfer'
+DIALED = b'com.xiaomi.hyperConnect:miLyraShareTransfer'
 SERVED = b'com.miui.mishare.connectivity:miLyraShareTransfer'
 
 
@@ -108,8 +109,13 @@ class PhoneEnd:
         """What MiShare keeps from a device record, and then shows in its list."""
         ch._check_device(record, self.account, self.peer)
         device = fields(record, repeated=(14,))
-        services = {fields(row)[1]: fields(row) for row in device[14]}
-        listed = device[2] in (1, 2, 4, 21) and services.get(b'miLyraShare', {}).get(4) == 1
+        # The device type alone selects the package that the phone then dials.
+        # Macs (13 to 17) appear from HyperOS 2 on, other computers always.
+        package = b'com.xiaomi.hyperConnect' if 11 <= device[2] <= 17 else b'pcmanager'
+        services = {(row[2], row[1]): row for row in map(fields, device[14])}
+        listed = device[2] in (1, 2, 4, 21, *range(11, 18)) and all(
+            services.get((package, name), {}).get(4) == 1 for name in (b'miLyraShare', b'miLyraShareTransfer'))
+        self.dials, self.services = package + b':miLyraShareTransfer', services
         self.records.put_nowait(device[1] if listed else None)
 
     async def serve(self):
@@ -158,7 +164,7 @@ class PhoneEnd:
             assert reply[3] == 1 and reply[4] == name and group[1] == 1
             self.peer.verify_share_proof(fields(group[3])[3])
             return channel
-        short, kind = self.mac.short_id, 21
+        short, kind = self.mac.short_id, 14
         channel.session = self.account.client(kind, short, expected_full=self.mac.full_id,
                                               peer=self.peer if cached else None, cached=cached)
         first = pb((1, 1), (2, channel.session.client_notify()))
@@ -318,10 +324,32 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
 
     # What the phone needs in order to list this Mac and to reach it
 
+    async def test_every_introduction_names_the_same_kind_of_mac(self):
+        self.assertEqual({xiaomi_link.DEVICE_TYPE, ch._MAC, MACBOOK_TYPE, self.mac.device_type}, {14})
+        end, link, candidate = await self.connect(wait=False)
+        read, first = end.main.wire._read, []
+
+        async def record(kind):
+            result = await read(kind)
+            first.append(result[1])
+            return result
+        end.main.wire._read = record
+        async with asyncio.timeout(4):
+            await end.serve()
+        # Mi Clip wire.rs: a Mac connects as type 14 over medium 256.
+        sync = fields(first[0][3])
+        self.assertEqual((sync.keys(), sync[3]), ({1, 2, 3}, 256))
+        self.assertEqual(fields(sync[2]), {2: self.mac.short_id.encode(), 3: 1, 4: self.mac.account_id[:4].encode(),
+                                           5: 14, 6: b'Mac', 9: 384})
+        # Mi Clip networking.rs: both services carry the Mac package.
+        self.assertEqual(end.dials, DIALED)
+        self.assertEqual(end.services[b'com.xiaomi.hyperConnect', b'miLyraShare'][3], bytes(7) + b'\1')
+        self.assertFalse([key for key in end.services if key[0] == b'pcmanager'])
+
     async def test_phone_lists_the_mac_and_sends_over_the_same_link(self):
         end, link, _ = await self.connect()
         contents = secrets.token_bytes(150000)
-        channel = await end.open(DIALED)
+        channel = await end.open(end.dials)
         self.assertEqual(await end.request(channel), 0)
         await self.deliver(channel, contents)
         await self.until(lambda: not self.engine.busy)
@@ -420,13 +448,15 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         self.engine.phone_links.observe(candidate)  # It must not be asked at every advertisement.
         self.assertEqual(self.engine.phone_links.links, [])
 
-    async def refused_sync(self, change):
+    async def altered_sync(self, change, *, refused=False):
         """Alter the phone's first reply. Return what the diagnostics then show."""
         end, link, _ = await self.connect(wait=False)
         original = link.main.wire._read
 
         async def read(kind):
             _, physical = await original(kind)
+            if kind != 1:
+                return kind, physical
             body = fields(physical[4], repeated=(6,))
             device = fields(body[2])
             change(body, device)
@@ -439,36 +469,85 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
             with suppress(Exception):
                 async with asyncio.timeout(1):
                     await end.serve()
-            await self.until(lambda: not self.engine.phone_links.links)
-        self.assertNotIn('xiaomi_link_ready', self.codes())
-        [closed] = [event for event in self.events if event['detail'] == 'xiaomi_link_closed']
-        self.assertEqual((closed['error_type'], closed['reason']), ('ValueError', ''))
+            await self.until(lambda: link.online or not self.engine.phone_links.links)
         stages = [event for event in self.events if event['detail'] == 'xiaomi_link_mismatch']
         self.assertTrue(all(event.keys() <= {'detail', 'phase'} for event in stages), stages)
-        self.assertEqual(closed['phase'], stages[0]['phase'])
-        return [event['phase'] for event in stages]
+        stages = [event['phase'] for event in stages]
+        closed = [event for event in self.events if event['detail'] == 'xiaomi_link_closed']
+        self.assertEqual('xiaomi_link_ready' in self.codes(), not refused)
+        if refused:
+            self.assertEqual([(e['phase'], e['error_type'], e['reason']) for e in closed],
+                             [(stages[0], 'ValueError', '')])
+        else:
+            self.assertEqual(closed, [])
+            self.assertEqual(link.peer.full_id, self.phone.full_id)
+        return stages
 
-    async def test_wrong_sync_account_hint_has_redacted_open_phase(self):
+    async def test_an_unexpected_account_hint_is_reported_and_the_certificate_decides(self):
         def change(_, device):
             device[4] = b'bad!'
-        self.assertEqual(await self.refused_sync(change), ['link_open_account_hint'])
+        self.assertEqual(await self.altered_sync(change), ['link_open_account_hint_form'])
+
+    async def test_a_phone_that_names_another_account_is_left_alone(self):
+        def change(_, device):
+            device[4] = b'0BAD'
+        with patch.object(ch, '_feature', side_effect=AssertionError('sent an account digest')):
+            self.assertEqual(await self.altered_sync(change, refused=True), ['link_open_account_hint'])
+        after, _ = self.engine.phone_links.retry[self.phone.short_id]
+        self.assertGreater(after - time.monotonic(), 500)
+
+    async def test_another_account_without_a_hint_is_not_tried_again_soon(self):
+        end, link, _ = await self.connect(wait=False)
+        digest, check, phone = ch._feature, ch._check_feature, self.phone
+        other = SimpleNamespace(account_id='0BAD' + 60 * '0')
+        with (patch.object(ch, '_feature', side_effect=lambda who, nonce: digest(other if who is phone else who, nonce)),
+              patch.object(ch, '_check_feature', side_effect=lambda raw, who, nonce: who is phone or check(raw, who, nonce))):
+            with suppress(Exception):
+                async with asyncio.timeout(1):
+                    await end.serve()
+            await self.until(lambda: not self.engine.phone_links.links)
+        [closed] = [e for e in self.events if e['detail'] == 'xiaomi_link_closed']
+        self.assertEqual((closed['phase'], closed['reason']), ('link_proof', 'other_account'))
+        after, _ = self.engine.phone_links.retry[self.phone.short_id]
+        self.assertGreater(after - time.monotonic(), 500)
 
     async def test_missing_account_hint_has_its_own_phase(self):
         def change(_, device):
             del device[4]
-        self.assertEqual(await self.refused_sync(change), ['link_open_account_hint_absent'])
+        self.assertEqual(await self.altered_sync(change), ['link_open_account_hint_absent'])
 
-    async def test_one_attempt_names_every_difference_in_the_reply(self):
+    async def test_descriptive_differences_do_not_end_the_connection(self):
         def change(body, device):
             body[1] += 1
             body[3] = 64
-            device[2] = b'0A0B0C0D'
+            body[4] = b'auth'
+            body[5] = 2
+            body[6] = (b'\xff',)
             device[3] = 2
-            device[4] = bytes.fromhex('0A0B0C0D')  # As Mi Clip fills it in.
+            device[4] = bytes.fromhex(self.phone.short_id)  # As Mi Clip fills it in.
+        self.assertEqual(await self.altered_sync(change), [
+            'link_open_sync_auth', 'link_open_sync_time', 'link_open_sync_medium', 'link_open_sync_medium_dup',
+            'link_open_network_info', 'link_open_device_version', 'link_open_account_hint_device'])
+
+    async def test_another_device_is_refused_and_every_difference_named(self):
+        def change(body, device):
+            body[3] = 64
+            device[2] = b'0A0B0C0D'
+            device[4] = bytes.fromhex('0A0B0C0D')
             device[5] = 2
-        self.assertEqual(await self.refused_sync(change), [
-            'link_open_sync_time', 'link_open_sync_medium', 'link_open_device_version',
-            'link_open_account_hint_device', 'link_open_candidate_type', 'link_open_candidate_id'])
+        self.assertEqual(await self.altered_sync(change, refused=True), [
+            'link_open_candidate_type', 'link_open_candidate_id', 'link_open_sync_medium',
+            'link_open_account_hint_device'])
+
+    async def test_a_matching_hint_never_replaces_the_certificate(self):
+        stranger = phone_account(self.mac, self.ca, uid='932')
+        end, link, _ = await self.connect(stranger, wait=False)
+        with suppress(Exception):
+            async with asyncio.timeout(1):
+                await end.serve()
+        await self.until(lambda: not self.engine.phone_links.links)
+        self.assertNotIn('xiaomi_link_mismatch', self.codes())
+        self.assertNotIn('xiaomi_link_ready', self.codes())
 
     def test_every_open_phase_survives_the_diagnostics_filter(self):
         root = Path(__file__).parent.parent / 'Sources'

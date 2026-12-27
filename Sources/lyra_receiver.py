@@ -19,8 +19,14 @@ from lyra_session import Agreement, EVERYONE, Session, require
 
 
 MAX_BUSINESS = 1024**2
+# To a Mac, MiShare 5.5.2 adds previews of up to three files to the invitation:
+# PNG of any size if one has transparency, else JPEG of up to full quality. To
+# type 21 it sends only one. Same ceiling as HyperClix express.rs.
+MAX_INVITATION = 16 * 1024**2
+MAX_PARTS = 4096
 MAX_FILES = 256
-# Xiaomi NetBus device type for the Mac receiving a share, in both Bonjour and sync.
+# Xiaomi NetBus device type for this Mac in Bonjour and in its first reply, with
+# or without a linked account. The account certificate names the same type.
 MACBOOK_TYPE = 14
 
 
@@ -107,7 +113,7 @@ async def read_block(reader, cipher, stream, pos, remaining):
 def invitation_fields(data):
     """Use control field rules, with length-delimited file entries as the sole exception."""
     try:
-        return fields(data, limit=MAX_BUSINESS)
+        return fields(data, limit=MAX_INVITATION)
     except ProtocolError as exc:
         if str(exc) != 'bad_tag':
             raise
@@ -150,7 +156,7 @@ def invitation_fields(data):
 
 
 def manifest(offer):
-    entry = fields(offer.get(5), limit=MAX_BUSINESS)
+    entry = fields(offer.get(5), limit=MAX_INVITATION)
     raw = entry.get(1)
     require(isinstance(raw, bytes) and 0 < len(raw) <= 240, 'file_name')
     name = raw.decode()
@@ -185,9 +191,9 @@ class Inbox:
 
     async def request(self, kind):
         parts = bytearray()
-        limit = MAX_BUSINESS
+        limit = MAX_INVITATION if kind == 1 else MAX_BUSINESS
         async with asyncio.timeout(20):
-            for index in range(128):
+            for index in range(MAX_PARTS if kind == 1 else 128):
                 event = await self.lane.event(2, 20)
                 sequence = value(event, 0, 3)
                 if not index:
@@ -244,7 +250,7 @@ class Inbox:
             multiple = isinstance(offer.get(5), tuple)
             if batch is not None:
                 entry = offer.get(5)
-                first = fields(entry[0] if multiple else entry, limit=MAX_BUSINESS)
+                first = fields(entry[0] if multiple else entry, limit=MAX_INVITATION)
                 candidate = first.get(8)
                 if isinstance(candidate, bytes) and 0 < len(candidate) <= 32768:
                     batch.thumbnail = candidate

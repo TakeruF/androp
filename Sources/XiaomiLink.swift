@@ -10,7 +10,7 @@ import SwiftUI
 
 nonisolated enum XiaomiLinkFailure: String, Error {
     case invalid, expired, denied, network, timeout, unavailable, keychain, cancelled
-    case locked, keychainLocked, changed, qrRequestFailed, qrLoginFailed, qrExpired, approvalUnknown, registrationTimeout
+    case locked, keychainLocked, changed, outdated, qrRequestFailed, qrLoginFailed, qrExpired, approvalUnknown, registrationTimeout
 
     @MainActor var message: String {
         switch self {
@@ -35,6 +35,8 @@ nonisolated enum XiaomiLinkFailure: String, Error {
         case .cancelled: L("Cancelled.", "已取消。")
         case .locked: L("Can’t change the registration right now. Close any other copy of anDrop and try again.",
                         "暂时无法更改注册信息。请关闭其他正在运行的 anDrop 后重试。")
+        case .outdated: L("This version identifies itself to Xiaomi devices as a Mac. Unlink, then scan a new QR code to link again.",
+                          "此版本改用 Mac 身份连接小米设备。请先解除关联，再重新扫码关联一次。")
         case .changed: L("The saved registration changed. Check Keychain again before unlinking.",
                          "注册信息已更改。请先重新检查钥匙串，再解除关联。")
         }
@@ -919,6 +921,7 @@ enum XiaomiBindingCommand {
     }
 
     private func verify(_ record: XiaomiLinkRecord) async throws {
+        guard record.isMac else { throw XiaomiLinkFailure.outdated }
         guard record.expiresAt > Date() else { throw XiaomiLinkFailure.expired }
         _ = try await helper.run(.check(record), qr: { _ in }, approved: {})
         try Task.checkCancellation()
@@ -1112,6 +1115,7 @@ struct XiaomiLinkSettings<Artwork: View>: View {
         case .empty: L("Link this Mac using Xiaomi Account on your phone.",
                        "用手机上的「小米账号」扫码关联。")
         case .unknown: L("Account status unknown", "尚未确认关联状态")
+        case .unverified where model.failure == .outdated: L("Link this Mac again", "需要重新关联")
         case .unverified: L("Verification required", "需要重新验证")
         case .linked where model.canUseBinding: L("Verified devices on this account are trusted.", "已信任该账号下通过验证的设备。")
         case .linked where model.isLinked: L("Linked. Account verification is unavailable.", "已关联，账号验证暂不可用。")
@@ -1128,7 +1132,7 @@ struct XiaomiLinkSettings<Artwork: View>: View {
             Button(L("Check Keychain", "检查钥匙串"), action: model.restore)
         case .linked, .expired, .unverified:
             VStack(alignment: .trailing, spacing: 6) {
-                if model.state == .unverified {
+                if model.state == .unverified && model.failure != .outdated {
                     Button(L("Verify again", "重新验证"), action: model.restore)
                 }
                 Button(L("Unlink", "解除关联"), role: .destructive, action: model.beginUnlink)

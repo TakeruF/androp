@@ -76,9 +76,9 @@ def issue(name, certified_key, signer, *, ca=False, issuer=None, start=-5, end=3
 
 
 def registration(device, private, issuer, signer, uid=UID, **options):
-    leaf = issue(subject(cn(device, uid, 21)), private, signer, **options)
+    leaf = issue(subject(cn(device, uid, 14)), private, signer, **options)
     return json.dumps(dict(
-        version=1, userID=uid, deviceID=device, deviceType=21,
+        version=1, userID=uid, deviceID=device, deviceType=14,
         privateKey=private.private_bytes(PEM, serialization.PrivateFormat.PKCS8,
                                          serialization.NoEncryption()).decode('ascii'),
         issuer=issuer.public_bytes(PEM).decode('ascii'), certificate=leaf.public_bytes(PEM).decode('ascii'),
@@ -119,8 +119,8 @@ class AccountAuthTests(unittest.TestCase):
 
     def connect(self, a=None, b=None, *, pins=(None, None), cached=False):
         a, b = a or self.a, b or self.b
-        left = a.client(21, b.short_id, expected_full=b.full_id, peer=pins[0], cached=cached)
-        right = b.server(21, a.short_id, expected_full=a.full_id, peer=pins[1], cached=cached)
+        left = a.client(14, b.short_id, expected_full=b.full_id, peer=pins[0], cached=cached)
+        right = b.server(14, a.short_id, expected_full=a.full_id, peer=pins[1], cached=cached)
         first = left.client_notify()
         self.assertEqual(set(fields(first)), {1, 2, 7 if cached else 6})
         second = right.handle(first)
@@ -136,7 +136,7 @@ class AccountAuthTests(unittest.TestCase):
 
     def test_host_record_revalidation_and_redaction(self):
         self.assertTrue(self.a.full_id == full(MAC_A) and self.a.short_id == full(MAC_A)[:8])
-        self.assertTrue(self.a.account_id == full(UID) and self.a.device_type == 21)
+        self.assertTrue(self.a.account_id == full(UID) and self.a.device_type == 14)
         for bad in (b'', bytearray(self.raw), self.raw + b'\n', b'{"privateKey":"synthetic-secret"}',
                     self.raw.replace(b'"version":1', b'"version":1,"version":1'),
                     registration(MAC_A, self.a_key, self.issuer, key()),
@@ -202,7 +202,7 @@ class AccountAuthTests(unittest.TestCase):
         other = issue(subject('test issuer'), self.ca, self.ca, ca=True, extensions=(ski,))
         aki = x509.AuthorityKeyIdentifier(ski.digest, names, other.serial_number)
         b = auth.load_account(registration(MAC_B, self.b_key, other, self.ca, extensions=(aki,)))
-        client, server = account.client(21, b.short_id), b.server(21, account.short_id)
+        client, server = account.client(14, b.short_id), b.server(14, account.short_id)
         self.reject(client.handle, server.handle(client.client_notify()))
 
     def test_expired_peer_alone_invalidates_known_peer_and_active_session(self):
@@ -213,7 +213,7 @@ class AccountAuthTests(unittest.TestCase):
         with patch.object(auth, 'datetime') as clock:
             clock.now.return_value = later
             self.assertFalse(client.complete or server.complete)
-            self.reject(self.a.client, 21, b.short_id, peer=known, cached=True)
+            self.reject(self.a.client, 14, b.short_id, peer=known, cached=True)
             self.assertTrue(self.a.device_credential())
 
     def test_require_known_identity_for_cached_mode_and_check_pin(self):
@@ -221,20 +221,20 @@ class AccountAuthTests(unittest.TestCase):
         for params in ({'cached': True}, {'peer': right.peer}, {'peer': object()},
                        {'peer': left.peer, 'cached': 1}, {'expected_full': self.a.full_id},
                        {'expected_full': self.b.short_id}):
-            self.reject(self.a.client, 21, self.b.short_id, **params)
+            self.reject(self.a.client, 14, self.b.short_id, **params)
         for kind, short in ((True, self.b.short_id), (0, self.b.short_id), (4, self.b.short_id),
-                            (21, self.a.short_id), (21, ''), (21, '0000000z'), (21, b'12345678')):
+                            (14, self.a.short_id), (14, ''), (14, '0000000z'), (14, b'12345678')):
             self.reject(self.a.server, kind, short)
         for private in (self.b_key, key()):
             changed = auth.load_account(registration(MAC_B, private, self.issuer, self.ca))
-            client = self.a.client(21, changed.short_id, peer=left.peer)
-            server = changed.server(21, self.a.short_id)
+            client = self.a.client(14, changed.short_id, peer=left.peer)
+            server = changed.server(14, self.a.short_id)
             self.reject(client.handle, server.handle(client.client_notify()))
         changed_local = auth.load_account(registration(MAC_A, self.a_key, self.issuer, self.ca))
-        self.reject(changed_local.server, 21, self.b.short_id, peer=left.peer, cached=True)
+        self.reject(changed_local.server, 14, self.b.short_id, peer=left.peer, cached=True)
         self.reject(self.a.server, 1, self.b.short_id, peer=left.peer, cached=True)
-        self.reject(self.a.server(21, self.b.short_id, peer=left.peer, cached=True).handle,
-                    self.b.client(21, self.a.short_id).client_notify())
+        self.reject(self.a.server(14, self.b.short_id, peer=left.peer, cached=True).handle,
+                    self.b.client(14, self.a.short_id).client_notify())
 
     def test_account_issuer_key_and_physical_binding_in_both_roles(self):
         other = key()
@@ -243,25 +243,25 @@ class AccountAuthTests(unittest.TestCase):
                        registration(MAC_B, self.b_key, ca2, other),
                        registration(MAC_B, self.a_key, self.issuer, self.ca)):
             b = auth.load_account(record)
-            client, server = self.a.client(21, b.short_id), b.server(21, self.a.short_id)
+            client, server = self.a.client(14, b.short_id), b.server(14, self.a.short_id)
             self.reject(client.handle, server.handle(client.client_notify()))
-        for kind, short, expected in ((1, self.b.short_id, None), (21, 'DEADBEEF', None),
-                                      (21, self.b.short_id, self.b.short_id + '0' * 56)):
+        for kind, short, expected in ((1, self.b.short_id, None), (14, 'DEADBEEF', None),
+                                      (14, self.b.short_id, self.b.short_id + '0' * 56)):
             client = self.a.client(kind, short, expected_full=expected)
-            server = self.b.server(21, self.a.short_id)
+            server = self.b.server(14, self.a.short_id)
             self.reject(client.handle, server.handle(client.client_notify()))
             server = self.a.server(kind, short, expected_full=expected)
-            client = self.b.client(21, self.a.short_id)
+            client = self.b.client(14, self.a.short_id)
             self.reject(server.handle, client.handle(server.handle(client.client_notify())))
             self.assertFalse(server.complete)
 
     def test_early_access_unexpected_frames_and_terminal_failure(self):
         for operation in (lambda s: s.peer, lambda s: s.encrypt(b'x'), lambda s: s.decrypt(b'x'),
                           lambda s: s.take_private_data(), lambda s: s.handle(b'')):
-            session = self.a.client(21, self.b.short_id)
+            session = self.a.client(14, self.b.short_id)
             self.reject(operation, session)
             self.reject(session.client_notify)
-        client = self.a.client(21, self.b.short_id)
+        client = self.a.client(14, self.b.short_id)
         first = client.client_notify()
         self.reject(client.client_notify)
         body = fields(fields(fields(first)[6])[2])
@@ -269,30 +269,30 @@ class AccountAuthTests(unittest.TestCase):
                     pb((1, 2), (2, 1), (6, b'')), envelope(1, pb((1, body[1]))),
                     envelope(1, pb((1, body[1]), (2, FLAG), (3, pb((1, 0))))),
                     envelope(3, pb((1, b'bad'))), bytes(65536), b'\x08\x82\x00', b''):
-            server = self.b.server(21, self.a.short_id)
+            server = self.b.server(14, self.a.short_id)
             self.reject(server.handle, bad)
             self.reject(server.handle, first)
             self.assertFalse(server.complete)
-        server = self.b.server(21, self.a.short_id)
+        server = self.b.server(14, self.a.short_id)
         server.handle(first)
         self.reject(server.handle, first)
 
     def test_invalid_suite_and_reflection(self):
         def notify(suite):
             return envelope(1, pb((1, pb(*suite.items())), (2, FLAG), (3, FLAG)))
-        client = self.a.client(21, self.b.short_id)
+        client = self.a.client(14, self.b.short_id)
         suite = fields(fields(fields(fields(client.client_notify())[6])[2])[1])
         for tag, value in ((1, 2), (2, bytes(31)), (3, 32), (4, 2), (5, b''),
                            (5, pb((1, 1), (2, b'\x04' + bytes(64)))), (6, b'extra')):
-            self.reject(self.b.server(21, self.a.short_id).handle, notify({**suite, tag: value}))
+            self.reject(self.b.server(14, self.a.short_id).handle, notify({**suite, tag: value}))
         for tag in (2, 5):
-            server = self.b.server(21, self.a.short_id)
+            server = self.b.server(14, self.a.short_id)
             other = fields(server._suite())
             self.reject(server.handle, notify({**suite, tag: other[tag]}))
 
     def test_proof_integrity_and_record_replay(self):
-        client = self.a.client(21, self.b.short_id)
-        server = self.b.server(21, self.a.short_id)
+        client = self.a.client(14, self.b.short_id)
+        server = self.b.server(14, self.a.short_id)
         last = server.handle(client.handle(server.handle(client.client_notify())))
         self.reject(client.handle, flip(last))
         self.reject(client.handle, last)
@@ -315,15 +315,15 @@ class AccountAuthTests(unittest.TestCase):
         left, right = self.connect()
         peer = left.peer
         credential = self.b.device_credential()
-        pending = self.a.client(21, self.b.short_id)
-        reply = self.b.server(21, self.a.short_id).handle(pending.client_notify())
+        pending = self.a.client(14, self.b.short_id)
+        reply = self.b.server(14, self.a.short_id).handle(pending.client_notify())
         later = datetime.now(timezone.utc) + timedelta(hours=1)
         with patch.object(auth, 'datetime') as clock:
             clock.now.return_value = later
             self.reject(pending.handle, reply)
             self.assertFalse(left.complete or right.complete)
             self.reject(left.encrypt, b'late')
-            self.reject(self.a.server, 21, self.b.short_id, peer=peer, cached=True)
+            self.reject(self.a.server, 14, self.b.short_id, peer=peer, cached=True)
             self.reject(self.b.device_credential)
             self.reject(peer.verify_device_credential, credential)
         self.assertFalse(left.complete or right.complete)

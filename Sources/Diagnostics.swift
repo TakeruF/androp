@@ -184,7 +184,7 @@ final class DiagnosticsStore {
         "link_open_write", "link_open_frame", "link_open_sync_fields", "link_open_sync_auth", "link_open_sync_medium",
         "link_open_sync_medium_dup", "link_open_sync_id", "link_open_sync_time",
         "link_open_network_info", "link_open_device_fields", "link_open_device_type",
-        "link_open_device_version", "link_open_account_hint", "link_open_account_hint_absent",
+        "link_open_device_version", "link_open_account_hint", "link_open_account_hint_absent", "link_open_account_hint_form",
         "link_open_account_hint_device", "link_open_device_id", "link_open_candidate_type",
         "link_open_candidate_id"
     ]

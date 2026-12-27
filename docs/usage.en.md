@@ -8,6 +8,8 @@ Connect both devices to the same IPv4 Wi-Fi network. For guest sharing, choose E
 
 **Testing same-account transfers in build 14141.** In Settings → Transfers → Xiaomi Account, choose Link Account. On your phone, go to Settings → Xiaomi Account → Scan. Scan the QR code and confirm sign-in. After registration, anDrop checks the peer during each incoming account session. Verified phones and tablets follow the trusted-device auto-accept switch. Signing in alone does not guarantee compatibility. From the Mac, anDrop first tries to verify the selected device on the same Xiaomi account. If setup fails before the invitation, anDrop switches to guest mode. The phone or tablet decides whether to ask for confirmation. A declined or already submitted invitation is never retried automatically.
 
+Registration now uses the Mac device type. If you linked this Mac before, unlink it and scan a new QR code once. According to the code of Xiaomi Share 5.5.2, a phone lists Macs on the same account only on HyperOS 2 or later. This has not been verified on a real phone.
+
 ## Send and receive
 
 Enable Bluetooth and Wi-Fi on both devices and join the same local network. Receiving is enabled whenever anDrop is running. Quit anDrop to stop receiving.

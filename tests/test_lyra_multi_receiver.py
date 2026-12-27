@@ -15,7 +15,7 @@ from lyra_control import ProtocolError, fields, message
 from lyra_express import business, choice, chunk, node, number, offset, parse, value
 from lyra_incoming_batch import IncomingBatch
 from lyra_listen import listen
-from lyra_receiver import Inbox, batch_manifest, invitation_fields
+from lyra_receiver import MAX_BUSINESS, MAX_INVITATION, Inbox, batch_manifest, invitation_fields
 
 
 TASK = b'fixture-task'
@@ -105,6 +105,29 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         return [business(1, 1, invitation(self.first, self.second)),
                 start(b'second', 17, b'empty.bin', 0),
                 start(b'first', 4, b'first.txt', 3), self.finish]
+
+    async def request(self, kind, body, piece):
+        payload = message((1, kind), (2, body))
+        rows = [choice(2, number(0, 9), node(5, 1, payload[k:k + piece]), node(1, 2, bytes([k + piece < len(payload)])))
+                for k in range(0, len(payload), piece)]
+        inbox = Inbox(None)
+        inbox.lane = SimpleNamespace(event=AsyncMock(side_effect=[parse(row, 2) for row in rows]))
+        return await inbox.request(kind)
+
+    async def test_previews_sent_to_a_mac_fit_but_stay_bounded(self):
+        # MiShare T1/l.java: up to three previews (field 8) and the first one again.
+        def offer(size):
+            files = [message((1, b'photo%d.png' % n), (2, 5), (3, b'%d' % n), (8, bytes(size)), (9, 1)) for n in range(3)]
+            return message((1, 1), (3, TASK), (4, bytes(size)), *((5, file) for file in files))
+        for piece in (61440, 8000):
+            with self.subTest(piece=piece):
+                files, total = batch_manifest(await self.request(1, offer(1_500_000), piece))
+                self.assertEqual((len(files), total), (3, 15))
+                with self.assertRaisesRegex(ProtocolError, 'multipart'):
+                    await self.request(1, offer(MAX_INVITATION // 4), piece)
+        # No other message became larger.
+        with self.assertRaisesRegex(ProtocolError, 'multipart'):
+            await self.request(7, message((2, bytes(MAX_BUSINESS))), 61440)
 
     def test_repeated_file_entries_only_in_invitation(self):
         rows = [entry(b'a.txt', 0, str(n).encode()) for n in range(256)]
