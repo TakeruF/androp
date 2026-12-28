@@ -341,29 +341,48 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         case .running where !suiteUsable:
             return L("Turn on sharing to use vivo Share.", "开启文件共享后可使用 vivo 互传。")
         case .running:
-            return L("Pausing interrupts Office Kit connections and transfers. It resumes automatically.",
-                     "暂停会中断办公套件的连接和传输，用完后自动恢复。")
+            return L("Pausing interrupts Office Kit connections and transfers. It resumes when you quit anDrop.",
+                     "暂停会中断办公套件的连接和传输，退出 anDrop 时自动恢复。")
         case .pausing: return L("Pausing vivo Office Kit…", "正在暂停 vivo 办公套件…")
         case .paused:
-            return L("Paused. Resumes after 5 idle minutes, 1 minute after a transfer, or when anDrop quits.",
-                     "闲置 5 分钟、传输结束 1 分钟后或退出 anDrop 时自动恢复。")
+            return L("Paused until you choose Resume Now or quit anDrop.",
+                     "已暂停。可手动恢复，退出 anDrop 时自动恢复。")
         case .resuming: return L("Resuming vivo Office Kit…", "正在恢复 vivo 办公套件…")
         case .stranded: return L("Couldn’t resume. anDrop will retry.", "未能恢复，anDrop 会自动重试。")
         }
     }
-    @objc func pauseVivoSuite() {
+    func pauseVivoSuite() {
         guard canChangeSuite, vivoSuiteState == .running else { return }
         Task { await vivoSuite.pause() }
     }
-    @objc func resumeVivoSuite() {
+    func resumeVivoSuite() {
         guard canChangeSuite, [.paused, .stranded].contains(vivoSuiteState) else { return }
         Task { await vivoSuite.resume() }
     }
-    private func tickVivoSuite() {
-        Task {
-            await vivoSuite.tick(transferring: transfers.contains(where: \.active),
-                                 waiting: !vivoRequests.isEmpty || vivoStatus != nil, usable: suiteUsable)
+
+    @objc private func confirmVivoSuiteChange(_ sender: NSMenuItem) {
+        guard let pause = sender.representedObject as? Bool, canChangeSuite,
+              pause == (vivoSuiteState == .running), NSApp.modalWindow == nil else { return }
+        let dialog = NSAlert()
+        if pause {
+            dialog.messageText = L("Pause vivo Office Kit?", "暂停 vivo 办公套件？")
+            dialog.informativeText = L("This interrupts Office Kit connections and transfers. You can resume it manually, or it will resume when you quit anDrop.",
+                                       "这会中断办公套件的连接和传输。你可以手动恢复，退出 anDrop 时也会自动恢复。")
+        } else {
+            dialog.messageText = L("Resume vivo Office Kit?", "恢复 vivo 办公套件？")
+            dialog.informativeText = L("To use vivo Share in anDrop again, pause Office Kit first.",
+                                       "恢复后，如需在 anDrop 中使用 vivo 互传，请再次暂停办公套件。")
         }
+        dialog.addButton(withTitle: L("Confirm", "确认"))
+        dialog.addButton(withTitle: L("Cancel", "取消")).keyEquivalent = "\u{1b}"
+        NSApp.activate()
+        guard dialog.runModal() == .alertFirstButtonReturn else { return }
+        // Keep the selected action and recheck eligibility after the dialog.
+        if pause { pauseVivoSuite() } else { resumeVivoSuite() }
+    }
+
+    private func tickVivoSuite() {
+        Task { await vivoSuite.tick() }
     }
 
     @Published private(set) var vivoRequests: [String: String] = [:]
@@ -463,14 +482,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if vivoSuiteState != .absent && (vivoSuiteState != .running || suiteUsable) {
             let title: String
             switch vivoSuiteState {
-            case .running: title = L("vivo Office Kit · Port in use", "vivo 办公套件 · 端口被占用")
-            case .paused: title = L("vivo Office Kit · Paused", "vivo 办公套件 · 已暂停")
-            case .stranded: title = L("vivo Office Kit · Resume failed", "vivo 办公套件 · 恢复失败")
+            case .running: title = L("Pause vivo Office Kit…", "暂停 vivo 办公套件…")
+            case .paused, .stranded: title = L("Resume vivo Office Kit…", "恢复 vivo 办公套件…")
             default: title = suiteDetail
             }
-            let selector = vivoSuiteState == .running ? #selector(pauseVivoSuite) : #selector(resumeVivoSuite)
-            let row = NSMenuItem(title: title + (suiteAction.map { "  ·  " + $0 } ?? ""),
-                                 action: canChangeSuite ? selector : nil, keyEquivalent: "")
+            let row = NSMenuItem(title: title, action: canChangeSuite ? #selector(confirmVivoSuiteChange(_:)) : nil, keyEquivalent: "")
+            row.representedObject = vivoSuiteState == .running
             row.target = self
             row.identifier = tag
             row.toolTip = suiteDetail
@@ -734,7 +751,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             while process?.isRunning == true && ProcessInfo.processInfo.systemUptime < until {
                 Thread.sleep(forTimeInterval: 0.02)
             }
-            VivoSuiteClient.shared.restoreBeforeExit()
+            vivoSuite.restoreBeforeExit()
         }
         fileAccess.close()
     }
@@ -1113,7 +1130,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     func showRecipients() {
-        vivoSuite.extend()
         if recipientPanel?.isVisible != true { clearPeers() }
         clearDiscoveryRequests()
         peers.removeAll(where: \.isVivoSuite)
@@ -1520,7 +1536,6 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             command(["command": "scan", "value": true])
         }
         if !t.active { saveHistory() }
-        if vivoSuiteState == .paused { vivoSuite.observeTransfer(transfers.contains(where: \.active)) }
         updates.transferStateDidChange()
         rebuildMenu()
     }

@@ -27,8 +27,30 @@ JOB = f'gui/{os.getuid()}/{LABEL}'
 STUB = '''
 import Foundation
 @main enum Host {
-    static func main() {
-        let connection = NSXPCConnection(serviceName: CommandLine.arguments[1])
+    @MainActor static func main() async {
+        let mode = CommandLine.arguments[1]
+        if mode == "quit-paused" || mode == "quit-stopped" {
+            // Use the app's real controller and synchronous quit path with
+            // only the test job. No engine is holding the port in this host.
+            let suite = VivoSuite(installed: { true })
+            await suite.check()
+            if mode == "quit-paused" {
+                precondition(suite.state == .running)
+                await suite.pause()
+                await suite.tick(now: .now.addingTimeInterval(86_400))
+                precondition(suite.state == .paused && suite.needsRestoreAtExit)
+            } else {
+                precondition(suite.state == .absent && !suite.needsRestoreAtExit)
+            }
+            suite.restoreBeforeExit()
+            precondition(!suite.needsRestoreAtExit)
+            return
+        }
+        runCommands(serviceName: mode)
+    }
+
+    static func runCommands(serviceName: String) {
+        let connection = NSXPCConnection(serviceName: serviceName)
         connection.remoteObjectInterface = NSXPCInterface(with: VivoSuiteControl.self)
         connection.resume()
         while let action = readLine() {
@@ -98,7 +120,7 @@ def main():
         builds = [subprocess.Popen(['swiftc', '-swift-version', '6', '-parse-as-library', '-module-cache-path',
                                     str(stage / name / 'cache'), *map(str, inputs), '-o', str(stage / output)])
                   for name, output, inputs in (
-                      ('a', 'Host', [shared, stage / 'Host.swift']),
+                      ('a', 'Host', [shared, ROOT / 'Sources/VivoSuite.swift', stage / 'Host.swift']),
                       ('b', 'VivoPause', ['-D', 'VIVO_SUITE_TEST', shared, ROOT / 'Sources/VivoSuiteService.swift']))]
         if any([build.wait() for build in builds]):
             raise SystemExit('Build failed')
@@ -144,12 +166,19 @@ def main():
         app = bundle(stage, 'Host.app', HOST, identity, plist)
         other = bundle(stage, 'Other.app', HOST + '.other', identity, plist)
         try:
+            def exercise_quit(mode, running):
+                subprocess.run([app / 'Contents/MacOS/Host', mode], check=True, timeout=30)
+                expect(running)
+                print(f'{mode}: job running = {running}')
+
+            exercise_quit('quit-stopped', False)
             live = host(app)
             check(live, 'status', 'stopped')
             check(live, 'pause', 'absent')  # Never adopt a job that was already off.
             if launchctl('bootstrap', JOB.rsplit('/', 1)[0], plist):
                 raise SystemExit('Could not load the stand-in job')
             expect(True)
+            exercise_quit('quit-paused', True)
             check(live, 'status', 'running')
             for _ in range(3):
                 check(live, 'pause', 'stopped')

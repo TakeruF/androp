@@ -19,6 +19,10 @@ struct SuiteButtonMarker: NSViewRepresentable {
     }
 }
 
+var suiteTestPrepare: (NSAlert) -> Void = { _ in
+    preconditionFailure("Unexpected vivo Office Kit confirmation")
+}
+
 extension AppModel {
     func exerciseVivoPauseControls() throws {
         let pipe = Pipe()
@@ -34,10 +38,12 @@ extension AppModel {
         for _ in 0..<3 { menu.addItem(NSMenuItem()) }
         populateDiscoveryMenu(menu)
         precondition(menu.items.count == 3 && !showSuiteInPicker)
+        var serviceRunning = true
         vivoSuite = VivoSuite(installed: { true }, defaults: selectionTestDefaults) { request in
             switch request {
-            case .pause: return .stopped
-            case .status, .resume: return .running
+            case .pause: serviceRunning = false; return .stopped
+            case .status: return serviceRunning ? .running : .stopped
+            case .resume: serviceRunning = true; return .running
             }
         }
         connectVivoSuite()
@@ -48,17 +54,41 @@ extension AppModel {
             } while vivoSuiteState != state && Date() < until
             precondition(vivoSuiteState == state)
         }
-        func menuAction(_ label: String) {
+        func menuAction(_ label: String, confirm: Bool) {
             populateDiscoveryMenu(menu)
             precondition(menu.items.count == 4)
             let row = menu.items[3]
-            precondition(row.title.hasSuffix(label) && row.isEnabled && row.target === self)
+            precondition(row.title == "\(label) vivo 办公套件…" && row.isEnabled && row.target === self)
+            let original = suiteTestPrepare
+            defer { suiteTestPrepare = original }
+            var prompted = false
+            suiteTestPrepare = { dialog in
+                precondition(!prompted && dialog.messageText == "\(label) vivo 办公套件？")
+                precondition(dialog.buttons.map(\.title) == ["确认", "取消"])
+                precondition(dialog.buttons[1].keyEquivalent == "\u{1b}")
+                prompted = true
+                // Drive the actual modal buttons without activating the test app.
+                dialog.window.alphaValue = 0
+                RunLoop.main.perform(inModes: [.modalPanel]) {
+                    MainActor.assumeIsolated {
+                        precondition(NSApp.modalWindow === dialog.window)
+                        dialog.buttons[confirm ? 0 : 1].performClick(nil)
+                    }
+                }
+            }
             menu.performActionForItem(at: 3)
+            precondition(prompted)
         }
         precondition(vivoDiagnosticState == .officeKit && showSuiteInPicker)
-        menuAction("暂停")
+        menuAction("暂停", confirm: false)
+        waitFor(.running)
+        precondition(serviceRunning && !vivoSuite.needsRestoreAtExit)
+        menuAction("暂停", confirm: true)
         waitFor(.paused)
         precondition(canUseVivo)
+        menuAction("恢复", confirm: false)
+        waitFor(.paused)
+        precondition(!serviceRunning && vivoSuite.needsRestoreAtExit)
         // While an engine is alive the restore action must wait for the
         // matching release, even if an older acknowledgement arrives first.
         let stub = Process()
@@ -67,7 +97,7 @@ extension AppModel {
         stub.standardInput = lifetime
         try stub.run()
         process = stub
-        menuAction("立即恢复")
+        menuAction("恢复", confirm: true)
         waitFor(.resuming)
         guard let token = pendingVivoRelease else { preconditionFailure("Missing port release") }
         func acknowledge(_ value: String) throws {
@@ -111,8 +141,17 @@ extension AppModel {
         defer { settings.close() }
         press(settings, "暂停")
         waitFor(.paused)
+        precondition(suiteDetail.contains("手动恢复") && suiteDetail.contains("退出 anDrop") && !suiteDetail.contains("分钟"))
+        trustedOnly = true
+        engineReady = false
+        tickVivoSuite()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        precondition(!serviceRunning && vivoSuiteState == .paused && canChangeSuite)
         press(settings, "立即恢复")
         waitFor(.running)
+        trustedOnly = false
+        engineReady = true
+        precondition(serviceRunning)
         selectedFiles = [URL(fileURLWithPath: "/tmp/anDrop-test.pdf")]
         prepareRecipientPanel()
         guard let panel = recipientPanel else { preconditionFailure("Missing picker") }

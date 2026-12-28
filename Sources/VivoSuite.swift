@@ -2,9 +2,10 @@
 // Copyright (c) 2026 anDrop contributors
 
 import Foundation
+import os
 
 /// PC Suite's background service keeps UDP 2200 even after PC Suite quits.
-/// Pause it only for the user's vivo transfer, and always bring it back.
+/// A user-requested pause lasts until manual resume or anDrop exits.
 ///
 /// While that service is loaded the engine must not open the port at all. If
 /// anDrop binds first, both appear to work and each misses part of the traffic.
@@ -18,8 +19,6 @@ import Foundation
     enum Request { case status, pause, resume }
 
     static let plist = "/Library/LaunchAgents/com.vivo.pcsuite.VivoConnService.plist"
-    static let initialWindow: TimeInterval = 300
-    static let closingWindow: TimeInterval = 60
     static let checkInterval: TimeInterval = 60
     private static let marker = "vivoSuitePaused"
 
@@ -35,8 +34,6 @@ import Foundation
     private let send: (Request) async -> VivoSuiteReply
     private let installed: () -> Bool
     private let defaults: UserDefaults
-    private var deadline = Date.distantPast
-    private var transferring = false
     private var nextCheck = Date.distantPast
     private var wasInstalled = false
     private var checking = false
@@ -83,24 +80,20 @@ import Foundation
         }
     }
 
-    func pause(now: Date = .now) async {
+    func pause() async {
         guard state == .running else { return }
         pauseFailed = false
         state = .pausing
-        // Remember first. A crash between the two must not strand the service.
-        defaults.set(true, forKey: Self.marker)
         switch await send(.pause) {
         case .stopped:
-            deadline = now + Self.initialWindow
-            transferring = false
+            // Only the helper can confirm that the job was running and we
+            // stopped it. If we exit before this reply, hostLeft handles it.
+            defaults.set(true, forKey: Self.marker)
             state = .paused
         case .absent:
             defaults.removeObject(forKey: Self.marker)
             state = .absent
         case .running, .failed:
-            // The marker stays until a check sees the service loaded. Check on
-            // the next tick: the user may now turn the service off by hand,
-            // and we must not mistake that for our own unfinished pause.
             nextCheck = .distantPast
             pauseFailed = true
             state = .running
@@ -124,29 +117,8 @@ import Foundation
         }
     }
 
-    /// The user opened the picker again while the pause was running out.
-    func extend(now: Date = .now) {
-        if state == .paused { deadline = max(deadline, now + Self.closingWindow) }
-    }
-
-    // Capture both edges even when a small file finishes within a single
-    // engine read, before the next timer or asynchronous status reply.
-    func observeTransfer(_ active: Bool, now: Date = .now) {
-        guard state == .paused, transferring != active else { return }
-        transferring = active
-        if !active { deadline = now + Self.closingWindow }
-    }
-
-    /// Called every two seconds. A phone that is asking for this Mac holds
-    /// the pause, as does an active transfer.
-    func tick(now: Date = .now, transferring: Bool, waiting: Bool, usable: Bool) async {
-        if state == .paused {
-            observeTransfer(transferring, now: now)
-            if transferring { return }
-            if waiting { extend(now: now) }
-            if !usable || now >= deadline { await resume(); return }
-        }
-        // The service can be turned on or off in System Settings at any time.
+    /// Poll for changes made outside anDrop. A pause has no time limit.
+    func tick(now: Date = .now) async {
         let present = installed()
         if present != wasInstalled || (present && now >= nextCheck) {
             wasInstalled = present
@@ -165,7 +137,17 @@ import Foundation
         }
     }
 
-    var needsRestoreAtExit: Bool { [.pausing, .paused, .resuming, .stranded].contains(state) }
+    var needsRestoreAtExit: Bool { defaults.bool(forKey: Self.marker) }
+
+    func restoreBeforeExit(using restore: () -> VivoSuiteReply = { VivoSuiteClient.shared.restoreBeforeExit() }) {
+        guard needsRestoreAtExit else { return }
+        switch restore() {
+        case .running, .absent:
+            defaults.removeObject(forKey: Self.marker)
+        case .stopped, .failed:
+            break // Retry on next launch if the helper couldn't finish.
+        }
+    }
 }
 
 /// The helper lives inside this app and starts on demand.
@@ -182,10 +164,15 @@ nonisolated final class VivoSuiteClient: @unchecked Sendable {
 
     /// The app is about to exit. Wait briefly on this thread, and let the
     /// helper finish on its own if launchd needs longer.
-    func restoreBeforeExit() {
+    func restoreBeforeExit() -> VivoSuiteReply {
         let done = DispatchSemaphore(value: 0)
-        deliver(.resume) { _ in done.signal() }
-        _ = done.wait(timeout: .now() + 5)
+        let result = OSAllocatedUnfairLock(initialState: VivoSuiteReply.failed)
+        deliver(.resume) { reply in
+            result.withLock { $0 = reply }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 5) == .success else { return .failed }
+        return result.withLock { $0 }
     }
 
     private func deliver(_ request: VivoSuite.Request, then finish: @escaping @Sendable (VivoSuiteReply) -> Void) {

@@ -11,6 +11,7 @@ import Testing
     let start = Date(timeIntervalSince1970: 1000)
     var installed = true
     var loaded = true
+    var pauseFailed = false
     var released = true
     var log = [String]()
     lazy var suite = controller()
@@ -21,6 +22,7 @@ import Testing
             case .status: return loaded ? .running : .stopped
             case .pause:
                 log.append("pause")
+                if pauseFailed { return .failed }
                 guard loaded else { return .absent }
                 loaded = false
                 return .stopped
@@ -33,51 +35,85 @@ import Testing
         service.releasePort = { [unowned self] in log.append("release"); return released }
         return service
     }
-    func tick(_ seconds: TimeInterval, active: Bool = false, waiting: Bool = false, usable: Bool = true) async {
-        await suite.tick(now: start + seconds, transferring: active, waiting: waiting, usable: usable)
+    func tick(_ seconds: TimeInterval) async {
+        await suite.tick(now: start + seconds)
+    }
+    func quit(success: Bool = true) {
+        suite.restoreBeforeExit {
+            log.append("quit-restore")
+            guard success else { return .failed }
+            loaded = true
+            return .running
+        }
     }
     func cleanup() { defaults.removePersistentDomain(forName: id) }
 }
 
-@MainActor @Test func vivoPauseTimeoutAndHandoffOrder() async {
+@MainActor @Test func vivoPauseLastsUntilManualResume() async {
     let f = SuiteFixture()
     defer { f.cleanup() }
     #expect(!f.suite.portIsOurs)
-    await f.suite.pause(now: f.start)
-    await f.suite.pause(now: f.start)
-    await f.tick(299)
+    await f.suite.pause()
+    await f.suite.pause()
+    for second in [60, 299, 300, 360, 3_600, 86_400, 604_800] {
+        await f.tick(TimeInterval(second))
+        #expect(f.suite.state == .paused && !f.loaded)
+    }
     #expect(f.suite.needsRestoreAtExit && f.suite.portIsOurs)
-    await f.tick(300)
+    await f.suite.resume()
     #expect(f.suite.state == .running)
     #expect(!f.suite.needsRestoreAtExit && !f.suite.portIsOurs)
+    f.quit()
     #expect(f.log == ["pause", "release", "resume"])
 }
 
-@MainActor @Test func vivoPauseRespectsTransfersAndRequests() async {
+@MainActor @Test func vivoQuitRestoresOnceAndClearsRecoveryMarker() async {
     let f = SuiteFixture()
     defer { f.cleanup() }
-    await f.suite.pause(now: f.start)
-    await f.tick(300, waiting: true)
-    await f.tick(359)
-    #expect(f.suite.state == .paused)
-    await f.tick(360, active: true)
-    await f.tick(700, active: true)
-    await f.tick(701)
-    await f.tick(760)
-    #expect(f.suite.state == .paused)
-    await f.tick(761)
-    #expect(f.suite.state == .running)
-    await f.suite.pause(now: f.start)
-    f.suite.observeTransfer(true, now: f.start + 1)
-    f.suite.observeTransfer(false, now: f.start + 1)
-    await f.tick(61)
-    #expect(f.suite.state == .running)
+    await f.suite.pause()
+    await f.tick(86_400)
+    f.quit()
+    #expect(f.loaded && !f.suite.needsRestoreAtExit)
+    f.quit()
+    f.loaded = false // The user stopped PC Suite while anDrop was closed.
+    await f.controller().check()
+    #expect(!f.loaded)
+    #expect(f.log == ["pause", "quit-restore"])
+}
+
+@MainActor @Test func vivoQuitNeverStartsAnUnconfirmedPause() async {
+    for failed in [false, true] {
+        let f = SuiteFixture()
+        defer { f.cleanup() }
+        f.pauseFailed = failed
+        f.loaded = false // The previous status still showed it as running.
+        var pendingRestore = false
+        f.suite.onChange = { [unowned f] _, state in
+            if state == .pausing { pendingRestore = f.suite.needsRestoreAtExit }
+        }
+        await f.suite.pause()
+        #expect(!pendingRestore && !f.suite.needsRestoreAtExit)
+        f.quit()
+        await f.controller().check()
+        #expect(!f.loaded && f.log == ["pause"])
+    }
+}
+
+@MainActor @Test func vivoFailedQuitRestoreCanRecoverOnNextLaunch() async {
+    let f = SuiteFixture()
+    defer { f.cleanup() }
+    await f.suite.pause()
+    f.quit(success: false)
+    #expect(f.suite.needsRestoreAtExit && !f.loaded)
+    await f.controller().check()
+    #expect(f.loaded && !f.suite.needsRestoreAtExit)
+    #expect(f.log == ["pause", "quit-restore", "release", "resume"])
 }
 
 @MainActor @Test func vivoPauseRetriesOnlyAfterPortIsFree() async {
     let f = SuiteFixture()
     defer { f.cleanup() }
-    await f.suite.pause(now: f.start)
+    await f.suite.pause()
     f.released = false
     await f.suite.resume()
     #expect(f.suite.state == .stranded && f.suite.needsRestoreAtExit)
@@ -94,10 +130,11 @@ import Testing
     f.loaded = false
     await f.suite.check()
     #expect(f.suite.state == .absent && f.suite.portIsOurs)
+    f.quit()
     #expect(f.log.isEmpty)
     f.loaded = true
     await f.suite.check()
-    await f.suite.pause(now: f.start)
+    await f.suite.pause()
     let restarted = f.controller()
     await restarted.check()
     #expect(restarted.state == .running)
@@ -107,22 +144,21 @@ import Testing
     #expect(f.log == ["pause", "release", "resume"])
 }
 
-@MainActor @Test func vivoPauseDetectsExternalRestartAndDisabledSharing() async {
+@MainActor @Test func vivoPauseDetectsExternalRestart() async {
     let f = SuiteFixture()
     defer { f.cleanup() }
     f.installed = false
     #expect(f.suite.state == .absent)
     f.installed = true
     await f.tick(0)
-    await f.suite.pause(now: f.start)
+    await f.suite.pause()
     f.loaded = true
     await f.tick(60)
     #expect(f.suite.state == .running)
+    f.loaded = false
+    f.quit()
+    #expect(!f.loaded)
     #expect(f.log == ["pause"])
-    await f.suite.pause(now: f.start)
-    await f.tick(61, usable: false)
-    #expect(f.suite.state == .running)
-    #expect(f.log.last == "resume")
 }
 
 @MainActor @Test func vivoPauseSettingsAreSearchableOnlyWhenAvailable() {

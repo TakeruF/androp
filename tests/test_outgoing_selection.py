@@ -49,6 +49,9 @@ class OutgoingSelectionTests(unittest.TestCase):
             presentation = 'NSApp.activate(ignoringOtherApps: true)\n            alert.window.makeKeyAndOrderFront(nil)'
             self.assertEqual(source.count(presentation), 1)
             source = source.replace(presentation, 'petalTestAlerts.append(alert)')
+            suite_dialog = 'NSApp.activate()\n        guard dialog.runModal() == .alertFirstButtonReturn'
+            self.assertEqual(source.count(suite_dialog), 1)
+            source = source.replace(suite_dialog, 'suiteTestPrepare(dialog)\n        guard dialog.runModal() == .alertFirstButtonReturn')
             receive_alert = ('NSApp.activate(ignoringOtherApps: true)\n'
                              '        decide(t, accept: alert.runModal() == .alertFirstButtonReturn)')
             self.assertEqual(source.count(receive_alert), 1)
