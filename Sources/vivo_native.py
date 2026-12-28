@@ -214,6 +214,14 @@ class VivoReceiver:
                 task.cancel()
         self._wake.set()
 
+    async def wait_closed(self):
+        # sync(enabled=False) already cancelled both tasks and cleared the
+        # picker epoch. Never wait on an unrelated file-transfer task.
+        pending = [t for t in (self._opening, self._watcher)
+                   if t and not t.done() and t is not asyncio.current_task()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     def _picker(self):
         if (self._searching and not self.engine.busy and not self.engine.trusted_only
                 and not getattr(self.engine, '_observer_sleep', False)):

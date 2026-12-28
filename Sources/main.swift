@@ -280,6 +280,92 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
     @Published private(set) var nearbyBrands: [String] = []
     @Published private(set) var receiveOffers: [String: ReceiveOffer] = [:]
+    private var vivoSuite = VivoSuite()
+    @Published private(set) var vivoSuiteState = VivoSuite.State.absent
+    private var pendingVivoRelease: String?
+
+    private func connectVivoSuite() {
+        vivoSuiteState = vivoSuite.state
+        vivoSuite.onChange = { [weak self] _, state in
+            guard let self else { return }
+            vivoSuiteState = state
+            clearDiscoveryRequests()
+            peers.removeAll(where: \.isVivoSuite)
+            if state != .resuming {
+                command(["command": "vivo_hold", "value": !vivoSuite.portIsOurs])
+            }
+            refreshDiscoveryMenu()
+        }
+        vivoSuite.releasePort = { [weak self] in
+            guard let self, let process, process.isRunning else { return true }
+            let token = UUID().uuidString
+            pendingVivoRelease = token
+            defer { pendingVivoRelease = nil }
+            guard command(["command": "vivo_hold", "value": true, "release": token]) else { return false }
+            for _ in 0..<100 {
+                if pendingVivoRelease == nil || !process.isRunning { return true }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            return false
+        }
+    }
+
+    private var suiteUsable: Bool {
+        receiveSwitchIsOn && engineReady && !vivoSleeping && !terminating && !trustedOnly
+    }
+    var showSuiteInPicker: Bool {
+        outgoing.isEmpty && suiteUsable && vivoSuiteState != .absent
+    }
+    var canChangeSuite: Bool {
+        guard !busy, !terminating else { return false }
+        switch vivoSuiteState {
+        case .running: return suiteUsable
+        case .paused, .stranded: return true
+        default: return false
+        }
+    }
+    var suiteAction: String? {
+        switch vivoSuiteState {
+        case .running: L("Pause", "暂停")
+        case .paused, .stranded: L("Resume Now", "立即恢复")
+        default: nil
+        }
+    }
+    var suiteDetail: String {
+        switch vivoSuiteState {
+        case .absent: return ""
+        case .running where vivoSuite.pauseFailed:
+            return L("Couldn’t pause vivo Office Kit. Try again.", "未能暂停 vivo 办公套件，请重试。")
+        case .running where trustedOnly:
+            return L("Choose Everyone to use vivo Share.", "将接收范围设为「所有人」后可使用 vivo 互传。")
+        case .running where !suiteUsable:
+            return L("Turn on sharing to use vivo Share.", "开启文件共享后可使用 vivo 互传。")
+        case .running:
+            return L("Pausing interrupts Office Kit connections and transfers. It resumes automatically.",
+                     "暂停会中断办公套件的连接和传输，用完后自动恢复。")
+        case .pausing: return L("Pausing vivo Office Kit…", "正在暂停 vivo 办公套件…")
+        case .paused:
+            return L("Paused. Resumes after 5 idle minutes, 1 minute after a transfer, or when anDrop quits.",
+                     "闲置 5 分钟、传输结束 1 分钟后或退出 anDrop 时自动恢复。")
+        case .resuming: return L("Resuming vivo Office Kit…", "正在恢复 vivo 办公套件…")
+        case .stranded: return L("Couldn’t resume. anDrop will retry.", "未能恢复，anDrop 会自动重试。")
+        }
+    }
+    @objc func pauseVivoSuite() {
+        guard canChangeSuite, vivoSuiteState == .running else { return }
+        Task { await vivoSuite.pause() }
+    }
+    @objc func resumeVivoSuite() {
+        guard canChangeSuite, [.paused, .stranded].contains(vivoSuiteState) else { return }
+        Task { await vivoSuite.resume() }
+    }
+    private func tickVivoSuite() {
+        Task {
+            await vivoSuite.tick(transferring: transfers.contains(where: \.active),
+                                 waiting: !vivoRequests.isEmpty || vivoStatus != nil, usable: suiteUsable)
+        }
+    }
+
     @Published private(set) var vivoRequests: [String: String] = [:]
     @Published private(set) var vivoStatus: (message: String, until: TimeInterval)?
     @Published private(set) var vivoListenerIssue: String?
@@ -291,6 +377,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         guard !trustedOnly else { return .trustedOnly }
         guard engineReady, !vivoSleeping, !terminating else { return .serviceUnavailable }
         guard !busy else { return .busy }
+        if !vivoSuite.portIsOurs { return .officeKit }
         if recipientPanel?.isVisible == true {
             return candidatePeers.contains(where: \.isVivoSuite) ? .candidate : .picker
         }
@@ -303,7 +390,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private var vivoNoticeID: String?
     private var lastVivoNotice = -Double.infinity
     private var canUseVivo: Bool {
-        receiveSwitchIsOn && engineReady && !vivoSleeping && !terminating && !trustedOnly && !busy
+        suiteUsable && vivoSuite.portIsOurs && !busy
     }
     private var mayAnswerDiscovery: Bool { canUseVivo && recipientPanel?.isVisible != true }
 
@@ -367,8 +454,29 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
 
     private func refreshDiscoveryMenu() {
         guard let menu = item?.menu else { return }
+        populateDiscoveryMenu(menu)
+    }
+
+    private func populateDiscoveryMenu(_ menu: NSMenu) {
         let tag = NSUserInterfaceItemIdentifier("vivoDiscovery")
         for row in menu.items where row.identifier == tag { menu.removeItem(row) }
+        if vivoSuiteState != .absent && (vivoSuiteState != .running || suiteUsable) {
+            let title: String
+            switch vivoSuiteState {
+            case .running: title = L("vivo Office Kit · Port in use", "vivo 办公套件 · 端口被占用")
+            case .paused: title = L("vivo Office Kit · Paused", "vivo 办公套件 · 已暂停")
+            case .stranded: title = L("vivo Office Kit · Resume failed", "vivo 办公套件 · 恢复失败")
+            default: title = suiteDetail
+            }
+            let selector = vivoSuiteState == .running ? #selector(pauseVivoSuite) : #selector(resumeVivoSuite)
+            let row = NSMenuItem(title: title + (suiteAction.map { "  ·  " + $0 } ?? ""),
+                                 action: canChangeSuite ? selector : nil, keyEquivalent: "")
+            row.target = self
+            row.identifier = tag
+            row.toolTip = suiteDetail
+            row.isEnabled = canChangeSuite
+            menu.insertItem(row, at: min(3, menu.items.count))
+        }
         guard mayAnswerDiscovery else { return }
         func addRow(_ title: String, id: String? = nil) {
             let row = NSMenuItem(title: title, action: id == nil ? nil : #selector(answerVivo(_:)), keyEquivalent: "")
@@ -573,6 +681,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     var byteFormat: ByteCountFormatter { let f = ByteCountFormatter(); f.countStyle = .file; return f }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        connectVivoSuite()
         do { destination = try fileAccess.restoreDestination().path; destinationReady = true }
         catch { self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。") }
         if let data = UserDefaults.standard.data(forKey: "history"), let history = try? JSONDecoder().decode([Transfer].self, from: data) { transfers = history }
@@ -618,6 +727,15 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         notificationCleanupTimer?.invalidate()
         diagnostics.finishCaptures()
         terminating = true; huaweiLAN.stop(); peripheral?.stopAdvertising(); input?.closeFile(); process?.terminate(); saveHistory()
+        if vivoSuite.needsRestoreAtExit {
+            // SIGTERM requests asynchronous cleanup. Give the engine time to
+            // close its UDP socket before PC Suite tries to listen again.
+            let until = ProcessInfo.processInfo.systemUptime + 2
+            while process?.isRunning == true && ProcessInfo.processInfo.systemUptime < until {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            VivoSuiteClient.shared.restoreBeforeExit()
+        }
         fileAccess.close()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -995,6 +1113,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
     }
     func showRecipients() {
+        vivoSuite.extend()
         if recipientPanel?.isVisible != true { clearPeers() }
         clearDiscoveryRequests()
         peers.removeAll(where: \.isVivoSuite)
@@ -1197,6 +1316,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         catch { self.error = L("Could not connect to the sharing service.", "无法连接到共享服务。"); return false }
     }
     func configureEngine() {
+        // The engine starts with discovery disabled until the first configure.
+        // Reserve the port for PC Suite before that command can start a listener.
+        command(["command": "vivo_hold", "value": !vivoSuite.portIsOurs])
         configuredName = sharingName
         var configuration: [String: Any] = ["command": "configure", "name": configuredName, "language": appLanguage(), "trusted_only": trustedOnly, "auto_accept_trusted": autoAcceptTrusted, "trusted_ids": trustedDevices.map(\.id), "huawei_enabled": receiving && destinationReady]
         if destinationReady {
@@ -1234,6 +1356,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
             if event == "xiaomi_binding" { xiaomiLink.receiveBinding(value, line: line); continue }
             if event == "lab" { labEvent(value); continue }
+            if event == "vivo_released" {
+                if let token = value["token"] as? String, pendingVivoRelease == token { pendingVivoRelease = nil }
+                continue
+            }
             if event == "vivo_candidates" { updateVivoRequests(value["candidates"]); continue }
             if event == "vivo_progress" { updateVivoStatus(value["code"] as? String ?? ""); continue }
             if event == "vivo_listener" { updateVivoListener(value["code"] as? String ?? ""); continue }
@@ -1394,6 +1520,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             command(["command": "scan", "value": true])
         }
         if !t.active { saveHistory() }
+        if vivoSuiteState == .paused { vivoSuite.observeTransfer(transfers.contains(where: \.active)) }
         updates.transferStateDidChange()
         rebuildMenu()
     }
@@ -1714,6 +1841,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         refreshPhotosAuthorization()
         refreshRadioAvailability()
         if let status = vivoStatus, status.until <= ProcessInfo.processInfo.systemUptime { vivoStatus = nil }
+        tickVivoSuite()
         expirePeerUpdates()
         if configuredName != sharingName && !busy { configureEngine(); advertise() }
         let petal = petalIsRunning
@@ -2215,6 +2343,14 @@ struct RecipientView: View {
                          : L("Sent to \(model.outgoingTransfers.filter { $0.state == "complete" }.count) of \(model.outgoing.count) devices.", "已发送到 \(model.outgoingTransfers.filter { $0.state == "complete" }.count)/\(model.outgoing.count) 台设备。"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(3)
                     Spacer(minLength: 0)
+                } else if model.showSuiteInPicker && model.vivoSuiteState != .paused {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("vivo Office Kit", "vivo 办公套件")).font(.callout.weight(.medium))
+                        Text(model.suiteDetail).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    VivoSuiteButton(model: model).buttonBorderShape(.capsule)
                 } else if model.candidatePeers.contains(where: \.isVivoSuite) {
                     Text(L("vivo / iQOO · Use trusted Wi-Fi. The temporary pairing code is sent in plain text.",
                            "vivo / iQOO · 请仅在可信 Wi-Fi 下使用。\n临时配对码以明文传输。"))
@@ -2575,6 +2711,9 @@ struct TransferListView: View {
         VStack(alignment: .leading, spacing: 0) {
             if !model.error.isEmpty {
                 Text(model.error).font(.callout).foregroundStyle(.red).padding()
+            }
+            if model.vivoSuiteState != .absent {
+                VivoSuiteRow(model: model)
             }
             if !model.vivoRequests.isEmpty && !model.busy {
                 VStack(alignment: .leading, spacing: 8) {

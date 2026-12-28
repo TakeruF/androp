@@ -80,7 +80,7 @@ struct SettingsNavigationTests {
         #expect(SettingsSection.matches("unrelated", updatesAvailable: true).isEmpty)
         for section in SettingsSection.allCases {
             for title in [section.labels.en, section.labels.zh] {
-                #expect(SettingsSection.matches(title, updatesAvailable: true).contains(section))
+                #expect(SettingsSection.matches(title, updatesAvailable: true, vivoSuiteAvailable: true).contains(section))
             }
         }
     }

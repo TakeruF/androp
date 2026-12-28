@@ -74,6 +74,7 @@ class OutgoingSelectionTests(unittest.TestCase):
                       '    completionHandler(nil)\n}\n'
                       + source)
             source += '\n' + (ROOT / 'tests/ui/OutgoingSelectionTests.swift').read_text()
+            source += '\n' + (ROOT / 'tests/ui/VivoSuiteControlsTests.swift').read_text()
             source += '\n' + (ROOT / 'tests/ui/TrustedHuaweiTests.swift').read_text()
             source += '\n' + (ROOT / 'tests/ui/PetalCoexistenceTests.swift').read_text()
             source += '\n' + (ROOT / 'tests/ui/NotificationExpiryTests.swift').read_text()
@@ -84,14 +85,21 @@ class OutgoingSelectionTests(unittest.TestCase):
             localization = stage / 'Localization.swift'
             localization.write_text((ROOT / 'Sources/Localization.swift').read_text().replace(
                 'UserDefaults.standard', 'selectionTestDefaults'))
-            sources = ['AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift', 'Localization.swift', 'Peer.swift',
+            # Locate the button's center in a hidden test window without
+            # depending on a particular font, language, or screen resolution.
+            settings = stage / 'SettingsView.swift'
+            view = (ROOT / 'Sources/SettingsView.swift').read_text()
+            button = '.disabled(!model.canChangeSuite)'
+            self.assertEqual(view.count(button), 1)
+            settings.write_text(view.replace(button, button + '.background(SuiteButtonMarker())'))
+            sources = ['VivoSuite.swift', 'VivoSuiteProtocol.swift', 'AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift', 'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']
             compiled = subprocess.run([
                 'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor',
                 '-module-cache-path', str(stage / 'module-cache'),
-                *[str(localization if name == 'Localization.swift' else ROOT / 'Sources' / name) for name in sources],
+                *[str(stage / name if name in ('Localization.swift', 'SettingsView.swift') else ROOT / 'Sources' / name) for name in sources],
                 str(generated), '-o', str(executable),
             ], capture_output=True, text=True, timeout=180)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -102,6 +110,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             ], capture_output=True, text=True, timeout=30)
             self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
             self.assertIn('Outgoing selection regression scenarios passed', executed.stdout)
+            self.assertIn('vivo Office Kit controls passed', executed.stdout)
             self.assertIn('Huawei trust regression scenarios passed', executed.stdout)
             self.assertIn('Petal coexistence regression scenarios passed', executed.stdout)
             self.assertIn('Notification expiry regression scenarios passed', executed.stdout)

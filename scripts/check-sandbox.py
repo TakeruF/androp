@@ -11,7 +11,7 @@ import subprocess
 def entitlements(path):
     result = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(path)],
                             check=True, capture_output=True)
-    return plistlib.loads(result.stdout)
+    return plistlib.loads(result.stdout) if result.stdout.strip() else {}
 
 
 def require(condition, message):
@@ -49,12 +49,21 @@ def check(app):
     require(entitlements(app / 'Contents/PlugIns/anDropShare.appex') == {
         'com.apple.security.app-sandbox': True, 'com.apple.security.files.user-selected.read-only': True,
     }, 'Share extension rights changed')
+    services = app / 'Contents/XPCServices'
     if 'SUFeedURL' in info:
+        name = info['CFBundleIdentifier'] + '.VivoPause'
+        helper = services / (name + '.xpc')
+        require(services.is_dir() and list(services.iterdir()) == [helper], 'Unexpected XPC services')
+        spec = plistlib.loads((helper / 'Contents/Info.plist').read_bytes())
+        require(spec['CFBundleIdentifier'] == name and spec['CFBundleExecutable'] == 'VivoPause'
+                and spec['XPCService'] == {'ServiceType': 'Application'}, 'Invalid vivo pause helper')
+        require(entitlements(helper) == {}, 'Vivo pause helper must have no entitlements')
         require(info.get('SUEnableInstallerLauncherService') is True, 'Sparkle installer service disabled')
         require(not info.get('SUEnableDownloaderService'), 'Unnecessary downloader service')
         require(host.get(exceptions) == [info['CFBundleIdentifier'] + '-spks', info['CFBundleIdentifier'] + '-spki'], 'Invalid Sparkle service names')
         require((app / 'Contents/Frameworks/Sparkle.framework/XPCServices/Installer.xpc').is_dir(), 'Missing Sparkle installer')
     else:
+        require(not services.exists(), 'Unexpected XPC services')
         require(not (app / 'Contents/Frameworks/Sparkle.framework').exists(), 'Store build includes Sparkle')
     print('App Sandbox verified: signed host, share extension, engine, converter and updater configuration.')
 

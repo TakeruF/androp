@@ -121,7 +121,7 @@ final class DeveloperTrace: ObservableObject {
 
     enum VivoState: String {
         case radiosOff, destinationUnavailable, trustedOnly, serviceUnavailable
-        case busy, picker, candidate, request, listenerIssue, listening, idle
+        case busy, picker, candidate, request, listenerIssue, listening, idle, officeKit
     }
 
     func vivo(_ state: VivoState) { append("vivo LAN  " + state.rawValue) }

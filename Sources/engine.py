@@ -325,6 +325,7 @@ class Engine:
         self.lab = VendorLab(self, emit)
         self._observer_sleep = False
         self._vivo_configured = False
+        self._vivo_held = False
         self._vivo_epoch = 0
         self.vivo = VivoReceiver(self, emit, searching=self._vivo_search)
         self.trusted_only=False;self.trusted_ids=set();self.auto_accept_trusted=True
@@ -353,7 +354,8 @@ class Engine:
     def scan_diagnostic(self, code):
         emit('diagnostic', detail=code, phase='discovery')
     def _vivo_allowed(self):
-        return self.scan_enabled and self.huawei_enabled and not self.trusted_only and not self._observer_sleep
+        return (not self._vivo_held and self.scan_enabled and self.huawei_enabled
+                and not self.trusted_only and not self._observer_sleep)
     def _vivo_search(self):
         if self.discovering and self._vivo_configured and self._vivo_allowed() and not self.busy:
             return self._vivo_epoch
@@ -1147,6 +1149,19 @@ class Engine:
                 self._observer_sleep=obj['value']
                 self._vivo_epoch+=1
                 self.sync_vivo()
+            elif command=='vivo_hold' and type(obj.get('value')) is bool:
+                held = obj['value']
+                if held != self._vivo_held:
+                    self._vivo_held = held
+                    self._vivo_epoch += 1
+                    self.sync_vivo()
+                # The receive and picker sockets close in their tasks' finally
+                # blocks. Don't start PC Suite until those tasks have stopped.
+                token = obj.get('release')
+                if held and isinstance(token, str) and len(token) <= 64:
+                    await self.vivo.wait_closed()
+                    if self._vivo_held:
+                        emit('vivo_released', token=token)
             elif command=='vivo_accept' and obj.get('allow_offer') is True:
                 await self.vivo.accept(obj.get('id'),allow_offer=True)
             elif command=='enabled':

@@ -47,13 +47,13 @@ struct SettingsNavigation {
 }
 
 enum SettingsSection: CaseIterable {
-    case updates, finder, startup, notifications, requests, xiaomiAccount, destination, photos, history
+    case updates, finder, startup, notifications, requests, xiaomiAccount, vivoSuite, destination, photos, history
     case name, trusted, hidden, compatibility, support, version, developerMode
 
     var pane: SettingsPane {
         switch self {
         case .updates, .finder, .startup, .notifications: .general
-        case .requests, .xiaomiAccount, .destination, .photos, .history: .transfers
+        case .requests, .xiaomiAccount, .vivoSuite, .destination, .photos, .history: .transfers
         case .name, .trusted, .hidden: .devices
         case .compatibility, .support, .version: .help
         case .developerMode: .developer
@@ -68,6 +68,7 @@ enum SettingsSection: CaseIterable {
         case .notifications: ("Notifications", "通知", "show progress persistent alerts banners 显示进度通知 横幅 提醒 持续")
         case .requests: ("Receiving", "接收", "allow requests from everyone trusted devices only automatically accept xiaomi share 接收范围 所有人 仅限受信任的设备 自动接收 小米互传")
         case .destination: ("Save Location", "保存位置", "change destination folder downloads received files 接收文件保存位置 文件夹 下载 更改")
+        case .vivoSuite: ("vivo Office Kit", "vivo 办公套件", "PC Suite iQOO pause resume port vivo Share 互传 暂停 立即恢复 端口")
         case .photos: ("Photos", "照片", "automatically import live photos pictures videos permissions library 自动导入 实况照片 图片 视频 权限 图库")
         case .history: ("Transfer History", "传输记录", "clear recent files 清除 历史 记录")
         case .name: ("Sharing Name", "共享名称", "rename mac discovery petal harmonyos 名字 修改 发现 鸿蒙星河互联")
@@ -92,12 +93,14 @@ enum SettingsSection: CaseIterable {
             .joined(separator: " → ")
     }
 
-    static func matches(_ query: String, updatesAvailable: Bool, xiaomiAvailable: Bool = true) -> [Self] {
+    static func matches(_ query: String, updatesAvailable: Bool, xiaomiAvailable: Bool = true,
+                        vivoSuiteAvailable: Bool = false) -> [Self] {
         let terms = query.split(whereSeparator: \.isWhitespace)
         guard !terms.isEmpty else { return [] }
         return allCases.filter { section in
             if section == .updates && !updatesAvailable { return false }
             if section == .xiaomiAccount && !xiaomiAvailable { return false }
+            if section == .vivoSuite && !vivoSuiteAvailable { return false }
             let (en, zh, keywords) = section.labels
             let index = [en, zh, keywords, section.pane.titles.en, section.pane.titles.zh].joined(separator: " ")
             return terms.allSatisfy { index.localizedStandardContains(String($0)) }

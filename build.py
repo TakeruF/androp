@@ -77,6 +77,15 @@ extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','
 cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
 host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
 framework_flags=[]
+host_sources.extend(ROOT/'Sources'/name for name in ['VivoSuiteProtocol.swift','VivoSuite.swift'])
+if not (APP_STORE or PR4_MULTI_BETA):
+ # This on-demand service manages only PC Suite's per-user connection job.
+ pause=APP/'Contents/XPCServices'/f'{BUNDLE_ID}.VivoPause.xpc'
+ (pause/'Contents/MacOS').mkdir(parents=True)
+ (pause/'Contents/Info.plist').write_bytes(plistlib.dumps({
+  'CFBundleExecutable':'VivoPause','CFBundleIdentifier':BUNDLE_ID+'.VivoPause','CFBundleName':'VivoPause','CFBundlePackageType':'XPC!',
+  'CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'LSMinimumSystemVersion':MIN_OS,'XPCService':{'ServiceType':'Application'}}))
+ run('swiftc','-swift-version','6','-target',TARGET,'-module-cache-path',cache,'-parse-as-library',ROOT/'Sources/VivoSuiteProtocol.swift',ROOT/'Sources/VivoSuiteService.swift','-o',pause/'Contents/MacOS/VivoPause')
 if USE_SPARKLE:
  (APP/'Contents/Frameworks').mkdir()
  shutil.copytree(SPARKLE/'Sparkle.framework',APP/'Contents/Frameworks/Sparkle.framework',symlinks=True)

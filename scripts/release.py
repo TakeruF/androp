@@ -152,13 +152,11 @@ def package():
         run('xcrun', 'stapler', 'validate', app)
         run('spctl', '--assess', '--type', 'execute', '--verbose=2', app)
         run('ditto', app, PRIVATE / 'notarized/anDrop.app')
-        (app.parent / 'Applications').symlink_to('/Applications', target_is_directory=True)
         artifacts = temp / 'artifacts'
         artifacts.mkdir()
         basename = f'anDrop-{VERSION}-{state["arch"]}'
         dmg = artifacts / (basename + '.dmg')
-        run('hdiutil', 'create', '-quiet', '-volname', 'anDrop', '-srcfolder', app.parent,
-            '-format', 'UDZO', dmg)
+        run(sys.executable, ROOT / 'scripts/package-dmg.py', app, dmg)
         run('codesign', '--force', '--sign', identity, '--timestamp', dmg)
         run('codesign', '--verify', '--strict', dmg)
         # A notarized, stapled app is inside the signed DMG. This does not claim

@@ -126,7 +126,7 @@ struct SettingsView: View {
 
     private var results: [SettingsSection] {
         SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable,
-                                xiaomiAvailable: XiaomiLinkModel.isAvailable)
+                                xiaomiAvailable: XiaomiLinkModel.isAvailable, vivoSuiteAvailable: model.vivoSuiteState != .absent)
     }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
@@ -490,6 +490,10 @@ struct SettingsView: View {
                                    artwork: AppArtwork(size: 40), autoAcceptTrusted: model.autoAcceptTrusted)
                     .id(SettingsSection.xiaomiAccount)
                     .onAppear { model.xiaomiLink.restore() }
+            }
+            if model.vivoSuiteState != .absent {
+                Divider()
+                VivoSuiteRow(model: model).id(SettingsSection.vivoSuite)
             }
         }
         group(.destination) {
@@ -879,6 +883,50 @@ extension DiagnosticsStore.Event {
     }
 }
 
+struct VivoSuiteButton: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        if let title = model.suiteAction {
+            let pause = model.vivoSuiteState == .running
+            Button(title) {
+                if pause { model.pauseVivoSuite() } else { model.resumeVivoSuite() }
+            }
+                .fixedSize()
+                .disabled(!model.canChangeSuite)
+                .accessibilityLabel(L("vivo Office Kit", "vivo 办公套件") + " · " + title)
+        } else if model.vivoSuiteState != .absent {
+            ProgressView().controlSize(.small).accessibilityLabel(model.suiteDetail)
+        }
+    }
+}
+
+struct VivoSuiteRow: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 7)
+                .fill(Color(nsColor: BrandLogos.background(for: "vivo") ?? .systemBlue))
+                .frame(width: 31, height: 31)
+                .overlay {
+                    if let logo = BrandLogos.image(for: "vivo") {
+                        Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 25, height: 25).foregroundStyle(.white)
+                    } else {
+                        Image(systemName: "laptopcomputer").foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 38, height: 38).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("vivo Office Kit", "vivo 办公套件")).font(.headline)
+                Text(model.suiteDetail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            VivoSuiteButton(model: model)
+        }
+    }
+}
+
 private struct VivoDiagnosticsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var trace: DeveloperTrace
@@ -893,6 +941,7 @@ private struct VivoDiagnosticsView: View {
         case .picker: return L("Recipient picker open · Receiving paused", "正在选择接收设备，接收已暂停")
         case .candidate: return L("PC Suite recipient available", "已找到支持电脑互联的设备")
         case .request: return L("Open Transfers to review the request", "请在传输窗口查看请求")
+        case .officeKit: return model.suiteDetail
         case .listenerIssue: return model.vivoListenerIssue ?? L("Check Wi-Fi", "请检查 Wi-Fi")
         case .listening: return model.vivoReceiveHint ?? L("Listening for phone searches", "正在等待手机搜索")
         case .idle: return L("Waiting for discovery to start", "正在等待启动设备发现")

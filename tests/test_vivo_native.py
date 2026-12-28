@@ -349,6 +349,58 @@ class NativeVivo(unittest.IsolatedAsyncioTestCase):
         self.udp.sendto.assert_called_once()
         self.server.close.assert_called_once()
 
+    async def test_pc_suite_hold_releases_receive_and_picker_before_ack(self):
+        import engine
+        model = engine.Engine()
+        opened = asyncio.Queue()
+        records = []
+
+        async def listen(epoch=None):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.bind(('127.0.0.1', 0))
+                opened.put_nowait((epoch, sock.getsockname()))
+                try:
+                    await asyncio.Future()
+                finally:
+                    await asyncio.sleep(0)
+                    records.append('close')
+
+        def record(event, **fields):
+            if event == 'vivo_released':
+                records.append(fields['token'])
+
+        self.enterContext(patch.object(engine, 'emit', side_effect=record))
+        self.enterContext(patch.object(model.vivo, '_watch', listen))
+        self.enterContext(patch.object(model.vivo, '_search', listen))
+        await model.command(dict(command='vivo_hold', value=True))
+        await model.command(dict(command='enabled', value=True))
+        await model.command(dict(command='configure', destination='/tmp'))
+        for value in (0, None, 'false'):
+            await model.command(dict(command='vivo_hold', value=value, release='invalid'))
+        self.assertFalse(model.vivo.enabled)
+        task = asyncio.create_task(model.vivo.run())
+        epochs = []
+        try:
+            async with asyncio.timeout(3):
+                for token in ('receive', 'picker1', 'picker2'):
+                    if token == 'picker1':
+                        await model.command(dict(command='scan', value=True))
+                        self.assertIsNone(model._vivo_search())
+                    await model.command(dict(command='vivo_hold', value=False))
+                    epoch, address = await opened.get()
+                    epochs.append(epoch)
+                    await model.command(dict(command='vivo_hold', value=True, release=token))
+                    self.assertEqual(records[-2:], ['close', token])
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as owner:
+                        owner.bind(address)
+                    self.assertTrue(opened.empty())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertIsNone(epochs[0])
+        self.assertGreater(epochs[2], epochs[1])
+        self.assertNotIn('invalid', records)
+
     async def test_engine_dispatch_and_receive_lifecycle(self):
         import engine
         events = []
