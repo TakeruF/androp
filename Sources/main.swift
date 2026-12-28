@@ -70,7 +70,7 @@ struct Transfer: Identifiable, Codable {
         case "request": L("Incoming files", "接收确认")
         case "preparing": L("Preparing", "正在准备")
         case "waiting": L("Waiting for acceptance", "等待对方接收")
-        case "verifying": L("Verifying sender", "正在核对发送设备")
+        case "verifying": direction == "send" ? L("Verifying recipient", "正在验证接收设备") : L("Verifying sender", "正在核对发送设备")
         case "connecting": L("Connecting", "正在连接")
         case "confirming": L("Finishing", "正在确认完成")
         case "transferring": direction == "send" ? L("Sending", "正在发送") : L("Receiving", "正在接收")
@@ -219,6 +219,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         developerTrace.radio(peripheral?.isAdvertising == true ? .advertising : .inactive,
                              name: advertisedName)
+        developerTrace.vivo(vivoDiagnosticState)
         developerTrace.discovered(peers)
         if detailed { developerTrace.capture("START " + Date().ISO8601Format()) }
         if engineReady, let session = developerTrace.session, !command(["command": "ble_trace", "session": session, "local": developerTrace.includeLocal, "raw": developerTrace.detailed]) {
@@ -279,6 +280,191 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
     @Published private(set) var nearbyBrands: [String] = []
     @Published private(set) var receiveOffers: [String: ReceiveOffer] = [:]
+    @Published private(set) var vivoRequests: [String: String] = [:]
+    @Published private(set) var vivoStatus: (message: String, until: TimeInterval)?
+    @Published private(set) var vivoListenerIssue: String?
+    @Published private var vivoListenerReady = false
+
+    var vivoDiagnosticState: DeveloperTrace.VivoState {
+        guard radiosAvailable else { return .radiosOff }
+        guard destinationReady else { return .destinationUnavailable }
+        guard !trustedOnly else { return .trustedOnly }
+        guard engineReady, !vivoSleeping, !terminating else { return .serviceUnavailable }
+        guard !busy else { return .busy }
+        if recipientPanel?.isVisible == true {
+            return candidatePeers.contains(where: \.isVivoSuite) ? .candidate : .picker
+        }
+        if !vivoRequests.isEmpty { return .request }
+        if vivoListenerIssue != nil { return .listenerIssue }
+        return vivoListenerReady ? .listening : .idle
+    }
+
+    private var vivoSleeping = false
+    private var vivoNoticeID: String?
+    private var lastVivoNotice = -Double.infinity
+    private var canUseVivo: Bool {
+        receiveSwitchIsOn && engineReady && !vivoSleeping && !terminating && !trustedOnly && !busy
+    }
+    private var mayAnswerDiscovery: Bool { canUseVivo && recipientPanel?.isVisible != true }
+
+    private func clearVivoNotice() {
+        guard let id = vivoNoticeID else { return }
+        vivoNoticeID = nil
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    private func clearDiscoveryRequests() {
+        clearVivoNotice()
+        vivoRequests = [:]
+        vivoStatus = nil
+        vivoListenerIssue = nil
+        vivoListenerReady = false
+    }
+
+    private func updateVivoRequests(_ raw: Any?) {
+        guard mayAnswerDiscovery, let rows = raw as? [[String:String]], !rows.isEmpty, rows.count <= 8 else {
+            clearVivoNotice()
+            vivoRequests = [:]
+            rebuildMenu()
+            return
+        }
+        var next = [String:String]()
+        for row in rows {
+            guard let id = row["id"], id.utf8.count == 32,
+                  id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let address = row["address"], Peer.privateIPv4(address), next[id] == nil,
+                  !next.values.contains(address), vivoRequests[id] == nil || vivoRequests[id] == address else {
+                clearDiscoveryRequests()
+                rebuildMenu()
+                return
+            }
+            next[id] = address
+        }
+        let first = vivoRequests.isEmpty
+        vivoRequests = next
+        vivoStatus = nil
+        vivoListenerIssue = nil
+        refreshDiscoveryMenu()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard first, notificationsAllowed, now - lastVivoNotice >= 60, transferWindow?.isKeyWindow != true else { return }
+        lastVivoNotice = now
+        let id = "vivo-discovery-" + UUID().uuidString
+        vivoNoticeID = id
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = "vivo-discovery"
+        content.title = L("vivo Share is looking for a Mac", "vivo 互传正在查找 Mac")
+        content.body = L("Review the request in Transfers.", "点击前往传输窗口查看请求。")
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { [weak self] _ in
+            Task { @MainActor in
+                if self?.vivoNoticeID != id {
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+                }
+            }
+        }
+    }
+
+    private func refreshDiscoveryMenu() {
+        guard let menu = item?.menu else { return }
+        let tag = NSUserInterfaceItemIdentifier("vivoDiscovery")
+        for row in menu.items where row.identifier == tag { menu.removeItem(row) }
+        guard mayAnswerDiscovery else { return }
+        func addRow(_ title: String, id: String? = nil) {
+            let row = NSMenuItem(title: title, action: id == nil ? nil : #selector(answerVivo(_:)), keyEquivalent: "")
+            row.target = self
+            row.identifier = tag
+            row.representedObject = id
+            row.isEnabled = id != nil
+            menu.insertItem(row, at: min(3, menu.items.count))
+        }
+        if let hint = vivoReceiveHint { addRow(hint) }
+        for (id, address) in vivoRequests.sorted(by: { $0.value > $1.value }) {
+            addRow(L("vivo Share · Allow discovery by \(address)…", "vivo 互传 · 允许 \(address) 发现此 Mac…"), id: id)
+        }
+    }
+
+    var vivoReceiveHint: String? {
+        guard vivoRequests.isEmpty, vivoStatus != nil || vivoListenerIssue != nil, mayAnswerDiscovery else { return nil }
+        if let issue = vivoListenerIssue { return issue }
+        if let status = vivoStatus, status.until > ProcessInfo.processInfo.systemUptime {
+            return status.message
+        }
+        return nil
+    }
+
+    private func updateVivoListener(_ code: String) {
+        guard mayAnswerDiscovery else { return }
+        switch code {
+        case "ready": vivoListenerIssue = nil; vivoListenerReady = true
+        case "port_busy":
+            vivoListenerIssue = L("vivo Share · Close other PC sharing apps to free the port",
+                                  "vivo 互传 · 端口被占用，请退出其他电脑互传应用")
+        case "permission":
+            vivoListenerIssue = L("vivo Share · Check Local Network access in System Settings",
+                                  "vivo 互传 · 请在系统设置中检查本地网络权限")
+        case "unavailable":
+            vivoListenerIssue = L("vivo Share · Check Wi-Fi and use one local network",
+                                  "vivo 互传 · 请检查 Wi-Fi，只连接一个局域网")
+        default: return
+        }
+        if vivoListenerIssue != nil { vivoListenerReady = false }
+        refreshDiscoveryMenu()
+    }
+
+    private func updateVivoStatus(_ code: String) {
+        defer { refreshDiscoveryMenu() }
+        guard mayAnswerDiscovery else { clearDiscoveryRequests(); return }
+        let message: String
+        switch code {
+        case "waiting":
+            let name = configuredName.isEmpty ? sharingName : configuredName
+            message = L("vivo Share · Select “\(name)” on the phone within 30 seconds",
+                        "vivo 互传 · 请在 30 秒内在手机上选择「\(name)」")
+        case "connecting": vivoStatus = nil; return // The ordinary transfer view takes over.
+        case "unsupported_port": message = L("vivo Share · Unsupported connection", "vivo 互传 · 暂不支持此连接方式")
+        case "request_port", "request_no_port":
+            message = L("vivo Share · Request received, authentication unavailable", "vivo 互传 · 收到连接请求，暂不支持认证")
+        case "timeout", "expired":
+            message = L("vivo Share · Request expired. Reopen vivo Share on the phone.",
+                        "vivo 互传 · 请求已过期，请在手机上重新打开「vivo 互传」")
+        case "mismatch", "invalid": message = L("vivo Share · Unrecognized connection", "vivo 互传 · 无法确认连接来源")
+        case "permission": message = L("vivo Share · Check local network access", "vivo 互传 · 请检查本地网络权限")
+        case "port_busy":
+            message = L("vivo Share · Port in use. Close other PC sharing apps and retry.",
+                        "vivo 互传 · 端口被占用，请退出其他电脑互传应用后重试")
+        case "busy", "unavailable", "stopped": message = L("vivo Share · Connection unavailable", "vivo 互传 · 暂时无法连接")
+        default: return
+        }
+        vivoStatus = (message, ProcessInfo.processInfo.systemUptime + 35)
+    }
+
+    @objc private func answerVivo(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, mayAnswerDiscovery, let address = vivoRequests[id] else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L("Let \(address) find this Mac?", "允许 \(address) 发现这台 Mac？")
+        dialog.informativeText = L("Check your phone’s Wi-Fi address first. The phone’s identity is unverified. Allowing it once shares your Mac’s sharing name and a temporary ID, then opens an encrypted connection to view the file offer. You’ll be asked again before receiving files.",
+                                   "请先核对手机的 Wi-Fi 地址，设备身份尚未验证。允许一次后，Mac 将发送共享名称和临时标识，并通过加密连接查看发送请求。接收文件前还需单独确认。")
+        dialog.addButton(withTitle: L("Cancel", "取消"))
+        dialog.addButton(withTitle: L("Allow Once", "允许一次"))
+        guard dialog.runModal() == .alertSecondButtonReturn else { return }
+        allowVivoDiscovery(id: id, address: address)
+        if mayAnswerDiscovery { showWindow() }
+    }
+
+    func allowVivoDiscovery(id: String, address: String) {
+        guard mayAnswerDiscovery else { return }
+        guard vivoRequests[id] == address else {
+            if vivoRequests.isEmpty && vivoStatus == nil { updateVivoStatus("expired") }
+            return
+        }
+        clearVivoNotice()
+        vivoRequests.removeAll()
+        refreshDiscoveryMenu()
+        if !command(["command": "vivo_accept", "id": id, "allow_offer": true]) { updateVivoStatus("unavailable") }
+        rebuildMenu()
+    }
+
     @Published var peers: [Peer] = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
     @Published private(set) var hiddenDevices: HiddenDevices = {
@@ -311,7 +497,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         receiving && engineReady && !recipientFiles.isEmpty
             && !transfers.contains { $0.direction == "receive" && $0.active }
     }
-    func canSend(to peer: Peer) -> Bool { canStartOutgoing && candidatePeers.contains { $0.id == peer.id } }
+    func canSend(to peer: Peer) -> Bool {
+        canStartOutgoing && candidatePeers.contains { $0.id == peer.id && (!peer.isVivoSuite || $0 == peer) }
+    }
     @Published var tab = 0
     @Published var bluetooth = L("Preparing Bluetooth", "正在准备蓝牙")
     @Published var error = ""
@@ -424,6 +612,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         dismissPetalRecommendation()
+        clearDiscoveryRequests()
         stopCompletedRecipientDismissal()
         cancelOutgoingRetry()
         notificationCleanupTimer?.invalidate()
@@ -471,8 +660,16 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         addFiles(urls, preserveOriginals: true)
         showRecipients()
     }
-    @objc private func xiaomiWillSleep() { xiaomiLink.sleep() }
+    @objc private func xiaomiWillSleep() {
+        vivoSleeping = true
+        clearDiscoveryRequests()
+        clearPeers()
+        command(["command": "observer_sleep", "value": true])
+        xiaomiLink.sleep()
+    }
     @objc func woke() {
+        vivoSleeping = false
+        command(["command": "observer_sleep", "value": false])
         xiaomiLink.wake()
         if XiaomiLinkModel.isAvailable && settingsPane == .transfers && window?.isVisible == true { xiaomiLink.restore() }
         clearExpiredTransferNotifications(); clearPeers(); refreshEnvironment(); advertise()
@@ -656,6 +853,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         add(L("Trusted Devices Only", "仅限受信任的设备"), #selector(selectTrustedOnly)); menu.items.last?.state = trustedOnly ? .on : .off
         add(L("Everyone", "所有人"), #selector(selectEveryone)); menu.items.last?.state = trustedOnly ? .off : .on
         add(receiving ? L("Discoverable as: \(displayName)", "显示名称：\(displayName)") : L("Sharing is off", "文件共享已关闭"))
+        refreshDiscoveryMenu()
         if petalRunning { add(L("Petal coexistence · Experimental", "与鸿蒙星河互联同时运行 · 实验性支持")); add(L("Repair Discovery with Petal", "修复与鸿蒙星河互联的发现冲突"), #selector(repairPetal)); menu.items.last?.isEnabled = !busy && !petalRepairing }
         menu.addItem(.separator()); add(L("Send Files", "发送文件"), #selector(pickAndSend)); menu.items.last?.isEnabled = receiving && !busy
         if finderSharingStatus == .needsSetup {
@@ -798,7 +996,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }
     func showRecipients() {
         if recipientPanel?.isVisible != true { clearPeers() }
-        command(["command": "scan", "value": true])
+        clearDiscoveryRequests()
+        peers.removeAll(where: \.isVivoSuite)
+        command(["command": "scan", "value": true, "refresh": true])
         let firstPresentation = recipientPanel == nil
         prepareRecipientPanel()
         if firstPresentation { recipientPanel?.center() }
@@ -827,7 +1027,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     var supportedRecipients: [Peer] {
         peers.filter { !($0.kind == .computer && $0.brand == "Apple") }
     }
-    private var availablePeers: [Peer] { hiddenDevices.visible(supportedRecipients) }
+    private var availablePeers: [Peer] {
+        hiddenDevices.visible(supportedRecipients).filter { !$0.isVivoSuite || (canUseVivo && outgoing.isEmpty) }
+    }
     var candidatePeers: [Peer] { Peer.pickerCandidates(availablePeers, excluding: outgoing.map(\.peer)) }
     private func sortedPickerPeers(_ peers: [Peer]) -> [Peer] {
         peers.sorted { lhs, rhs in
@@ -977,6 +1179,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 self.xiaomiLink.engineStopped()
                 self.linkedEngine = nil
                 self.engineReady = false
+                self.clearDiscoveryRequests()
                 self.failInterruptedTransfers(code: Int(code))
                 self.clearPeers()
                 self.error = L("Sharing service stopped (\(code))", "共享服务已停止（\(code)）")
@@ -1014,6 +1217,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         if receiving && destinationReady && linkedEngine != nil { configuration["xiaomi_name"] = displayName }
         if receiving && destinationReady && !trustedOnly { configuration["lyra_name"] = displayName }
         if !receiveSwitchIsOn || trustedOnly {
+            clearDiscoveryRequests()
+            peers.removeAll(where: \.isVivoSuite)
             labMode = ""
             labStatus = ""
             labPeers = []
@@ -1029,6 +1234,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = value["event"] as? String else { continue }
             if event == "xiaomi_binding" { xiaomiLink.receiveBinding(value, line: line); continue }
             if event == "lab" { labEvent(value); continue }
+            if event == "vivo_candidates" { updateVivoRequests(value["candidates"]); continue }
+            if event == "vivo_progress" { updateVivoStatus(value["code"] as? String ?? ""); continue }
+            if event == "vivo_listener" { updateVivoListener(value["code"] as? String ?? ""); continue }
             if event == "wire_trace" {
                 if let session = developerTrace.session, value["session"] as? String == session,
                    let text = value["text"] as? String { developerTrace.capture(text) }
@@ -1071,6 +1279,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 lastPeerUpdate = .now()
                 nearbyBrands = value["brand_hints"] as? [String] ?? []
                 peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
+                if canUseVivo, outgoing.isEmpty, let rows = value["vivo_requests"] as? [[String: String]] {
+                    peers += Peer.vivoSuitePeers(rows)
+                }
                 developerTrace.discovered(peers)
                 attemptOutgoingRetry()
             case "transfer": updateTransfer(value)
@@ -1364,7 +1575,9 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             updateTransfer(["id": id, "state": "failed", "detail": L("Choose the files again to allow access.", "请重新选择文件，以允许访问。")]); return
         }
         developerTrace.sending(to: peer, id: id)
-        if !command(["command": "send", "request_id": id, "peer": peer.id, "peer_label": label, "paths": files.map(\.path), "bookmarks": bookmarks, "preserve_originals": preserveOriginals]) {
+        var request: [String:Any] = ["command": "send", "request_id": id, "peer": peer.id, "peer_label": label, "paths": files.map(\.path), "bookmarks": bookmarks, "preserve_originals": preserveOriginals]
+        if peer.isVivoSuite { request["vivo_confirmed"] = true }
+        if !command(request) {
             developerTrace.localFailure(.commandDelivery, id: id)
             updateTransfer(["id": id, "state": "failed", "detail": L("Could not connect to the sharing service.", "无法连接到共享服务。")])
         }
@@ -1395,6 +1608,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
               let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
               !transfers.contains(where: { $0.direction == "receive" && $0.active }),
               receiving, engineReady, !pendingRetryIDs.contains(id) else { return }
+        if item.peer.isVivoSuite {
+            guard !outgoingActive, selectedFiles.isEmpty else { return }
+            selectedFiles = item.files
+            selectedPreserveOriginals = item.preserveOriginals
+            outgoing.removeAll()
+            showRecipients()
+            return
+        }
         pendingRetryIDs.insert(id)
         clearPeers()
         command(["command": "scan", "value": true])
@@ -1492,6 +1713,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func refreshEnvironment() {
         refreshPhotosAuthorization()
         refreshRadioAvailability()
+        if let status = vivoStatus, status.until <= ProcessInfo.processInfo.systemUptime { vivoStatus = nil }
         expirePeerUpdates()
         if configuredName != sharingName && !busy { configureEngine(); advertise() }
         let petal = petalIsRunning
@@ -1851,6 +2073,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         switch category {
         case "manage": return !showProgressNotifications || transfer?.active != true
         case "photos-importing": return !showProgressNotifications || transfer?.photosImport?.active != true
+        case "vivo-discovery": return vivoNoticeID != id || vivoRequests.isEmpty
         case "receive": return transfer?.state != "request"
         default: return false
         }
@@ -1870,6 +2093,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func handleNotificationAction(id: String, action: String, category: String) {
         guard action != UNNotificationDismissActionIdentifier else {
             if category == "manage" || category == "photos-importing" { self.dismissedProgressNotifications.insert(id) }
+            return
+        }
+        if category == "vivo-discovery" {
+            if id == vivoNoticeID && mayAnswerDiscovery && !vivoRequests.isEmpty { showWindow() }
             return
         }
         if id == AppUpdates.notificationID { self.updates.notificationClicked(); return }
@@ -1988,6 +2215,11 @@ struct RecipientView: View {
                          : L("Sent to \(model.outgoingTransfers.filter { $0.state == "complete" }.count) of \(model.outgoing.count) devices.", "已发送到 \(model.outgoingTransfers.filter { $0.state == "complete" }.count)/\(model.outgoing.count) 台设备。"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(3)
                     Spacer(minLength: 0)
+                } else if model.candidatePeers.contains(where: \.isVivoSuite) {
+                    Text(L("vivo / iQOO · Use trusted Wi-Fi. The temporary pairing code is sent in plain text.",
+                           "vivo / iQOO · 请仅在可信 Wi-Fi 下使用。\n临时配对码以明文传输。"))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 } else {
                     Text(model.candidatePeers.contains(where: model.peerIsAmbiguous)
                          ? L("Same name? Right-click a device icon to rename or hide it.", "设备重名？右键点击设备图标即可重命名或隐藏。")
@@ -2070,8 +2302,10 @@ private struct RecipientTile: View {
     }
     private func send() { model.send(to: peer) }
     @ViewBuilder private var commands: some View {
-        Button(L("Rename Device", "重命名设备")) { model.renamePeer(peer) }.disabled(model.busy)
-        Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
+        if !peer.isVivoSuite {
+            Button(L("Rename Device", "重命名设备")) { model.renamePeer(peer) }.disabled(model.busy)
+            Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
+        }
     }
     private func transferPresentation(_ transfer: Transfer, selectingAgain: Bool = false) -> some View {
         VStack(spacing: 6) {
@@ -2086,7 +2320,7 @@ private struct RecipientTile: View {
                 Text(L("Guest mode", "访客模式")).font(.system(size: 10)).foregroundStyle(.secondary)
             }
             if model.canRetry(transfer), !retrying {
-                Text(selectingAgain ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
+                Text(selectingAgain || peer.isVivoSuite ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
@@ -2342,6 +2576,26 @@ struct TransferListView: View {
             if !model.error.isEmpty {
                 Text(model.error).font(.callout).foregroundStyle(.red).padding()
             }
+            if !model.vivoRequests.isEmpty && !model.busy {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("vivo Share is looking for a Mac", "vivo 互传正在查找 Mac")).font(.headline)
+                    Text(L("Check the phone’s Wi-Fi IP address. Allow Once shares this Mac’s name and a temporary ID. You’ll approve files separately.",
+                           "请先核对手机的 Wi-Fi 地址。允许一次后会共享 Mac 名称和临时标识，接收文件前还需单独确认。"))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(model.vivoRequests.keys.sorted(), id: \.self) { id in
+                        if let address = model.vivoRequests[id] {
+                            HStack {
+                                Text(verbatim: address).monospacedDigit()
+                                Spacer()
+                                Button(L("Allow Once", "允许一次")) { model.allowVivoDiscovery(id: id, address: address) }
+                            }
+                        }
+                    }
+                }.padding()
+                Divider()
+            } else if let hint = model.vivoReceiveHint {
+                Text(hint).font(.callout).foregroundStyle(.secondary).padding()
+            }
             if entries.isEmpty {
                 Text(L("No transfers yet", "暂无传输记录")).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2459,10 +2713,12 @@ private struct DiagnosticPreview: View {
     }
 
     private func stage(_ event: DiagnosticsStore.Event) -> some View {
-        let failed = event.state == "failed" || event.code?.hasSuffix("_failed") == true ||
-            event.offerKind == "lan_rejected" || event.code == "engine_stopped"
-        let stopped = event.state == "declined" || event.state == "cancelled"
+        let failed = !event.vivoAdvisoryReceipt && (event.state == "failed" || event.code?.hasSuffix("_failed") == true ||
+            event.offerKind == "lan_rejected" || event.code == "engine_stopped" || event.code == "vivo_timeout")
+        let stopped = event.state == "declined" || event.state == "cancelled" ||
+            event.code == "vivo_cancelled" || event.code == "vivo_declined"
         let title = event.state.map { Transfer(id: "", direction: event.direction ?? "receive", state: $0).label }
+            ?? event.vivoStageTitle
         let info = [event.code, event.phase, event.offerKind, event.protocolAction, event.errorType]
             .compactMap { $0 }.joined(separator: " · ")
         return HStack(alignment: .firstTextBaseline, spacing: 8) {

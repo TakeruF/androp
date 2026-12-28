@@ -36,36 +36,36 @@ class LabTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_opt_in_required(self):
         self.app.trace.start('test',True)
-        await self.start('vivo_rx')
+        await self.start('honor_rx')
         self.assertIsNone(self.lab.mode)
         self.app.trace.start('test',True,True)
         self.app.trusted_only=True
         await self.start('honor_rx')
         self.assertIsNone(self.lab.mode)
         self.app.trusted_only=False
-        await self.start('vivo_rx')
-        self.assertTrue(self.lab.receiving)
+        await self.start('honor_rx')
+        self.assertEqual(self.lab.mode, 'honor_rx')
         await self.app.command(dict(command='ble_trace'))
         self.assertIsNone(self.lab.mode)
 
-    async def test_vivo_request_stops_at_phone_decision(self):
-        await self.start('vivo_tx')
-        self.lab.vivo._record_target(SuiteIdentity(PHONE,'Phone','phone'),IP,LINK,self.lab.epoch,PC)
-        target=self.lab.vivo.rows()[0]
-        command=dict(command='lab',session='test',mode='vivo_tx',id=target['id'],attempt='a'*32)
-        reader=asyncio.StreamReader()
-        reader.feed_data(fixture(service_id=SUITE,bytes=[1],account='secret-account'))
-        writer=Mock(drain=AsyncMock())
-        with patch('vivo_native.interfaces',return_value=[LINK]), patch('vivo_request._connect',return_value=(reader,writer)) as connect:
-            await self.app.command(command)
-            connect.assert_not_called()
-            await self.app.command(dict(command,confirmed=True))
-        writer.write.assert_called_once()
-        writer.close.assert_called_once()
-        self.assertTrue(any(fields.get('code')=='accepted' for _,fields in self.events),self.events)
-        self.assertNotIn('secret-account',str(self.events))
-        self.assertFalse(self.app.session or self.app.outgoing or self.app.trusted_ids)
-        self.assertIn('TCP10191',str(self.events))
+    async def test_vivo_only_uses_normal_picker(self):
+        for mode in ('vivo_rx', 'vivo_tx'):
+            await self.start(mode)
+            self.assertIsNone(self.lab.mode)
+        await self.app.command(dict(command='configure', destination='/tmp', trusted_only=False))
+        self.assertTrue(self.app.vivo.enabled)
+        await self.app.command(dict(command='scan',value=True))
+        self.assertFalse(self.app.vivo.enabled)
+        self.assertTrue(self.app.vivo._epoch)
+        await self.app.command(dict(command='observer_sleep',value=True))
+        self.assertIsNone(self.app.vivo._epoch)
+        await self.app.command(dict(command='observer_sleep',value=False))
+        self.assertTrue(self.app.vivo._epoch)
+        await self.app.command(dict(command='scan',value=False))
+        self.assertTrue(self.app.vivo.enabled)
+        await self.app.command(dict(command='configure', destination='/tmp',trusted_only=True))
+        self.assertFalse(self.app.vivo.enabled)
+        self.assertIsNone(self.app.vivo._epoch)
 
     async def test_honor_user_selection_and_first_contact_only(self):
         await self.start('honor_rx')

@@ -121,7 +121,7 @@ struct Peer: Identifiable, Equatable {
 
 extension Peer {
     init?(advertisement: [String: String]) {
-        guard let id = advertisement["id"], let name = advertisement["name"] else { return nil }
+        guard let id = advertisement["id"], !id.hasPrefix("vivo:"), let name = advertisement["name"] else { return nil }
         self.init(id: id, name: name, brand: advertisement["brand"] ?? "",
                   kind: Kind(rawValue: advertisement["kind"] ?? "") ?? .unknown)
         if id.hasPrefix("lyra:"), brand == "Xiaomi", kind == .phone || kind == .tablet,
@@ -188,4 +188,36 @@ struct HiddenDevices: Codable, Equatable {
         devices.insert(HiddenDevice(peer: peer, matching: peers), at: 0)
     }
     mutating func show(_ device: HiddenDevice) { devices.removeAll { $0.id == device.id } }
+}
+
+// These are single-use picker handles. They must never be used for persistent
+// trust, aliases or a silent retry against a newly discovered device.
+extension Peer {
+    var isVivoSuite: Bool { id.hasPrefix("vivo:") }
+
+    static func privateIPv4(_ address: String) -> Bool {
+        guard address.utf8.count <= 15 else { return false }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false).compactMap { UInt8($0) }
+        guard parts.count == 4, parts.map(String.init).joined(separator: ".") == address else { return false }
+        return parts[0] == 10 || (parts[0] == 172 && (16...31).contains(parts[1])) ||
+            (parts[0] == 192 && parts[1] == 168)
+    }
+
+    static func vivoSuitePeers(_ rows: [[String: String]]) -> [Peer] {
+        guard rows.count <= 8 else { return [] }
+        var addresses = Set<String>()
+        var peers = [Peer]()
+        for row in rows {
+            guard row["brand"] == "vivo",
+                  let raw = row["kind"], let kind = Kind(rawValue: raw), kind == .phone || kind == .tablet,
+                  let id = row["id"], id.hasPrefix("vivo:"), id.utf8.count == 37,
+                  id.utf8.dropFirst(5).allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let address = row["address"], privateIPv4(address), addresses.insert(address).inserted,
+                  let name = row["name"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  name.utf8.count <= 128, name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
+                  !peers.contains(where: { $0.id == id }) else { return [] }
+            peers.append(Peer(id: id, name: name, brand: "vivo", kind: kind))
+        }
+        return peers
+    }
 }

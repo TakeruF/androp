@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 anDrop contributors
 
-"""Content classification for the OShare offer, independent of the ZIP transport."""
+"""Per-file MIME declarations and OShare's separate batch classification."""
 import mimetypes
 from pathlib import Path
 
@@ -15,6 +15,7 @@ try:
 finally:
     mimetypes.knownfiles = _knownfiles
 _EXTRA = {
+    '.apk': 'application/vnd.android.package-archive',
     '.heic': 'image/heic', '.heif': 'image/heif', '.avif': 'image/avif',
     '.webp': 'image/webp', '.mkv': 'video/x-matroska',
     '.7z': 'application/x-7z-compressed', '.rar': 'application/x-rar-compressed',
@@ -26,13 +27,13 @@ _ENCODINGS = {
 }
 
 
-def file_mime_type(path):
+def file_mime_type(path, *, fallback='file/*'):
     suffix = Path(path).suffix.lower()
     # Use only the extension: filename characters such as ? and # are not URLs.
     mime, encoding = _TYPES.guess_type('file' + suffix, strict=False)
     if encoding:
-        return _ENCODINGS.get(encoding, 'file/*')
-    return _EXTRA.get(suffix) or (mime if mime and mime != 'application/octet-stream' else 'file/*')
+        return _ENCODINGS.get(encoding, fallback)
+    return _EXTRA.get(suffix) or (mime if mime and mime != 'application/octet-stream' else fallback)
 
 
 def offer_mime_type(files):

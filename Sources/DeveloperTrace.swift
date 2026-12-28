@@ -13,6 +13,7 @@ final class DeveloperTrace: ObservableObject {
     }
 
     @Published private(set) var entries: [Entry] = []
+    @Published private(set) var lastVivoStage: DiagnosticsStore.Event?
     @Published private(set) var session: String?
     @Published var includeLocal = false
     @Published private(set) var detailed = false
@@ -53,6 +54,7 @@ final class DeveloperTrace: ObservableObject {
     }
 
     func clear() {
+        lastVivoStage = nil
         entries.removeAll()
         archive.removeAll()
         packets.removeAll()
@@ -117,7 +119,15 @@ final class DeveloperTrace: ObservableObject {
         return number
     }
 
+    enum VivoState: String {
+        case radiosOff, destinationUnavailable, trustedOnly, serviceUnavailable
+        case busy, picker, candidate, request, listenerIssue, listening, idle
+    }
+
+    func vivo(_ state: VivoState) { append("vivo LAN  " + state.rawValue) }
+
     private func route(_ peer: Peer) -> String {
+        if peer.isVivoSuite { return "vivo PC Suite" }
         if let lyra = peer.lyra { return "Lyra/" + lyra.medium.rawValue }
         return peer.id.hasPrefix("huawei:") ? "Huawei LAN" : "BLE"
     }
@@ -148,6 +158,10 @@ final class DeveloperTrace: ObservableObject {
 
     func engine(_ value: [String: Any]) {
         guard session != nil, let event = DiagnosticsStore.sanitized(value) else { return }
+        if event.event == "diagnostic", let phase = event.phase, DiagnosticsStore.vivoPhases.contains(phase),
+           let code = event.code, DiagnosticsStore.vivoCodes.contains(code), event.transfer != nil {
+            lastVivoStage = event
+        }
         let number = event.transfer.flatMap(transferNumber)
         let prefix = number.map { "T\($0)" } ?? "ENGINE"
         if event.event == "transfer", let number, let state = event.state {

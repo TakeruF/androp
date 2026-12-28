@@ -7,8 +7,8 @@ the Mac to a query automatically. An ID match only correlates the opening
 with the selected query, not an authenticated phone or a file offer.
 
 Only an open destination picker sends an anonymous service query and scan-only
-notice. An unverified PC Suite reply can be selected for one connection request,
-never for file transfer. It cannot populate the inbound approval list.
+notice. A PC Suite reply permits one user-selected send attempt. It cannot
+populate the inbound approval list or grant trust.
 """
 import asyncio
 import errno
@@ -17,7 +17,7 @@ import socket
 import subprocess
 import time
 import unicodedata
-from contextlib import closing
+from contextlib import AsyncExitStack, closing, ExitStack, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -147,7 +147,7 @@ class VivoReceiver:
         self.emit('vivo_listener', code='ready')
 
     def _available(self):
-        return self.enabled and self.engine.lab.receiving and not self.engine.busy and not self.engine.trusted_only
+        return self.enabled and not self.engine.busy and not self.engine.trusted_only
 
     def _publish(self, *, discovered=False):
         # A second scan can fit entirely inside the 30 s wait for the first
@@ -157,7 +157,7 @@ class VivoReceiver:
             return
         if discovered:
             self._diagnostic('query')
-        # Only the diagnostic UI can see temporary selection handles.
+        # Local UI only. Never put these addresses in diagnostics or history.
         self.emit('vivo_candidates', candidates=[dict(id=item.token, address=item.phone)
                                                   for item in self._queries.values()])
 
@@ -236,7 +236,7 @@ class VivoReceiver:
         self._stop_target_monitor()
         if self._targets:
             self._targets.clear()
-            self.engine.lab.targets()
+            self.engine.publish_peers()
 
     def _prune_targets(self):
         now = time.monotonic()
@@ -248,7 +248,7 @@ class VivoReceiver:
         return bool(stale)
 
     def rows(self):
-        """Local connection prompts only. The UI must keep these out of file recipients."""
+        """Unverified PC Suite targets with a single-use handle and a local route."""
         self._prune_targets()
         return [dict(id=t.handle, name=t.name, kind=t.kind, brand='vivo', address=t.phone)
                 for t in self._targets.values() if t.handle is not None]
@@ -314,7 +314,7 @@ class VivoReceiver:
             self._used[target.phone] = target.sender.lower()
         if not self._targets:
             self._stop_target_monitor()
-        self.engine.lab.targets()
+        self.engine.publish_peers()
 
     async def _monitor_targets(self, epoch):
         while self._targets and self._current(epoch):
@@ -323,7 +323,7 @@ class VivoReceiver:
             if not self._current(epoch):
                 return
             if self._prune_targets():
-                self.engine.lab.targets()
+                self.engine.publish_peers()
             if self._targets:
                 # A withdrawn row still reserves its source until its original
                 # deadline. Monitor the route without making the row selectable.
@@ -334,7 +334,7 @@ class VivoReceiver:
         if not self._current(epoch) or self._route_lost:
             return
         if self._prune_targets():
-            self.engine.lab.targets()
+            self.engine.publish_peers()
         sender = identity.sender.lower()
         old = self._targets.get(phone)
         expires = time.monotonic() + _TARGET_TTL
@@ -350,7 +350,7 @@ class VivoReceiver:
                 # request nor extends the previous Suite advertisement.
                 self._targets[phone] = replace(old, handle=None, stamp=latest)
                 if old.handle is not None:
-                    self.engine.lab.targets()
+                    self.engine.publish_peers()
             elif old.handle is not None:
                 if stamp is None or stamp != old.stamp:
                     self._targets[phone] = replace(old, expires=expires, stamp=latest)
@@ -359,7 +359,7 @@ class VivoReceiver:
                 # Never restore an old handle, even during a pending connect.
                 self._targets[phone] = replace(old, handle='vivo:' + secrets.token_hex(16),
                                                expires=expires, stamp=latest)
-                self.engine.lab.targets()
+                self.engine.publish_peers()
             elif latest != old.stamp:
                 self._targets[phone] = replace(old, stamp=latest)
             return
@@ -382,7 +382,7 @@ class VivoReceiver:
                                            phone, identity.sender, pc_id, link, epoch, expires, stamp)
         if self._target_monitor is None or self._target_monitor.done():
             self._target_monitor = asyncio.create_task(self._monitor_targets(epoch))
-        self.engine.lab.targets()
+        self.engine.publish_peers()
 
     async def run(self):
         last = None
@@ -416,10 +416,10 @@ class VivoReceiver:
                         if self._current(epoch):
                             self._reset_targets(lost=True)
                             if failure == 'port_busy':
-                                self.engine.lab.note('lan_vivo_port_busy')
+                                self.engine.scan_diagnostic('lan_vivo_port_busy')
                             elif failure == 'permission':
-                                self.engine.lab.note('lan_vivo_denied')
-                            self.engine.lab.note('lan_vivo_search_failed')
+                                self.engine.scan_diagnostic('lan_vivo_denied')
+                            self.engine.scan_diagnostic('lan_vivo_search_failed')
                 finally:
                     self._watcher = None
                     self._clear()
@@ -449,7 +449,7 @@ class VivoReceiver:
             return
         link = _link(links)
         if link is None:
-            self.engine.lab.note('lan_vivo_search_failed')
+            self.engine.scan_diagnostic('lan_vivo_search_failed')
             return
         pc_id = '02' + secrets.token_hex(5)
         packet = pc_search_packet(pc_id)
@@ -458,11 +458,10 @@ class VivoReceiver:
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(link.address))
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, b'\x01')
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, b'\x00')
-            self.engine.trace.packet('UDP2200','tx',packet,peer=target[0],port=2200)
             if sock.sendto(packet, target) != len(packet):
-                self.engine.lab.note('lan_vivo_search_failed')
+                self.engine.scan_diagnostic('lan_vivo_search_failed')
                 return
-            self.engine.lab.note('lan_vivo_search')
+            self.engine.scan_diagnostic('lan_vivo_search')
             try:
                 async with asyncio.timeout(_SEARCH_SECONDS):
                     # Give ConnBase time to notice the service query. Keep the
@@ -479,39 +478,46 @@ class VivoReceiver:
                     except _NETWORK_ERRORS:
                         if self._current(epoch):
                             self._reset_targets(lost=True)
-                            self.engine.lab.note('lan_vivo_probe_failed')
+                            self.engine.scan_diagnostic('lan_vivo_probe_failed')
                         return
                     if not self._current(epoch):
                         return
                     if _link(links) != link:
                         self._reset_targets(lost=True)
-                        self.engine.lab.note('lan_vivo_probe_failed')
+                        self.engine.scan_diagnostic('lan_vivo_probe_failed')
                         return
                     probe = pc_probe_packet(pc_id)
                     try:
-                        self.engine.trace.packet('UDP2200','tx',probe,peer=target[0],port=2200)
                         sent = sock.sendto(probe, target) == len(probe)
                     except OSError:
                         sent = False
-                    self.engine.lab.note('lan_vivo_probe' if sent else 'lan_vivo_probe_failed')
+                    self.engine.scan_diagnostic('lan_vivo_probe' if sent else 'lan_vivo_probe_failed')
                     await self._collect(sock, epoch, link, links, pc_id)
             except TimeoutError:
                 pass
 
     async def _collect(self, sock, epoch, link, links, pc_id):
+        # One entry per observed profile per search/probe window. Still process
+        # every reply so renewal and revocation of picker rows are unaffected.
+        reported = set()
+
+        def report(kind):
+            if kind not in reported:
+                reported.add(kind)
+                self.engine.scan_diagnostic('lan_vivo_' + kind)
+
         loop = asyncio.get_running_loop()
         while self._current(epoch):
             data, source = await loop.sock_recvfrom(sock, 4097)
             if not self._current(epoch):
                 return
             if source[1] == VIVO_DISCOVERY_PORT and _source(source[0], link, links):
-                self.engine.lab.observe('UDP2200',source,data)
                 observation = picker_update(data)
                 if observation:
                     kind, probe, identity, notice, stamp = observation
-                    self.engine.lab.note('lan_vivo_' + kind)
+                    report(kind)
                     if probe:
-                        self.engine.lab.note('lan_vivo_probe_reply')
+                        report('probe_reply')
                     if identity or (notice and source[0] in self._targets):
                         self._record_target(identity or notice, source[0], link, epoch, pc_id,
                                             notice=notice is not None, probe=probe, stamp=stamp)
@@ -546,8 +552,6 @@ class VivoReceiver:
                             packet, source = await loop.sock_recvfrom(sock, 4097)
                     except TimeoutError:
                         continue
-                    if _source(source[0], link, links):
-                        self.engine.lab.observe('UDP2200',source,packet)
                     self._observe(packet, source, link, links)
                     # Even a full UDP buffer must not starve cancellation.
                     await asyncio.sleep(0)
@@ -556,6 +560,12 @@ class VivoReceiver:
 
     async def accept(self, token, *, allow_offer=False):
         """Reply to one fresh user selection and wait for a matching opening."""
+        # The selected stream must survive discovery shutdown, but never
+        # outlive this attempt, even on cancellation during the handoff.
+        async with AsyncExitStack() as streams:
+            await self._accept(token, allow_offer, streams)
+
+    async def _accept(self, token, allow_offer, streams):
         if self._opening is not None:
             self._diagnostic('busy')
             return
@@ -571,7 +581,7 @@ class VivoReceiver:
         sock = self._udp
         result = None
         self._selected = item
-        self._opening = asyncio.create_task(self._open(item, sock, allow_offer is True))
+        self._opening = asyncio.create_task(self._open(item, sock, allow_offer is True, streams))
         try:
             result = await self._opening
         except asyncio.CancelledError:
@@ -584,8 +594,7 @@ class VivoReceiver:
             result = 'mismatch'
         except UnexpectedPort:
             result = 'unsupported_port'
-        except (ValueError, EOFError) as error:
-            self.engine.trace.failure(error)
+        except (ValueError, EOFError):
             result = 'invalid'
         except _NETWORK_ERRORS as error:
             result = _failure(error)
@@ -598,7 +607,8 @@ class VivoReceiver:
             else:
                 self._queries.clear()
             self._opening = None
-        if isinstance(result, ShareRequest):
+        if isinstance(result, tuple):
+            request, answer = result
             # A transfer reserves the engine and stops the UDP watcher. Detach
             # this operation from the discovery task before reserving it.
             if not self._available():
@@ -606,7 +616,16 @@ class VivoReceiver:
                 return
             from vivo_receive import receive_share
             self._progress('connecting')
-            await receive_share(self.engine, self.engine.lab.emit, item.link, item.phone, request=result)
+            # iQOO can close the share service on the ConnBase answer.
+            # Finish WSS/HTTPS first. Only a refused TCP connection can
+            # trigger an early answer for phones that start WSS on demand.
+            if await receive_share(self.engine, self.emit, item.link, item.phone,
+                                   request=request, on_refused=answer):
+                try:
+                    await answer()
+                except (OSError, TimeoutError):
+                    # A late control close cannot undo an already saved file.
+                    self._diagnostic('unavailable')
             return
         self._progress(result)
         if self._queries:
@@ -617,14 +636,13 @@ class VivoReceiver:
         return (self._available() and self._udp is sock and _link(links) == item.link
                 and _source(item.phone, item.link, links))
 
-    async def _open(self, item, sock, allow_offer):
+    async def _open(self, item, sock, allow_offer, streams):
         if not await self._valid(item, sock) or time.monotonic() >= item.expires:
             return 'expired'
         loop = asyncio.get_running_loop()
         with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as server:
             bind_interface(server, item.link.interface)
-            # We close the accepted TCP stream first after replying. Permit a
-            # fresh selection during TIME_WAIT without sharing a live listener.
+            # Permit a fresh selection during TIME_WAIT without sharing a listener.
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind((item.link.address, _CONTROL))
             server.listen(1)
@@ -632,40 +650,50 @@ class VivoReceiver:
             # Bind and listen before answering. No reply if PC Suite owns TCP.
             pc_id, name = '02' + secrets.token_hex(5), self.engine.name
             reply = _response(name, pc_id)
-            self.engine.trace.packet('UDP2200','tx',reply,peer=item.phone,port=2200)
             if sock.sendto(reply, (item.phone, VIVO_DISCOVERY_PORT)) != len(reply):
                 return 'unavailable'
             self._progress('waiting')
             async with asyncio.timeout(_OPEN_SECONDS):
                 while True:
                     peer, origin = await loop.sock_accept(server)
-                    with closing(peer):
+                    with ExitStack() as pending:
+                        pending.callback(peer.close)
                         if origin[0] != item.phone:
                             await asyncio.sleep(0)
                             continue
                         if peer.getsockname()[0] != item.link.address or not await self._valid(item, sock):
                             return 'expired'
                         reader, writer = await asyncio.open_connection(sock=peer, limit=16384)
-                        try:
-                            if not allow_offer:
-                                opening = await read_connection_frame(reader, expected_id=item.sender)
-                                if not await self._valid(item, sock):
-                                    return 'expired'
-                                if opening.service != 'share' or opening.event != 'request':
-                                    return 'invalid'
-                                return 'request_port' if opening.has_port_hint else 'request_no_port'
-                            request = await read_share_request(reader, expected_id=item.sender, monitor=self.engine.trace)
+                        pending.pop_all()  # Ownership passed to the stream transport.
+
+                        async def close_stream():
+                            writer.close()
+                            with suppress(OSError, TimeoutError):
+                                async with asyncio.timeout(1):
+                                    await writer.wait_closed()
+
+                        streams.push_async_callback(close_stream)
+                        if not allow_offer:
+                            opening = await read_connection_frame(reader, expected_id=item.sender)
                             if not await self._valid(item, sock):
                                 return 'expired'
-                            self._diagnostic('request_no_port' if request.port is None else 'request_port')
-                            if request.port is not None and request.port != DEFAULT_SHARE_PORT:
-                                self._diagnostic('alternate_port')
-                            reply = pc_connection_reply(pc_id, name)
-                            self.engine.trace.packet('TCP10191','tx',reply,peer=item.phone)
-                            writer.write(reply)
-                            await writer.drain()
-                            return request
-                        finally:
-                            self.engine.trace.detail('TCP10191',step='closing',peer=item.phone)
-                            writer.close()
-                            await writer.wait_closed()
+                            if opening.service != 'share' or opening.event != 'request':
+                                return 'invalid'
+                            return 'request_port' if opening.has_port_hint else 'request_no_port'
+                        request = await read_share_request(reader, expected_id=item.sender)
+                        if not await self._valid(item, sock):
+                            return 'expired'
+                        self._diagnostic('request_no_port' if request.port is None else 'request_port')
+                        if request.port is not None and request.port != DEFAULT_SHARE_PORT:
+                            self._diagnostic('alternate_port')
+                        frame = pc_connection_reply(pc_id, name)
+
+                        async def answer():
+                            nonlocal frame
+                            if frame is not None:
+                                writer.write(frame)
+                                frame = None
+                                async with asyncio.timeout(1):
+                                    await writer.drain()
+
+                        return request, answer

@@ -531,3 +531,65 @@ try AppModel().exerciseOutgoingSelection()
 AppModel().exerciseFailureTrace()
 try AppModel().exerciseCombinedReport()
 print("Outgoing selection regression scenarios passed")
+
+// The same model and command pipe as an ordinary Finder send. No devices,
+// diagnostics session, command-line beta flags or networking are involved.
+extension AppModel {
+    func exerciseVivoSuitePicker() throws {
+        let pipe = Pipe()
+        input = pipe.fileHandleForWriting
+        engineReady = true
+        destinationReady = true
+        let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("test.txt")
+        try Data("anDrop fixture".utf8).write(to: url)
+        addFiles([url])
+        showRecipients()
+        developerTrace.start()
+        precondition(vivoDiagnosticState == .picker)
+        let id = "vivo:" + String(repeating: "c", count:32)
+        let row = ["id":id, "name":"iQOO 13", "address":"192.168.2.3", "kind":"phone", "brand":"vivo"]
+        let huawei = ["id":"huawei:test", "name":"Pura", "brand":"Huawei", "kind":"phone"]
+        func inject(_ event: [String:Any]) throws {
+            consume(try JSONSerialization.data(withJSONObject: event) + Data([10]))
+        }
+        try inject(["event":"peers", "peers":[huawei,row]])
+        precondition(visiblePeers.count == 1 && !visiblePeers[0].isVivoSuite)
+        try inject(["event":"peers", "peers":[huawei], "vivo_requests":[row]])
+        precondition(visiblePeers.count == 2)
+        precondition(vivoDiagnosticState == .candidate)
+        precondition(developerTrace.report.contains("DISCOVERY  vivo PC Suite  phone"))
+        precondition(!developerTrace.report.contains("192.168.2.3"))
+        precondition(!developerTrace.report.contains("iQOO 13"))
+        let peer = visiblePeers.first(where: \.isVivoSuite)!
+        precondition(canSend(to:peer) && peerTitle(peer) == "iQOO 13")
+        try inject(["event":"peers", "peers":[huawei]])
+        precondition(!canSend(to:peer))
+        send(to:peer)
+        precondition(outgoing.isEmpty)
+        try inject(["event":"peers", "peers":[], "vivo_requests":[row]])
+        send(to:peer)
+        precondition(outgoing.count == 1 && outgoing[0].peer == peer)
+        let first = outgoing[0].id
+        try inject(["event":"diagnostic", "transfer_id":first, "direction":"send", "detail":"vivo_timeout", "phase":"vivo_receipt"])
+        let sendReceipt = developerTrace.lastVivoStage!
+        precondition(sendReceipt.vivoStageTitle != nil && !sendReceipt.vivoAdvisoryReceipt)
+        var receiveReceipt = sendReceipt
+        receiveReceipt.direction = "receive"
+        precondition(receiveReceipt.vivoAdvisoryReceipt && receiveReceipt.vivoStageTitle != sendReceipt.vivoStageTitle)
+        updateTransfer(["id":first, "state":"failed"])
+        retryOutgoing(first)
+        precondition(outgoing.isEmpty && selectedFiles == [url] && !canSend(to:peer))
+        closeRecipients()
+        input = nil
+        try pipe.fileHandleForWriting.close()
+        let commands = try pipe.fileHandleForReading.readDataToEndOfFile().split(separator:10).map {
+            try JSONSerialization.jsonObject(with: Data($0)) as! [String:Any]
+        }
+        let sends = commands.filter { $0["command"] as? String == "send" }
+        precondition(sends.count == 1 && sends[0]["vivo_confirmed"] as? Bool == true)
+        precondition(sends[0]["peer"] as? String == id && sends[0]["paths"] as? [String] == [url.path])
+        precondition(!(sends[0]["peer_label"] as! String).contains("192.168.2.3"))
+        precondition(!commands.contains(where: { $0["command"] as? String == "vivo_request" }))
+    }
+}
+try AppModel().exerciseVivoSuitePicker()

@@ -639,6 +639,8 @@ struct SettingsView: View {
         if developerMode {
             settingsCard {
                 DeveloperTraceView(model: model, trace: model.developerTrace)
+                Divider()
+                VivoDiagnosticsView(model: model, trace: model.developerTrace)
             }
             settingsCard {
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
@@ -825,26 +827,121 @@ private struct FinderSharingSettings: View {
     }
 }
 
+extension DiagnosticsStore.Event {
+    // The phone's final acknowledgement on receive follows a validated
+    // archive. Its absence is advisory. The send path requires a receipt.
+    var vivoAdvisoryReceipt: Bool {
+        direction == "receive" && phase == "vivo_receipt" &&
+            ["vivo_closed", "vivo_timeout", "vivo_failed", "vivo_invalid", "vivo_other"].contains(code ?? "")
+    }
+
+    var vivoStageTitle: String? {
+        guard event == "diagnostic", let phase, let code else { return nil }
+        let step: String
+        switch phase {
+        case "vivo_selection": step = L("Recipient selection", "选择接收设备")
+        case "vivo_local_route": step = L("Network connection", "局域网连接")
+        case "vivo_connect": step = L("PC connection", "连接电脑")
+        case "vivo_websocket": step = L("Control channel", "控制通道")
+        case "vivo_version": step = L("Version check", "协议版本检查")
+        case "vivo_approval": step = direction == "send" ? L("Phone approval", "手机确认") : L("Mac approval", "Mac 确认")
+        case "vivo_auth": step = L("Authentication", "身份验证")
+        case "vivo_prepare": step = L("File preparation", "准备文件")
+        case "vivo_file_offer": step = L("File details", "文件信息")
+        case "vivo_upload": step = L("Upload", "上传文件")
+        case "vivo_http_download": step = L("Download request", "请求下载")
+        case "vivo_archive": step = L("Download and verification", "下载并校验")
+        case "vivo_receipt": step = L("Receipt", "传输回执")
+        case "vivo_save": step = L("Save on Mac", "保存到 Mac")
+        default: return nil
+        }
+        if vivoAdvisoryReceipt {
+            return L("Files verified · No valid final reply", "文件已校验，未收到有效的最终回复")
+        }
+        let result: String
+        switch code {
+        case "vivo_start": result = L("In progress", "进行中")
+        case "vivo_ok": result = L("Done", "完成")
+        case "vivo_cancelled": result = L("Cancelled", "已取消")
+        case "vivo_declined": result = L("Declined", "已拒绝")
+        case "vivo_phone_busy", "vivo_phone_cloud_busy": result = L("Phone busy", "手机正忙")
+        case "vivo_busy": result = L("Busy", "设备正忙")
+        case "vivo_expired", "vivo_unconfirmed": result = L("Select the device again", "请重新选择设备")
+        case "vivo_timeout": result = L("Timed out", "已超时")
+        case "vivo_missing": result = L("Route unavailable", "网络不可用")
+        case "vivo_peer_error": result = L("Phone returned an error", "手机返回错误")
+        case "vivo_peer_mismatch": result = L("Device mismatch", "设备不匹配")
+        case "vivo_phone_auth_failed": result = L("Phone authentication failed", "手机验证失败")
+        case "vivo_failed": result = L("Failed", "失败")
+        default: return nil
+        }
+        return step + " · " + result
+    }
+}
+
+private struct VivoDiagnosticsView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var trace: DeveloperTrace
+
+    private var status: String {
+        switch model.vivoDiagnosticState {
+        case .radiosOff: return L("Turn on Bluetooth and Wi-Fi", "请开启蓝牙和 Wi-Fi")
+        case .destinationUnavailable: return L("Check the download folder", "请检查接收文件夹")
+        case .trustedOnly: return L("Set receiving to Everyone", "请将接收范围设为「所有人」")
+        case .serviceUnavailable: return L("Transfer service unavailable", "传输服务暂不可用")
+        case .busy: return L("Transfer in progress", "正在处理传输")
+        case .picker: return L("Recipient picker open · Receiving paused", "正在选择接收设备，接收已暂停")
+        case .candidate: return L("PC Suite recipient available", "已找到支持电脑互联的设备")
+        case .request: return L("Open Transfers to review the request", "请在传输窗口查看请求")
+        case .listenerIssue: return model.vivoListenerIssue ?? L("Check Wi-Fi", "请检查 Wi-Fi")
+        case .listening: return model.vivoReceiveHint ?? L("Listening for phone searches", "正在等待手机搜索")
+        case .idle: return L("Waiting for discovery to start", "正在等待启动设备发现")
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup("vivo / iQOO") {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(status).fontWeight(.medium)
+                if let last = trace.lastVivoStage, let stage = last.vivoStageTitle {
+                    let direction = last.direction == "send" ? L("Mac → Phone", "Mac → 手机") : L("Phone → Mac", "手机 → Mac")
+                    Text(L("Last recorded", "最近记录") + " · " + direction + " · " + stage)
+                        .textSelection(.enabled)
+                }
+                Text(L("Use the same trusted Wi-Fi. The temporary pairing code is sent in plain text. Start recording before testing and keep Settings open.",
+                       "请连接同一可信 Wi-Fi，临时配对码以明文传输。测试前点击「开始记录」，保持设置窗口打开。"))
+                Text(L("Mac → Phone · Open the PC connection screen in vivo Share. Choose the phone in anDrop and approve on the phone.",
+                       "Mac → 手机 · 在「互传」中打开连接电脑页面。在 anDrop 中点选手机，再在手机上确认。"))
+                Text(L("Phone → Mac · Close the recipient picker. Search for a computer in vivo Share, choose Allow Once in Transfers, select this Mac on the phone, then confirm the files on the Mac.",
+                       "手机 → Mac · 关闭接收设备选择窗口，用「互传」搜索电脑。在传输窗口点「允许一次」，在手机上选择这台 Mac，再在 Mac 上确认接收文件。"))
+                Text(L("The standard log includes discovery, approval, authentication, transfer and receipt. A Share-only reply cannot be used to send from the Mac.",
+                       "普通日志会记录发现、确认、验证、传输和回执。仅收到 share_only 响应时，Mac 无法向该设备发送文件。"))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct ConnectionLabView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var trace: DeveloperTrace
     @State private var selected: AppModel.LabPeer?
     @State private var expanded = false
-    @State private var family = "vivo"
+    @State private var family = "honor"
     @State private var marked: DeveloperTrace.Marker?
 
     private var status: String {
         switch model.labStatus {
         case "ready": return L("Listening for the phone", "等待手机搜索")
-        case "started", "lan_vivo_search", "lan_honor_search": return L("Searching…", "搜索中…")
+        case "started", "lan_honor_search": return L("Searching…", "搜索中…")
         case "waiting", "sent": return L("Request sent · Check the phone", "已发出请求，请查看手机")
-        case "accepted": return L("Phone agreed · Test finished without pairing", "手机已同意，测试结束，未配对")
         case "declined": return L("Phone declined", "手机已拒绝")
-        case "phone_auth_failed": return L("Phone reported authentication failure", "手机返回认证失败")
         case "hello", "hello_extended", "hello_extra": return L("First authentication request seen · Test finished", "已识别首次认证请求，测试结束")
         case "expired": return L("Request expired · Search again", "请求已过期，请重新搜索")
-        case "port_busy", "lan_vivo_port_busy", "lan_honor_port_busy": return L("Port in use", "端口被占用")
-        case "permission", "lan_vivo_denied", "lan_honor_denied": return L("Check Local Network access", "请检查本地网络权限")
+        case "port_busy", "lan_honor_port_busy": return L("Port in use", "端口被占用")
+        case "permission", "lan_honor_denied": return L("Check Local Network access", "请检查本地网络权限")
         case "no_reply", "no_contact", "timeout": return L("No response before timeout", "等待超时，未收到响应")
         default: return model.labStatus
         }
@@ -878,7 +975,6 @@ private struct ConnectionLabView: View {
                 DisclosureGroup(isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 9) {
                         Picker(L("Phone brand", "手机品牌"), selection: $family) {
-                            Text("vivo / iQOO").tag("vivo")
                             Text("HONOR").tag("honor")
                             Text(L("Other", "其他")).tag("other")
                         }.pickerStyle(.segmented).labelsHidden()
@@ -886,11 +982,8 @@ private struct ConnectionLabView: View {
                             Text(L("Use the regular share menu to test Xiaomi, Huawei or OPPO devices in either direction. Keep Settings open.",
                                    "小米、华为、OPPO、一加、真我等请通过常规分享入口测试双向传输，保持设置窗口打开。"))
                         } else {
-                            Text(family == "vivo"
-                                 ? L("Receive a file with approval. In the other direction, select a phone to request a connection only.",
-                                     "手机发起分享后可确认接收文件。反向仅请求连接，不配对、不发送文件。")
-                                 : L("Check discovery and the first authentication request only. No pairing or files.",
-                                     "仅检查设备发现和首次认证请求，不配对、不传文件。"))
+                            Text(L("Check discovery and the first authentication request only. No pairing or files.",
+                                   "仅检查设备发现和首次认证请求，不配对、不传文件。"))
                             HStack {
                                 Button(L("Listen for phone", "等待手机分享")) { model.runLab(family + "_rx") }
                                 Button(L("Find phone", "从 Mac 搜索手机")) { model.runLab(family + "_tx") }
@@ -902,7 +995,7 @@ private struct ConnectionLabView: View {
                         }
                         if model.labMode.hasPrefix(family) {
                             let sending = model.labMode.hasSuffix("_tx")
-                            let brand = model.labMode.hasPrefix("vivo") ? "vivo" : "HONOR"
+                            let brand = "HONOR"
                             Text(brand + (sending ? L(" · Mac → Phone · ", " · Mac → 手机 · ") : L(" · Phone → Mac · ", " · 手机 → Mac · ")) + status)
                                 .fontWeight(.medium).textSelection(.enabled)
                             Text(L("Discovery packets received", "收到的发现数据包") + " · " + String(model.labReceived)).foregroundStyle(.secondary)

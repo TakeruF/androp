@@ -140,13 +140,24 @@ def _decode(frame, expected_id, trace=None):
 
 def pc_connection_request(pc_id):
     """Manual PC Suite request only. Never carry file, account or pairing data."""
+    return _pc_request(pc_id, '{}')
+
+
+def pc_transfer_request(pc_id, token):
+    """One foreground connection with a fresh pairing value. Never auto-connect."""
+    if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{64}', token):
+        raise ValueError('Invalid temporary PC Suite token')
+    return _pc_request(pc_id, json.dumps(dict(connectType=1, token=token), separators=(',', ':')))
+
+
+def _pc_request(pc_id, extra):
     if not isinstance(pc_id, str) or not re.fullmatch(r'02[0-9a-f]{10}', pc_id):
         raise ValueError('Invalid temporary picker identifier')
     # PC Suite 7.2.1 wlanBuildSendData uses numeric channel/type. The
     # independent CONNECT_PC response below is in the opposite direction.
     body = json.dumps(dict(bytes=[0], deviceName='anDrop', channel=0, id=87654321,
                            open_Id='', service_id=_PC_SUITE,
-                           target_id=pc_id, account='', type=1, extra_info='{}'),
+                           target_id=pc_id, account='', type=1, extra_info=extra),
                       separators=(',', ':')).encode('ascii')
     return _PREFIX + struct.pack('>I', len(body)) + body
 
@@ -192,26 +203,22 @@ def read_opening(sock, *, expected_id, deadline, trace=None):
     return parse_connection_frame(header + body, expected_id=expected_id, trace=trace)
 
 
-async def _read_frame(reader, *, timeout=10, monitor=None):
+async def _read_frame(reader, *, timeout=10):
     """Read exactly one length-prefixed message from a caller-provided stream."""
     async with asyncio.timeout(timeout):
         header = await reader.readexactly(14)
-        if monitor:
-            monitor.detail('TCP10191', step='header', valid=header.startswith(_PREFIX), size=int.from_bytes(header[10:], 'big'))
         body = await reader.readexactly(_body_size(header))
-        if monitor:
-            monitor.packet('TCP10191','rx',header + body)
     return header + body
 
 
-async def read_connection_frame(reader, *, expected_id, expected_port=None, timeout=10, monitor=None):
-    return parse_connection_frame(await _read_frame(reader, timeout=timeout, monitor=monitor), expected_id=expected_id,
+async def read_connection_frame(reader, *, expected_id, expected_port=None, timeout=10):
+    return parse_connection_frame(await _read_frame(reader, timeout=timeout), expected_id=expected_id,
                                   expected_port=expected_port)
 
 
-async def read_share_request(reader, *, expected_id, monitor=None):
+async def read_share_request(reader, *, expected_id):
     """Only follow an explicit VivoShare listener choice in a matching PC request."""
-    event, port = _decode(await _read_frame(reader, monitor=monitor), expected_id)
+    event, port = _decode(await _read_frame(reader), expected_id)
     if event.service != 'share' or event.event != 'request':
         _reject()
     return ShareRequest(port)

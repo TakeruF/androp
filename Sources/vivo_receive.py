@@ -6,6 +6,7 @@ generates its own TLS certificate. Pin that leaf for the approved download,
 never treat it (or any name or sender ID in the offer) as a trusted device.
 """
 import asyncio
+import errno
 from contextlib import asynccontextmanager
 import hashlib
 import re
@@ -28,15 +29,31 @@ _FINISHED = ('complete', 'declined', 'cancelled', 'failed')
 _RECEIPT_FRAME_LIMIT = 4
 
 
-class _Trace:
-    step = 'local_route'
+class VivoTrace:
+    # Only fixed tokens reach routine diagnostics. Keep packet fields, HTTP
+    # values and exceptions in the existing opt-in detailed trace.
+    _steps = frozenset(('selection', 'local_route', 'websocket', 'version', 'file_offer',
+                        'approval', 'http_download', 'archive', 'receipt', 'save',
+                        'vivo_connect', 'vivo_auth', 'prepare', 'vivo_upload'))
+    _outcomes = frozenset(('start', 'ok', 'missing', 'expired', 'busy', 'declined',
+                           'peer_error', 'peer_mismatch', 'timeout', 'cancelled', 'failed',
+                           'invalid', 'other', 'closed', 'phone_busy', 'phone_cloud_busy',
+                           'phone_auth_failed'))
 
-    def __init__(self, engine):
+    def __init__(self, engine, session, emit):
         self.trace = engine.trace
+        self.emit = emit
+        self.transfer = session['id']
+        self.direction = session['direction']
+        self.step = 'local_route'
 
     def __call__(self, step, outcome, **fields):
         self.step = step
-        self.trace.detail('vivo', step=step, outcome=outcome, status=fields.get('http_status'))
+        if step in self._steps and outcome in self._outcomes:
+            self.emit('diagnostic', transfer_id=self.transfer, direction=self.direction,
+                      phase='vivo_' + step.removeprefix('vivo_'), detail='vivo_' + outcome)
+        self.trace.detail('vivo', transfer=self.transfer, direction=self.direction,
+                          step=step, outcome=outcome, status=fields.get('http_status'))
         if fields.get('error'):
             self.trace.failure(fields['error'])
 
@@ -67,7 +84,7 @@ def _connector(link, phone, port):
                         keepalive_timeout=SEND_IDLE_TIMEOUT + 15, socket_factory=create)
 
 
-def _client(link, phone, port):
+def _client(link, phone, port, *, check_route=None):
     # aiohttp's WebSocket handshake follows HTTP redirects by default. Stop
     # before any redirected request, even if it stays on the original host.
     async def reject_redirect(*_):
@@ -75,6 +92,10 @@ def _client(link, phone, port):
 
     policy = TraceConfig()
     policy.on_request_redirect.append(reject_redirect)
+    if check_route is not None:
+        async def validate(*_):
+            await check_route()
+        policy.on_request_start.append(validate)
     timeout = ClientTimeout(total=None, sock_connect=8, sock_read=35)
     return ClientSession(connector=_connector(link, phone, port), timeout=timeout,
                          cookie_jar=DummyCookieJar(), trust_env=False,
@@ -123,15 +144,15 @@ async def _receipt(ws, trace, *, task_id=None, on_interrupt=None):
         trace('receipt', 'failed', error=error)
 
 
-async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
+async def receive_share(engine, emit, link, phone, *, request: ShareRequest, on_refused=None):
     """Called only after Allow Once and a matching phone-initiated TCP request."""
-    if engine.busy or not engine.scan_enabled or engine.trusted_only or not engine.lab.receiving:
+    if engine.busy or not engine._vivo_allowed():
         return
     session = dict(id=uuid.uuid4().hex, direction='receive', protocol='vivo_pc', brand='vivo',
                    peer=t('vivo Share (unverified)', 'vivo 互传（身份未验证）'),
                    task=asyncio.current_task(), central='')
     engine.session = session
-    trace = _Trace(engine)
+    trace = VivoTrace(engine, session, emit)
     destination = engine.destination
     saved = []
     download_task_id = None
@@ -139,12 +160,12 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
     declined = False
 
     def diagnostic(code, **fields):
-        emit('diagnostic', detail=code, transfer_id=session['id'], phase=phase, **fields)
+        emit('diagnostic', detail=code, transfer_id=session['id'], direction='receive', phase=phase, **fields)
 
     async def check_route():
         links = await asyncio.to_thread(interfaces)
         if (engine.session is not session or not engine.scan_enabled or engine.trusted_only
-                or (not engine.lab.receiving and session.get("state") != "transferring") or session.get('cancel_requested')
+                or not engine._vivo_allowed() or session.get('cancel_requested')
                 or engine.destination != destination):
             raise asyncio.CancelledError
         if _link(links) != link or not _source(phone, link, links):
@@ -217,8 +238,14 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
-        return await client.ws_connect(origin + '/websocket', ssl=context,
-                                       protocols=('v1.vs.vivo.com.cn',), max_msg_size=PC_OFFER_BYTES)
+        try:
+            return await client.ws_connect(origin + '/websocket', ssl=context,
+                                           protocols=('v1.vs.vivo.com.cn',), max_msg_size=PC_OFFER_BYTES)
+        except OSError as error:
+            if on_refused and error.errno == errno.ECONNREFUSED:
+                await check_route()
+                await on_refused()
+            raise
 
     @asynccontextmanager
     async def download(params):
@@ -263,21 +290,25 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
                                             check_route=check_route, preview=preview)
                 if not ok:
                     stop()
-                    return
+                    return declined
                 await _receipt(ws, trace, task_id=download_task_id, on_interrupt=stop)
                 if session.get('state') == 'cancelled':
                     return
                 phase = 'save'
+                trace('save', 'start')
                 diagnostic('receive_save_start')
                 saved = await materialize_received(saved, diagnostic)
+                trace('save', 'ok')
                 engine.complete_received_files(session, saved, session['count'], session['total'])
                 await engine.reset(session)
+                return True
     except ApprovalTimeout as error:
         stop(error)
     except asyncio.CancelledError:
         if session.get('state') not in _FINISHED:
             trace(trace.step, 'cancelled')
             engine.update(session, 'cancelled', files=saved)
+        return False
     except Exception as error:
         # A failed refusal write is still diagnostic evidence. It cannot
         # change the decision already shown on this Mac.
@@ -288,3 +319,4 @@ async def receive_share(engine, emit, link, phone, *, request: ShareRequest):
     finally:
         if engine.session is session:
             await engine.reset(session)
+    return phase == 'download' or declined

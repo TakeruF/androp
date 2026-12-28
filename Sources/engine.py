@@ -59,6 +59,8 @@ if __name__ == '__main__' and '--xiaomi-linked-engine' in sys.argv:
 
 from ble_trace import BLETrace
 from vendor_lab import VendorLab, environment
+from vivo_native import VivoReceiver
+import re
 import lyra_discovery
 import lyra_routes
 import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, tempfile, time, uuid, zipfile
@@ -79,6 +81,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 PEER_TTL = 10.0
+SEND_CHUNK_SIZE = 64 * 1024
+SEND_IDLE_TIMEOUT = 120
 
 LANG = 'en'
 def t(en,zh): return zh if LANG=='zh' else en
@@ -319,6 +323,10 @@ class Engine:
     def __init__(self):
         self.trace = BLETrace(emit)
         self.lab = VendorLab(self, emit)
+        self._observer_sleep = False
+        self._vivo_configured = False
+        self._vivo_epoch = 0
+        self.vivo = VivoReceiver(self, emit, searching=self._vivo_search)
         self.trusted_only=False;self.trusted_ids=set();self.auto_accept_trusted=True
         self.destination=str(Path.home()/'Downloads');self.name='anDrop Mac';self.keys=Keys();self.session=None
         self.lyra_task=None
@@ -342,7 +350,25 @@ class Engine:
         self.huawei=HuaweiRuntime(self,emit)
     def launch(self,coro):
         task=asyncio.create_task(coro);self.jobs.add(task);task.add_done_callback(self.jobs.discard);return task
+    def scan_diagnostic(self, code):
+        emit('diagnostic', detail=code, phase='discovery')
+    def _vivo_allowed(self):
+        return self.scan_enabled and self.huawei_enabled and not self.trusted_only and not self._observer_sleep
+    def _vivo_search(self):
+        if self.discovering and self._vivo_configured and self._vivo_allowed() and not self.busy:
+            return self._vivo_epoch
+    def sync_vivo(self):
+        allowed = self._vivo_allowed()
+        self.vivo.sync(enabled=self._vivo_configured and allowed and not self.discovering)
+        if not allowed:
+            for transfer in [self.session, *self.outgoing.values()]:
+                if transfer and transfer.get('protocol') in ('vivo_pc', 'vivo_suite') and not transfer.get('cancel_requested'):
+                    transfer['cancel_requested'] = True
+                    task = transfer.get('task')
+                    if task and task is not asyncio.current_task():
+                        task.cancel()
     def read_state(self):
+        self.sync_vivo()
         emit('ble_read',uuid='9898',value={'state':1 if self.busy else 0,'key':self.keys.public,'version':'10014','isFast':0,'pv':4})
     @property
     def busy(self):
@@ -405,7 +431,7 @@ class Engine:
         else:identity=sender_identifier(metadata.get('senderId'))
         if identity:s['device_identifier']=identity
         def enabled():
-            if s.get('protocol')=='vivo_pc':return self.lab.receiving
+            if s.get('protocol')=='vivo_pc':return self._vivo_allowed()
             if s.get('protocol')=='lyra':return account is not None or bool(self.lyra_name and not self.trusted_only)
             return self.huawei_enabled if s.get('protocol')=='huawei' else self.scan_enabled
         if not enabled() or not authorized():
@@ -761,6 +787,8 @@ class Engine:
             lyra.append(peer)
         self.brand_hints={key:seen for key,seen in self.brand_hints.items() if now-seen<PEER_TTL}
         hints={'brand_hints': sorted(self.brand_hints)} if self.brand_hints else {}
+        if self.discovering and self._vivo_allowed() and (rows := self.vivo.rows()):
+            hints['vivo_requests'] = rows
         emit('peers',**hints,peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
              + lyra
              + (self.huawei.visible_peers() if self.huawei_enabled and self.discovering else []))
@@ -824,7 +852,7 @@ class Engine:
                 self.scan_token=None;self.clear_peers()
                 self.trace.record('scan_error')
                 emit('scan_status',detail=t(f'Check Bluetooth: {e}',f'请检查蓝牙：{e}'));await asyncio.sleep(5)
-    async def send(self,peer_id,paths,peer_label=None,request_id=None,*,preserve_originals=False):
+    async def send(self,peer_id,paths,peer_label=None,request_id=None,*,preserve_originals=False,vivo_confirmed=False):
         if self.trace.raw and isinstance(paths,list):
             self.trace.detail('send', peer=peer_id, names=[Path(f).name for f in paths[:500] if isinstance(f,str)])
         if request_id and uuid.UUID(request_id).hex in self.outgoing:
@@ -834,6 +862,15 @@ class Engine:
         identifier=uuid.UUID(request_id).hex if request_id else uuid.uuid4().hex
         label=peer_label[:200] if isinstance(peer_label,str) and peer_label else self.peers.get(peer_id,{}).get('name','Android')
         s={'id':identifier,'direction':'send','peer':label}
+        if isinstance(peer_id,str) and peer_id.startswith('vivo:'):
+            if self.vivo is None or vivo_confirmed is not True or not re.fullmatch('vivo:[a-f0-9]{32}',peer_id):
+                emit('diagnostic', transfer_id=identifier, direction='send',
+                     phase='vivo_selection', detail='vivo_unconfirmed')
+                self.update(s,'failed',detail=t('Choose and confirm the vivo device again.','请重新选择并确认 vivo 设备。'))
+                return
+            from vivo_send import send_selected
+            await send_selected(self,s,peer_id,paths,preserve_originals,emit)
+            return
         self.prune_peers()
         if self.scan_enabled and self.discovering and peer_id in self.lyra_peers:
             from lyra_sender import send_selected
@@ -1104,14 +1141,26 @@ class Engine:
                 self.lyra_name=new_name
                 self.name=obj.get('name',self.name);self.read_state()
                 self.huawei_enabled=bool(obj.get('huawei_enabled',self.scan_enabled))
+                self._vivo_configured=bool(obj.get('destination'))
+                self.sync_vivo()
+            elif command=='observer_sleep' and type(obj.get('value')) is bool:
+                self._observer_sleep=obj['value']
+                self._vivo_epoch+=1
+                self.sync_vivo()
+            elif command=='vivo_accept' and obj.get('allow_offer') is True:
+                await self.vivo.accept(obj.get('id'),allow_offer=True)
             elif command=='enabled':
                 self.scan_enabled=bool(obj.get('value'))
                 self.sync_lyra_scan()
                 if not self.scan_enabled:self.lab.stop();self.clear_peers()
+                self.sync_vivo()
             elif command=='scan':
                 value=bool(obj.get('value'))
                 if not value or not self.discovering:self.clear_peers()
+                if value and (not self.discovering or obj.get('refresh') is True):
+                    self._vivo_epoch+=1
                 self.discovering=value
+                self.sync_vivo()
                 self.sync_lyra_scan()
             elif command=='subscribe':
                 if obj.get('uuid')=='9895' and self.may_access_control(obj.get('central')):self.notify('ready',obj.get('central'))
@@ -1127,13 +1176,15 @@ class Engine:
                 paths=obj.get('paths',[])
                 preserve_originals=obj.get('preserve_originals',False)
                 if not isinstance(preserve_originals,bool):raise ValueError('Invalid file preparation mode')
+                options={'preserve_originals':preserve_originals}
+                if obj.get('vivo_confirmed') is True:options['vivo_confirmed']=True
                 if 'bookmarks' in obj:
                     with BookmarkAccess(obj['bookmarks'], paths):
-                        await self.send(obj['peer'],paths,obj.get('peer_label'),obj.get('request_id'),preserve_originals=preserve_originals)
+                        await self.send(obj['peer'],paths,obj.get('peer_label'),obj.get('request_id'),**options)
                 elif os.environ.get('ANDROP_SANDBOXED') == '1':
                     raise ValueError('File access is unavailable')
                 else:
-                    await self.send(obj['peer'],paths,obj.get('peer_label'),obj.get('request_id'),preserve_originals=preserve_originals)
+                    await self.send(obj['peer'],paths,obj.get('peer_label'),obj.get('request_id'),**options)
             elif command=='cancel' and obj.get('id') in self.outgoing:
                 s=self.outgoing[obj['id']];s['cancel_requested']=True
                 task=s.get('task')
@@ -1192,6 +1243,7 @@ class Engine:
             self.launch(self.xiaomi_binding.watch(_binding_channel))
         from lyra_listen import supervise
         self.launch(supervise(self,emit,t))
+        self.launch(self.vivo.run())
         self.launch(self.phone_links.watch())
         self.read_state();self.launch(self.scanning());self.launch(self.huawei.run());emit('ready')
         reader=asyncio.StreamReader(limit=1048576);protocol=asyncio.StreamReaderProtocol(reader)

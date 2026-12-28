@@ -175,7 +175,29 @@ final class DiagnosticsStore {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]; return encoder
     }()
     static let states: Set<String> = ["preparing", "waiting", "verifying", "connecting", "request", "transferring", "confirming", "complete", "failed", "declined", "cancelled"]
-    static let codes: Set<String> = ["lyra_receive_failed", "lyra_listening", "xiaomi_link_ready", "xiaomi_link_closed", "xiaomi_link_mismatch", "xiaomi_share_requested", "xiaomi_share_failed", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"]
+    // Keep these finite even for discovery. Neither protocol extensions nor
+    // vendor-provided strings should become fields in a shareable report.
+    static let vivoCodes: Set<String> = [
+        "vivo_native_ready", "vivo_native_query", "vivo_native_busy", "vivo_native_expired",
+        "vivo_native_waiting", "vivo_native_stopped", "vivo_native_connecting", "vivo_native_request_port",
+        "vivo_native_request_no_port", "vivo_native_alternate_port", "vivo_native_timeout",
+        "vivo_native_mismatch", "vivo_native_unsupported_port", "vivo_native_invalid",
+        "vivo_native_unavailable", "vivo_native_port_busy", "vivo_native_permission",
+        "lan_vivo_search", "lan_vivo_probe", "lan_vivo_probe_reply", "lan_vivo_port_busy",
+        "lan_vivo_denied", "lan_vivo_search_failed", "lan_vivo_probe_failed",
+        "lan_vivo_mobile_share_only", "lan_vivo_mobile_pcsuite", "lan_vivo_mobile_pc_share",
+        "lan_vivo_pad_share_only", "lan_vivo_pad_pcsuite", "lan_vivo_pad_pc_share",
+        "vivo_start", "vivo_ok", "vivo_missing", "vivo_expired", "vivo_busy", "vivo_unconfirmed",
+        "vivo_declined", "vivo_peer_error", "vivo_peer_mismatch", "vivo_timeout", "vivo_cancelled",
+        "vivo_failed", "vivo_invalid", "vivo_other", "vivo_closed", "vivo_phone_busy",
+        "vivo_phone_cloud_busy", "vivo_phone_auth_failed"
+    ]
+    static let vivoPhases: Set<String> = [
+        "vivo_selection", "vivo_local_route", "vivo_websocket", "vivo_version", "vivo_file_offer",
+        "vivo_approval", "vivo_http_download", "vivo_archive", "vivo_receipt", "vivo_save",
+        "vivo_connect", "vivo_auth", "vivo_prepare", "vivo_upload"
+    ]
+    static let codes: Set<String> = vivoCodes.union(["lyra_receive_failed", "lyra_listening", "xiaomi_link_ready", "xiaomi_link_closed", "xiaomi_link_mismatch", "xiaomi_share_requested", "xiaomi_share_failed", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"])
     /// Native Huawei UDP transport phases. Each value is a fixed token chosen by
     /// the transport itself, never a host, interface or OS message.
     static let transportPhases: Set<String> = ["transport_enumerate", "transport_interface", "transport_socket", "transport_broadcast", "transport_interface_bind", "transport_bind", "transport_multicast_join", "transport_multicast_interface", "transport_nonblocking", "transport_receive", "transport_send", "transport_send_partial", "transport_payload", "transport_target", "transport_unavailable"]
@@ -188,7 +210,7 @@ final class DiagnosticsStore {
         "link_open_account_hint_device", "link_open_device_id", "link_open_candidate_type",
         "link_open_candidate_id"
     ]
-    static let phases = states.union(transportPhases).union(linkOpenPhases).union(["listen", "sync", "negotiation", "agreement", "service", "lyra_file_channel", "link_open", "link_proof", "link_service", "link_registry", "ack", "express", "associated", "invitation", "approval", "tcp", "stream", "blocks", "finish", "discovery", "busy", "undiscovered_peer", "connect", "bandwidth", "negotiate", "download", "save", "bind", "discovery_address", "discovery_coap", "discovery_resource", "discovery_record", "discovery_port", "discovery_identity", "malformed", "receive", "receive_preview", "receive_preview_frame", "receive_metadata", "receive_data"])
+    static let phases = states.union(vivoPhases).union(transportPhases).union(linkOpenPhases).union(["listen", "sync", "negotiation", "agreement", "service", "lyra_file_channel", "link_open", "link_proof", "link_service", "link_registry", "ack", "express", "associated", "invitation", "approval", "tcp", "stream", "blocks", "finish", "discovery", "busy", "undiscovered_peer", "connect", "bandwidth", "negotiate", "download", "save", "bind", "discovery_address", "discovery_coap", "discovery_resource", "discovery_record", "discovery_port", "discovery_identity", "malformed", "receive", "receive_preview", "receive_preview_frame", "receive_metadata", "receive_data"])
     static let errorTypes: Set<String> = ["ProtocolError", "ClientConnectorError", "ClientConnectionError", "ClientConnectionResetError", "ClientOSError", "ClientPayloadError", "ServerDisconnectedError", "ServerTimeoutError", "ConnectionTimeoutError", "SocketTimeoutError", "TimeoutError", "OSError", "PermissionError", "ConnectionError", "ConnectionRefusedError", "ConnectionResetError", "BrokenPipeError", "FileNotFoundError", "ValueError", "TypeError", "UnicodeDecodeError", "TransferError", "BleakError", "BleakDBusError", "ClientSSLError", "ServerFingerprintMismatch", "WSServerHandshakeError", "BadZipFile"]
     static let networkOfferFields: Set<String> = ["wlan", "wlan_accept", "ip", "port", "ssid", "psk", "reuse", "key", "state", "number", "type", "taskId", "id", "status", "reason"]
     static let extensions: Set<String> = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "xml", "md", "html", "css", "js", "py", "swift", "log", "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "svg", "tif", "tiff", "bmp", "raw", "dng", "mp4", "mov", "mkv", "avi", "webm", "m4v", "mp3", "m4a", "aac", "wav", "flac", "ogg", "zip", "7z", "rar", "gz", "tar", "dmg", "pkg", "apk", "bin", "epub"]

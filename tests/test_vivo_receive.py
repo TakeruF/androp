@@ -205,7 +205,6 @@ class VivoReceive(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(engine, 'emit', new=emit))
         model = engine.Engine()
         model.trace.start("lab", True, True)
-        model.lab.mode="vivo_rx"
         model.destination = str(destination)
         model.scan_enabled = model.huawei_enabled = True
         model.trusted_ids = {engine.sender_identifier(offer['senderId'])}
@@ -233,6 +232,22 @@ class VivoReceive(unittest.IsolatedAsyncioTestCase):
         for sensitive in (name, offer['id'], offer['senderName'], offer['senderId'], host, str(root),
                           'content://', 'private-authority', 'downloads/12345'):
             self.assertNotIn(sensitive, diagnostics)
+        steps = [f for event, f in events if event == 'diagnostic' and f['phase'].startswith('vivo_')]
+        for f in steps:
+            self.assertEqual(set(f), {'transfer_id', 'phase', 'direction', 'detail'})
+            self.assertEqual(f['transfer_id'], transfers[-1]['id'])
+            self.assertEqual(f['direction'], 'receive')
+        stages = [(f['phase'], f['detail']) for f in steps]
+        self.assertIn(('vivo_websocket', 'vivo_start'), stages)
+        if states[-1] == 'complete':
+            self.assertIn(('vivo_archive', 'vivo_ok'), stages)
+            self.assertEqual(stages[-1], ('vivo_save', 'vivo_ok'))
+        if outcome == 'missing_ack':
+            self.assertIn(('vivo_receipt', 'vivo_closed'), stages)
+        if outcome == 'approval_timeout':
+            self.assertEqual(stages[-1], ('vivo_approval', 'vivo_timeout'))
+        if outcome == 'decline':
+            self.assertEqual(stages[-1], ('vivo_approval', 'vivo_declined'))
         wire = [json.loads(f['text']) for e,f in events if e == 'wire_trace']
         details = [f for f in wire if f['layer']=='vivo']
         if outcome == 'closed_after_eof':

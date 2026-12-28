@@ -310,3 +310,24 @@ import Testing
     let unrelated = try reopened.makeReport(transfer: other, appVersion: "test", environment: environment)
     #expect(unrelated.report.developer?.failure == nil)
 }
+
+@MainActor @Test func vivoFailureReportKeepsOnlyFixedTokensAcrossRestart() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString
+    store.record(["event":"diagnostic", "detail":"vivo_native_query", "phase":"discovery", "ip":"192.168.2.3"])
+    store.record(["event":"diagnostic", "transfer_id":id, "direction":"receive",
+                  "phase":"vivo_private", "detail":"vivo_native_private"])
+    store.record(["event":"diagnostic", "transfer_id":id, "direction":"receive", "phase":"vivo_approval",
+                  "detail":"vivo_timeout", "token":"private-token", "file":"private.pdf", "address":"192.168.2.3"])
+    store.record(["event":"transfer", "id":id, "direction":"receive", "state":"failed"])
+    store.recordContext(id:id, direction:"receive", state:"failed", filenames:["private.pdf"],
+                        count:1, allTypesKnown:true, brand:"vivo", kind:"phone", apps:[])
+    let report = try DiagnosticsStore(folder: folder).makeReport(transfer: id, appVersion: "test")
+    #expect(report.report.events.first?.code == "vivo_native_query")
+    #expect(report.report.events.contains { $0.phase == "vivo_approval" && $0.code == "vivo_timeout" })
+    #expect(report.report.context?.peerBrand == "vivo")
+    #expect(!report.text.contains("private"))
+    #expect(!report.text.contains("192.168.2.3"))
+}

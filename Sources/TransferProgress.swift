@@ -14,7 +14,7 @@ struct TransferProgress {
         return min(1, max(0, Double(completed) / Double(total)))
     }
     var percent: Int? { fraction.map { Int(($0 * 100).rounded(.down)) } }
-    var isIndeterminate: Bool { ["preparing", "waiting", "connecting"].contains(state) || (state == "transferring" && total <= 0) }
+    var isIndeterminate: Bool { ["preparing", "waiting", "connecting", "verifying"].contains(state) || (state == "transferring" && total <= 0) }
     var showsRing: Bool { isIndeterminate || fraction != nil }
     // The engine passes localized explanations. Keep those intact for history and
     // use the generic status for unrecognized failures instead of clipping prose.
@@ -63,6 +63,7 @@ struct TransferProgress {
         switch state {
         case "preparing": return chinese ? "正在准备" : "Preparing"
         case "waiting": return chinese ? "等待接收" : "Waiting"
+        case "verifying": return chinese ? "正在验证" : "Verifying"
         case "connecting": return chinese ? "正在连接" : "Connecting"
         case "transferring":
             if let percent { return chinese ? "已发送 \(percent)%" : "Sending \(percent)%" }

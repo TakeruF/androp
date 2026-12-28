@@ -5,8 +5,6 @@ import re
 import subprocess
 import time
 from network_routes import interfaces
-from vivo_native import VivoReceiver
-from vivo_request import VivoRequester
 from honor_contact import HonorContact
 from honor_native import observe_honor_lan
 
@@ -33,13 +31,9 @@ class VendorLab:
         self.mode = None
         self.epoch = 0
         self.worker = self.action = None
-        self.vivo = self.honor = self.requester = None
+        self.honor = None
         self.count = 0
         self.expiry = None
-
-    @property
-    def receiving(self):
-        return self.mode == 'vivo_rx' and self.allowed()
 
     def allowed(self):
         return (self.trace.raw and self.trace.session and time.monotonic() < self.trace.deadline
@@ -64,14 +58,12 @@ class VendorLab:
             self.expiry = None
         if self.honor:
             self.honor.stop()
-        if self.vivo:
-            self.vivo.sync(enabled=False)
         for task in (self.worker, self.action):
             if task and (self.engine.session or {}).get('task') is task and self.engine.session.get('state') in ('transferring','confirming','complete'):
                 continue
             if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
-        self.worker = self.action = self.vivo = self.honor = self.requester = None
+        self.worker = self.action = self.honor = None
 
     def observe(self, layer, origin, data):
         self.count += 1
@@ -81,18 +73,11 @@ class VendorLab:
     def note(self, code):
         self.relay('status', code=code)
 
-    def targets(self):
-        if self.mode == 'vivo_tx':
-            self.relay('targets', candidates=self.vivo.rows())
-
     async def run(self, mode):
         try:
-            if mode.startswith('vivo'):
-                await self.vivo.run()
-            else:
-                await observe_honor_lan(self.note, searching=lambda: self.epoch if mode=='honor_tx' else None,
-                    responder=self.honor.responder if mode=='honor_rx' else None,
-                    packet_log=lambda source,data:self.observe('HONOR',source,data))
+            await observe_honor_lan(self.note, searching=lambda: self.epoch if mode=='honor_tx' else None,
+                responder=self.honor.responder if mode=='honor_rx' else None,
+                packet_log=lambda source,data:self.observe('HONOR',source,data))
         except Exception as error:
             self.trace.failure(error)
             self.note('unavailable')
@@ -101,7 +86,7 @@ class VendorLab:
         if not self.allowed() or obj.get('session') != self.trace.session or self.engine.busy:
             return
         mode = obj.get('mode')
-        if mode not in ('vivo_rx','vivo_tx','honor_rx','honor_tx'):
+        if mode not in ('honor_rx','honor_tx'):
             return
         if 'id' not in obj:
             self.stop()
@@ -113,12 +98,7 @@ class VendorLab:
                 if self.epoch == epoch:
                     self.relay(event, **fields)
             self.expiry = asyncio.get_running_loop().call_later(max(0, self.trace.deadline-time.monotonic()), self.stop)
-            self.vivo = VivoReceiver(self.engine,current_emit,searching=lambda:
-                self.epoch if self.mode=='vivo_tx' and self.allowed() else None)
-            self.requester = VivoRequester(self.vivo,current_emit)
             self.honor = HonorContact(current_emit,lambda:self.mode=='honor_rx' and self.allowed() and not self.engine.busy)
-            if mode.startswith('vivo'):
-                self.vivo.sync(enabled=self.receiving)
             self.note('started')
             self.trace.detail(mode, packets=0)
             self.worker = self.engine.launch(self.run(mode))
@@ -127,11 +107,7 @@ class VendorLab:
             return
         self.action = asyncio.current_task()
         try:
-            if mode=='vivo_tx':
-                await self.requester.request(dict(command='vivo_request', attempt=obj.get('attempt'), id=obj['id'], confirmed=True))
-            elif mode=='vivo_rx':
-                await self.vivo.accept(obj['id'], allow_offer=True)
-            elif mode=='honor_rx':
+            if mode=='honor_rx':
                 await self.honor.accept(dict(command='honor_accept',id=obj['id'],confirmed=True))
         except Exception as error:
             self.trace.failure(error)

@@ -49,6 +49,32 @@ struct DeveloperTraceTests {
         #expect(log.entries.isEmpty)
     }
 
+    @Test func vivoDiscoveryAndStagesAreCorrelatedAndRedacted() throws {
+        let log = DeveloperTrace()
+        let id = String(repeating: "a", count: 32)
+        let peer = Peer(id: "vivo:" + String(repeating: "c", count: 32), name: "private", brand: "vivo", kind: .phone)
+        log.includeLocal = true
+        log.start()
+        log.vivo(.picker)
+        log.discovered([peer])
+        log.sending(to: peer, id: id)
+        log.engine(["event":"diagnostic", "transfer_id":id, "direction":"send", "phase":"vivo_auth",
+                    "detail":"vivo_failed", "address":"192.168.1.5", "token":"private"])
+        log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_mobile_share_only"])
+        log.engine(["event":"diagnostic", "phase":"vivo_private", "detail":"vivo_native_private"])
+        #expect(log.lastVivoStage?.phase == "vivo_auth")
+        #expect(log.report.contains("vivo LAN  picker"))
+        #expect(log.report.contains("DISCOVERY  vivo PC Suite  phone"))
+        #expect(log.report.contains("T1  send  vivo PC Suite"))
+        #expect(log.report.contains("T1  diagnostic  send  vivo_failed  vivo_auth"))
+        #expect(log.report.contains("lan_vivo_mobile_share_only"))
+        for secret in [id, peer.id, "private", "192.168.1.5", "BLE"] {
+            #expect(!log.report.contains(secret))
+        }
+        log.clear()
+        #expect(log.lastVivoStage == nil)
+    }
+
     @Test func transfersKeepTheirNumberWithoutExposingTheirID() {
         let log = DeveloperTrace()
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
