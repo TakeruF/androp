@@ -69,6 +69,18 @@ class HuaweiLargeSendTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'cancelled'):
                 b.Batch.from_paths([files[0]], stopped=stopped)
 
+    def test_batch_cipher_reuse_keeps_fresh_nonces_and_authentication(self):
+        framing = load('huawei-receive-channels')
+        cipher = transfer.batch_files.data_cipher(b'k' * 32)
+        self.assertIs(transfer.batch_files.data_cipher(cipher), cipher)
+        frames = [transfer.dfile_data_chunk(cipher, b'data', 0, 3) for _ in range(2)]
+        self.assertNotEqual(frames[0][-12:], frames[1][-12:])
+        for frame in frames:
+            header = struct.unpack_from('!BBHHH', frame)[:4]
+            self.assertEqual(framing.decrypt_data_chunk(cipher, header, frame[8:], 0), b'data')
+            with self.assertRaisesRegex(ValueError, 'integrity'):
+                framing.decrypt_data_chunk(cipher, header, frame[8:-1] + bytes([frame[-1] ^ 1]), 0)
+
     def test_data_sequences_use_all_32_bits(self):
         framing = load('huawei-receive-channels'); key = b'k' * 32
         for sequence in [16383, 16384, 2 ** 31, 2 ** 32 - 1]:

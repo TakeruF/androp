@@ -10,13 +10,19 @@ Introduced in development1.0.1/10006 and first publicly released with 1.1.0. Fai
 
 With **Enable All Diagnostics** on, the same JSON file includes a `developer` section. `trace` holds the current recording, including captured device names and Bluetooth UUIDs, with relative times. `devices` lists the observed identities. `stages` uses recorded events for the selected transfer. `environment` covers the Mac, engine, advertising, Bluetooth and Wi-Fi power state. When available, `failure` includes the environment at failure, up to 150 events through the failure and the next 50 events within 10 seconds. Stopping early or previewing immediately may shorten that window. The timeline covers application events and excludes raw packets and file contents.
 
-In Settings → Developer, turn on Developer Mode and Enable All Diagnostics. Expand Compatibility tests and select your phone brand. Use the same trusted Wi-Fi network and temporarily allow receiving from Everyone. Verify the phone’s IP in its Wi-Fi settings before confirming. Restore the previous receiving scope when done.
+In Settings → Developer, turn on Developer Mode and Enable All Diagnostics. Use the same trusted Wi-Fi network and temporarily allow receiving from Everyone. Keep Settings open during the test and restore the previous receiving scope when done.
 
-- **vivo / iQOO** Select Listen for phone, share a small file from vivo Share, verify the address and choose Allow once. Select the Mac on the phone and approve the file on the Mac. For the reverse test, leave the phone’s send screen, keep sharing visible and use Find phone → Request connection. The test ends at the phone’s reply. It does not pair or upload files.
+- **vivo / iQOO** To send from the phone, close the Mac’s recipient picker and search for a computer in vivo Share. Check the address in Transfers against the phone’s Wi-Fi settings before choosing Allow Once. Select the Mac on the phone and confirm receipt on the Mac. To send from the Mac, open the PC connection screen in vivo Share, select a small file and choose the phone in anDrop, then approve on the phone. For discovery alone, stop before selecting the phone.
 - **HONOR** Test discovery and the initial authentication request from the phone, or search from the Mac. Pairing and file transfers are unavailable on this path.
 - **Other** Leave Settings open and use the existing share menu. Use Mark action for phone prompts and decisions. Stop recording and use Preview Report to review the JSON in the ZIP.
 
 **Enable All Diagnostics** turns on **Record raw control data** by default. You can turn it off. Switching replaces the current recording, so save any report you need first. Its ZIP contains JSON that may include nearby device names and identifiers, IP addresses, ports, file names and sizes, selected Bluetooth advertisement and control fields, stack frames and network interface details. File contents and recognized passwords, keys and authentication tokens are excluded. Review the preview before sending manually. Recording stops after ten minutes, at the event limit, at approximately 4 MiB of control records or when Settings closes. Starting a compatibility test may send discovery messages on the LAN. Verify the phone’s Wi-Fi address before allowing a response.
+
+### vivo / iQOO recipient discovery
+
+If the phone is missing, check the general report for the search. `lan_vivo_mobile_pcsuite` means the Mac observed a mobile PC Suite advertisement. A `lan_vivo_compat_*` code identifies a field handled for compatibility. A `lan_vivo_drop_*` code identifies why a reply was excluded. A `lan_vivo_withdrawn` event marks the removal of a candidate.
+
+Compare the engine count in `lan_vivo_candidates_N` with the number of selectable recipients after UI filtering in `lan_vivo_ui_N`. Both counts range from 0 to 8. Codes such as `lan_vivo_ui_busy` explain why the UI skipped the list. Repeated events are grouped during discovery. These new events contain only fixed categories and counts.
 
 ### Standard fields
 

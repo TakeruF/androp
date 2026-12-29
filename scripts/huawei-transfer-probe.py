@@ -199,7 +199,7 @@ def file_preview(filenames):
     return auth.tlv(8, auth.tlv(11, '|'.join(names).encode('utf-8')) + auth.tlv(13, metadata))
 
 
-def send_file_preview(process, device_hash, session_key, byte_key, filenames, result, save):
+def send_file_preview(process, device_hash, session_key, byte_key, filenames, result, save, *, part=0):
     # Preview advances Huawei's receive state beyond SessionOpenedEvent's
     # accepted states. Open the file transport first so RegisterFileSchema
     # installs its destination-file callbacks before this state transition.
@@ -208,19 +208,21 @@ def send_file_preview(process, device_hash, session_key, byte_key, filenames, re
     spec = importlib.util.spec_from_file_location('huawei_receive_channels', Path(__file__).with_name('huawei-receive-channels.py'))
     framing = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(framing)
-    inner = encrypted_frame(device_hash, session_key, file_preview(filenames), 0)[24:]
-    process.stdin.write(framing.bytes_frame(byte_key, inner))
+    # A previous group's acknowledgement never authorizes the next group.
+    result['file_preview_ack_verified'] = False
+    result['file_preview_responses'] = []
+    inner = encrypted_frame(device_hash, session_key, file_preview(filenames), part)[24:]
+    process.stdin.write(framing.bytes_frame(byte_key, inner, sequence=part))
     process.stdin.flush()
     result['file_preview_sent'] = True
     save()
-    # Huawei can send its avatar (command 1 / tag 15) on this channel
-    # before previewOK. Petal handles that notification separately. Discard
-    # only this bounded, authenticated auxiliary payload; never save it or
-    # mistake it for approval to transmit the files.
-    for _ in range(4):
+    # Huawei can send its avatar (command 1 / tag 15) before previewOK.
+    # Pura 70 also reports progress for the previous group on this channel.
+    # These authenticated notifications are advisory, never authorization.
+    for _ in range(16 if part else 4):
         _, _, response = framing.read_bytes(process, byte_key)
         body = decrypt_frame(auth.frame(9, 0, response), session_key)
-        result.setdefault('file_preview_responses', []).append(summarize_control(body))
+        result['file_preview_responses'].append(summarize_control(body))
         save()
         commands = tlvs(body)
         if commands == [(1, auth.tlv(8, b'previewOK'))]:
@@ -228,9 +230,45 @@ def send_file_preview(process, device_hash, session_key, byte_key, filenames, re
             save()
             return
         fields = tlvs(commands[0][1]) if len(commands) == 1 and commands[0][0] == 1 else []
+        if part and len(fields) == 1 and fields[0][0] == 9:
+            progress = re.fullmatch(rb'dfileRecvPercent[^0-9]([0-9]{1,3}(?:\.[0-9]{1,6})?)', fields[0][1])
+            if progress and float(progress[1]) <= 100:
+                continue
         if len(fields) != 1 or fields[0][0] != 15 or len(fields[0][1]) > 65536:
             raise ValueError('file preview was not acknowledged')
     raise ValueError('file preview acknowledgement limit exceeded')
+
+
+def send_file_groups(t, file_process, file_key, byte_process, byte_key,
+                     device_hash, session_key, batch, result, save):
+    """One accepted offer and connection, one preview per DFile transaction."""
+    size = batch_files.GROUP_SIZE
+    completed = 0
+    for part, start in enumerate(range(0, batch.count, size)):
+        group = batch if batch.count <= size else batch_files.Batch(batch.entries[start:start + size])
+        result['dfile_transaction'] = part + 1
+        send_file_preview(byte_process, device_hash, session_key, byte_key,
+                          [e.name.decode('utf-8') for e in group.entries], result, save, part=part)
+        # The app uses dfile_transfer_done_received to resolve cancellation
+        # races. Keep intermediate DONEs and group-local IDs out of that state.
+        state = {}
+
+        def progress():
+            result['data_bytes_queued'] = completed + state.get('data_bytes_queued', 0)
+            if not state.get('dfile_transfer_done_received'):
+                save()
+
+        batch_files.send(t, file_process, file_key, group, state, progress, tid=part + 1)
+        if (not state.get('dfile_transfer_done_received') or not state.get('dfile_done_ack_sent')
+                or state.get('data_bytes_queued') != group.size):
+            raise ValueError('incomplete DFile group')
+        completed += group.size
+        result['batch_files_completed'] = start + group.count
+        if group is batch:
+            result.update(state)  # Preserve diagnostics for single transactions.
+    result.update(data_bytes_queued=completed, file_data_sent=bool(completed),
+                  dfile_transfer_done_received=True, dfile_done_ack_sent=True)
+    save()
 
 
 CONTROL_VALUES = {b"user_confirm", b"user_reject", b"senderCancel", b"senderCancelACK",
@@ -441,15 +479,15 @@ def dfile_file_data(key, content, encrypt_headers=True):
     return dfile_data_chunk(key, content, 0, 3, encrypt_headers)
 
 
-def dfile_data_chunk(key, content, sequence, flags, encrypt_headers=True, file_id=1):
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    if not 1 <= len(content) <= 1422 or not 0 <= sequence < 2 ** 32 or flags not in (0, 1, 3) or not 1 <= file_id <= batch_files.MAX_FILES:
+def dfile_data_chunk(key, content, sequence, flags, encrypt_headers=True, file_id=1, tid=1):
+    if (not 1 <= len(content) <= 1422 or not 0 <= sequence < 2 ** 32 or flags not in (0, 1, 3)
+            or not 1 <= file_id <= batch_files.MAX_FILES or not 1 <= tid <= 65535):
         raise ValueError("invalid bounded DFile data chunk")
     nonce = secrets.token_bytes(12)
     # DFile uses ciphertext + tag + nonce, with 64 ASCII A bytes as AAD.
-    plain = (struct.pack("!HIH", file_id, sequence, 1) if encrypt_headers else b"") + content
-    payload = struct.pack("!HI", file_id, sequence) + AESGCM(key[:16]).encrypt(nonce, plain, b"A" * 64) + nonce
-    return dfile_packet(4, flags, 1, payload)
+    plain = (struct.pack("!HIH", file_id, sequence, tid) if encrypt_headers else b"") + content
+    payload = struct.pack("!HI", file_id, sequence) + batch_files.data_cipher(key).encrypt(nonce, plain, b"A" * 64) + nonce
+    return dfile_packet(4, flags, tid, payload)
 
 
 class FixtureCancelled(ValueError):
@@ -645,9 +683,7 @@ def main():
               "file_data_sent": False, "responses": []}
     if batch:
         filename = batch.name.decode('utf-8')
-        result = {'file_count': batch.count, 'total_bytes': batch.size, 'file_data_sent': False, 'responses': [],
-                  'files': [{'file_id': i, 'name_bytes': len(e.name), 'bytes': e.size, 'sha256': e.sha256}
-                            for i, e in enumerate(batch.entries, 1)]}
+        result = {'file_count': batch.count, 'total_bytes': batch.size, 'file_data_sent': False, 'responses': []}
     # Keep the synthetic source as an integrity reference for later data tests.
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if not batch:
@@ -777,12 +813,11 @@ def main():
                                     (settings.get("header_encryption") != 1 or not settings.get("caps_check", 0) & 0x100))):
                                 raise ValueError("unsupported DFile settings")
                             result['dfile_settings_verified'] = True
-                            send_file_preview(byte_process, device_hash, keys[0], keys[-2],
-                                              [entry.name.decode('utf-8') for entry in batch.entries] if batch else [filename],
-                                              result, save)
                             if batch:
-                                batch_files.send(sys.modules[__name__], file_process, keys[-1], batch, result, save)
+                                send_file_groups(sys.modules[__name__], file_process, keys[-1], byte_process,
+                                                 keys[-2], device_hash, keys[0], batch, result, save)
                             else:
+                                send_file_preview(byte_process, device_hash, keys[0], keys[-2], [filename], result, save)
                                 send_dfile_fixture(file_process, keys[-1], filename, content, result, save,
                                                    not args.dfile_plain_headers, args.cancel_after_chunks)
                             result["status"] = "dfile_batch_completed" if batch else "dfile_fixture_completed"
@@ -893,6 +928,11 @@ def main():
             pass
         process.stdout.close()
         keys.clear()
+        if batch:
+            # The app polls byte progress. Serialize the full manifest just
+            # once, not on every group preview and data checkpoint.
+            result['files'] = [{'file_id': i, 'name_bytes': len(e.name), 'bytes': e.size, 'sha256': e.sha256}
+                               for i, e in enumerate(batch.entries, 1)]
         save()
 
 

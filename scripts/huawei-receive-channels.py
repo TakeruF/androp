@@ -60,7 +60,8 @@ def decrypt_data_chunk(key, header, payload, sequence, file_id=1):
     if payload[:6] != struct.pack('!HI', file_id, sequence):
         raise ValueError('unexpected fixture sequence')
     try:
-        plain = AESGCM(key[:16]).decrypt(payload[-12:], payload[6:-12], b'A' * 64)
+        cipher = key if isinstance(key, AESGCM) else AESGCM(key[:16])
+        plain = cipher.decrypt(payload[-12:], payload[6:-12], b'A' * 64)
     except InvalidTag:
         raise ValueError('fixture data integrity failed') from None
     if plain[:8] != struct.pack('!HIH', file_id, sequence, header[3]):
@@ -230,6 +231,21 @@ def receive_dfile(t, process, key, destination, result, save, expected=None):
     raise ValueError('too many DFile frames')
 
 
+def ready_channels(process, byte_process, file_process, result, remaining):
+    if file_process is not None and getattr(file_process, '_dfile_read_buffer', None):
+        return [file_process.stdout]
+    streams = [process.stdout]
+    # DFile and previews travel on separate TCP streams. A preview for the
+    # next group may arrive before the previous DONE ACK. Leave it in the
+    # socket until that ACK is verified. Keep listening for cancellation.
+    if byte_process is not None and not result.get('dfile_group_ack_pending'):
+        streams.append(byte_process.stdout)
+    if file_process is not None:
+        streams.append(file_process.stdout)
+    ready, _, _ = select.select(streams, [], [], min(8, remaining))
+    return ready
+
+
 def receive(t, process, device_hash, session_key, source, peer, processes, destination, result, save, expected=None, cancel_after_preview=False, publish_files=None, display_name='anDrop LAN Probe', node_id=None, listener_factory=None):
     expected = expected or FixtureSpec()
     a = t.auth
@@ -284,11 +300,7 @@ def receive(t, process, device_hash, session_key, source, peer, processes, desti
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ValueError('receive channels deadline')
-        streams = [process.stdout] + [p.stdout for p in (byte_process, file_process) if p is not None]
-        if file_process is not None and getattr(file_process, '_dfile_read_buffer', None):
-            ready = [file_process.stdout]
-        else:
-            ready, _, _ = select.select(streams, [], [], min(8, remaining))
+        ready = ready_channels(process, byte_process, file_process, result, remaining)
         if not ready:
             raise ValueError('receive channels response deadline')
         if file_process is not None and file_process.stdout in ready:

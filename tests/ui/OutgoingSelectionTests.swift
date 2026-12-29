@@ -554,7 +554,20 @@ extension AppModel {
         }
         try inject(["event":"peers", "peers":[huawei,row]])
         precondition(visiblePeers.count == 1 && !visiblePeers[0].isVivoSuite)
+        var badRow = row
+        badRow["id"] = "vivo:invalid"
+        try inject(["event":"peers", "peers":[huawei], "vivo_requests":[badRow]])
+        precondition(visiblePeers.count == 1 && developerTrace.report.contains("lan_vivo_ui_invalid"))
+        var unnamed = row
+        unnamed["id"] = "vivo:" + String(repeating: "d", count:32)
+        unnamed["address"] = "192.168.2.4"
+        unnamed["name"] = "\u{202E}\n"
+        try inject(["event":"peers", "peers":[huawei], "vivo_requests":[row, unnamed]])
+        precondition(visiblePeers.count == 3 && visiblePeers.contains { $0.name == "vivo" })
+        precondition(developerTrace.report.contains("lan_vivo_ui_2"))
         try inject(["event":"peers", "peers":[huawei], "vivo_requests":[row]])
+        try inject(["event":"peers", "peers":[huawei], "vivo_requests":[row]])
+        precondition(developerTrace.report.components(separatedBy:"lan_vivo_ui_1").count == 2)
         precondition(visiblePeers.count == 2)
         precondition(vivoDiagnosticState == .candidate)
         precondition(developerTrace.report.contains("DISCOVERY  vivo PC Suite  phone"))
@@ -563,6 +576,7 @@ extension AppModel {
         let peer = visiblePeers.first(where: \.isVivoSuite)!
         precondition(canSend(to:peer) && peerTitle(peer) == "iQOO 13")
         try inject(["event":"peers", "peers":[huawei]])
+        precondition(developerTrace.report.contains("lan_vivo_ui_0"))
         precondition(!canSend(to:peer))
         send(to:peer)
         precondition(outgoing.isEmpty)

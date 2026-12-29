@@ -203,6 +203,29 @@ extension Peer {
             (parts[0] == 192 && parts[1] == 168)
     }
 
+    // A bad label must not hide other devices. Keep joined emoji intact and
+    // apply the byte limit at a character boundary, never to the picker handle.
+    private static func vivoDisplayName(_ raw: String?) -> String {
+        var text = ""
+        for scalar in (raw ?? "").unicodeScalars {
+            if scalar.properties.isWhitespace {
+                if !text.isEmpty && text.unicodeScalars.last != " " { text.append(" ") }
+            } else if scalar == "\u{200D}" || !CharacterSet.controlCharacters.contains(scalar) {
+                text.unicodeScalars.append(scalar)
+            }
+        }
+        let edges = CharacterSet(charactersIn: " \u{200D}")
+        var name = ""
+        for character in text.trimmingCharacters(in: edges) {
+            guard name.utf8.count + character.utf8.count <= 128 else { break }
+            name.append(character)
+        }
+        guard name.unicodeScalars.contains(where: {
+            !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint
+        }) else { return "vivo" }
+        return name.trimmingCharacters(in: edges)
+    }
+
     static func vivoSuitePeers(_ rows: [[String: String]]) -> [Peer] {
         guard rows.count <= 8 else { return [] }
         var addresses = Set<String>()
@@ -213,10 +236,8 @@ extension Peer {
                   let id = row["id"], id.hasPrefix("vivo:"), id.utf8.count == 37,
                   id.utf8.dropFirst(5).allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
                   let address = row["address"], privateIPv4(address), addresses.insert(address).inserted,
-                  let name = row["name"], !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  name.utf8.count <= 128, name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
                   !peers.contains(where: { $0.id == id }) else { return [] }
-            peers.append(Peer(id: id, name: name, brand: "vivo", kind: kind))
+            peers.append(Peer(id: id, name: vivoDisplayName(row["name"]), brand: "vivo", kind: kind))
         }
         return peers
     }

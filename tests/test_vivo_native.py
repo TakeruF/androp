@@ -14,6 +14,7 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
 import vivo_native as native
+import vivo_request
 from network_routes import LANAddress
 from test_vivo_connbase import fixture, SUITE
 from vivo_discovery import classify_picker_reply, classify_vivo_ssdp, pc_search_packet
@@ -657,10 +658,12 @@ class NativeVivo(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(native, '_listener', return_value=self.udp))
         self.enterContext(patch.object(asyncio.get_running_loop(), 'sock_recvfrom', side_effect=receive))
 
-    async def picker_responses(self, *responses):
+    async def picker_responses(self, *responses, after_probe=False):
         pending = iter(responses)
 
         async def receive(sock, size):
+            if after_probe and self.udp.sendto.call_count == 1:
+                await asyncio.Future()
             if reply := next(pending, None):
                 return reply
             raise TimeoutError
@@ -728,19 +731,99 @@ class NativeVivo(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.app.select(row['id']))
         self.assert_safe()
 
+    async def test_picker_compat_probe_keeps_identity_and_uses_only_the_observed_route(self):
+        sender = '00aAbBcC1234'
+        packet = mobile_reply(services=SUITE + '--com.private.LanExtra', exposed='probe',
+                              version=5, port=45221, deviceId=sender, deviceName='  ',
+                              ip='192.168.88.100', address='10.0.0.3')
+        row, = await self.picker_responses((packet, SOURCE), (packet, SOURCE), after_probe=True)
+        self.assertEqual(row, dict(id=row['id'], address=IP, brand='vivo', kind='phone', name='vivo'))
+        self.assertRegex(row['id'], r'^vivo:[a-f0-9]{32}\Z')
+        self.app.engine.publish_peers.assert_called_once()
+        target = self.app.select(row['id'])
+        self.assertEqual((target.phone, target.sender, target.link), (IP, sender, LINK))
+        self.assertIsNone(self.app.select(sender))
+        self.assertEqual(self.udp.sendto.call_args_list[0].args[0], pc_search_packet(target.pc_id))
+        self.assertTrue(await self.app.valid_target(target))
+        # Observe the connect attempt without making a network connection.
+        with patch.object(vivo_request, 'socket') as api, \
+                patch.object(vivo_request, 'bind_interface') as bind, \
+                patch.object(asyncio.get_running_loop(), 'sock_connect', side_effect=ConnectionRefusedError) as connect:
+            with self.assertRaises(ConnectionRefusedError):
+                await vivo_request._connect(target)
+            sock = api.socket.return_value
+            bind.assert_called_once_with(sock, LINK.interface)
+            sock.bind.assert_called_once_with((LINK.address, 0))
+            connect.assert_awaited_once_with(sock, (IP, 10191))
+        self.assertTrue(self.app.take(target))
+        self.assertFalse(self.app.take(target))
+        self.assertEqual(self.seen[:2], ['lan_vivo_search', 'lan_vivo_probe'])
+        for suffix in ('mobile_pcsuite', 'probe_reply', 'compat_services', 'compat_id',
+                       'compat_port', 'compat_version', 'compat_name', 'candidates_1'):
+            self.assertEqual(self.seen.count('lan_vivo_' + suffix), 1, self.seen)
+        self.assertFalse(self.events)
+        for private in (sender, sender.lower(), row['id'], target.pc_id, IP, LINK.address,
+                        '192.168.88.100', '10.0.0.3', '45221', 'private', SUITE):
+            self.assertNotIn(private, repr(self.seen))
+
+    async def test_picker_mixed_probe_rows_exclude_invalid_ids_share_only_and_pcs(self):
+        name = '测试 👩\u200d💻'
+        good = mobile_reply(services=SUITE, exposed='probe', deviceName=name)
+        invalid = mobile_reply(services=SUITE, exposed='probe', deviceId='private\nID')
+        responses = [
+            (invalid, ('192.168.88.40', 2200)),
+            (mobile_reply('pc', SUITE, deviceId='def123'), ('192.168.88.41', 2200)),
+            (good, SOURCE),
+            (mobile_reply(services=SHARE, deviceId='def456'), ('192.168.88.42', 2200)),
+            (invalid, ('192.168.88.40', 2200)),
+            (good, SOURCE),
+        ]
+        row, = await self.picker_responses(*responses, after_probe=True)
+        self.assertEqual((row['name'], row['address']), (name, IP))
+        self.assertEqual(self.app.select(row['id']).sender, 'abc123')
+        self.app.engine.publish_peers.assert_called_once()
+        for suffix in ('mobile_pcsuite', 'mobile_share_only', 'probe_reply', 'drop_id',
+                       'compat_name', 'candidates_1'):
+            self.assertEqual(self.seen.count('lan_vivo_' + suffix), 1, self.seen)
+        self.assertFalse(self.events)
+        for private in ('abc123', 'def123', 'def456', '测试', 'private', '192.168.', row['id']):
+            self.assertNotIn(private, repr(self.seen))
+
+    async def test_picker_extra_share_service_withdraws_handle_until_matching_suite_probe(self):
+        fields = dict(deviceId='AbCdEf123456', deviceName='测试手机')
+        probe = mobile_reply(services=SUITE, exposed='probe', **fields)
+        notice = mobile_reply(services=SHARE + '--com.other.extra', exposed='exposed', **fields)
+        snapshots = []
+        self.app.engine.publish_peers.side_effect = lambda: snapshots.append(self.app.rows())
+        current, = await self.picker_responses(
+            (probe, SOURCE), (notice, SOURCE), (notice, SOURCE),
+            (mobile_reply(services=SUITE, exposed='exposed', **fields), SOURCE),
+            (probe, SOURCE), after_probe=True)
+        initial, withdrawn, renewed = snapshots
+        self.assertEqual(withdrawn, [])
+        self.assertEqual(renewed, [current])
+        self.assertNotEqual(initial[0]['id'], current['id'])
+        self.assertIsNone(self.app.select(initial[0]['id']))
+        self.assertEqual(self.app.select(current['id']).sender, fields['deviceId'])
+        self.assertIn('lan_vivo_withdrawn', self.seen)
+        self.assertIn('lan_vivo_mobile_share_only', self.seen)
+
     async def test_picker_excludes_wrong_source_unusable_profiles_and_conflicting_replies(self):
         packet = mobile_reply(services=SUITE)
         bad_sources = [(IP, 2201), ('10.0.0.1', 2200), (LINK.address, 2200),
                        ('192.168.88.0', 2200), ('192.168.88.255', 2200)]
         self.assertFalse(await self.picker_responses(*[(packet, source) for source in bad_sources],
                                                     (mobile_reply(), SOURCE),
-                                                    (mobile_reply(services=SUITE, port=10191), SOURCE)))
+                                                    (mobile_reply(services=SUITE, deviceId='A' * 129), SOURCE)))
         self.app.engine.publish_peers.assert_not_called()
         self.assertIsNone(self.app._target_monitor)
+        self.assertIn('lan_vivo_candidates_0', self.seen)
         self.assertFalse(await self.picker_responses((packet, SOURCE), (mobile_reply(), SOURCE),
                                                     (packet, SOURCE)))
         self.assertEqual(self.app.engine.publish_peers.call_count, 2)
         self.assertIsNone(self.app._target_monitor)
+        self.assertIn('lan_vivo_withdrawn', self.seen)
+        self.assertIn('lan_vivo_drop_used', self.seen)
 
     async def test_picker_rejects_changed_identity_address_and_replay_in_same_epoch(self):
         await self.picker_responses()
@@ -852,8 +935,9 @@ class NativeVivo(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields['deviceId'], pc_id)
         self.assertEqual(fields['deviceName'], 'anDrop')
         self.assertEqual((fields['serviceRecord'], fields['port']), ('ONLY_SCAN_EXPOSEDMSG', 0))
-        self.assertEqual(self.seen, ['lan_vivo_search', 'lan_vivo_pad_pcsuite', 'lan_vivo_probe',
-                                     'lan_vivo_mobile_share_only', 'lan_vivo_probe_reply'])
+        self.assertEqual(self.seen, ['lan_vivo_search', 'lan_vivo_pad_pcsuite', 'lan_vivo_candidates_1',
+                                     'lan_vivo_probe', 'lan_vivo_mobile_share_only', 'lan_vivo_drop_conflict',
+                                     'lan_vivo_candidates_0', 'lan_vivo_probe_reply'])
         self.udp.close.assert_called_once()
         self.assertFalse(self.app._queries)
         self.assertFalse(self.events)
@@ -944,7 +1028,7 @@ class NativeVivo(unittest.IsolatedAsyncioTestCase):
         with patch.object(native, '_SEARCH_SECONDS', 0.01), patch.object(native, '_PROBE_DELAY', 5):
             async with asyncio.timeout(2):
                 await self.app._search(1)
-        self.assertEqual(self.seen, ['lan_vivo_search'])
+        self.assertEqual(self.seen, ['lan_vivo_search', 'lan_vivo_candidates_0'])
         self.udp.sendto.assert_called_once()
         self.udp.close.assert_called_once()
 

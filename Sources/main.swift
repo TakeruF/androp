@@ -1253,7 +1253,19 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             if !outgoingActive { outgoing = []; selectedFiles = [] }
         }
     }
+    // Peer snapshots repeat while scanning. Record only a change in the
+    // picker's decision, without including the rows or their identifiers.
+    private var lastVivoPickerCode: String?
+    private func recordVivoPicker(_ code: String) {
+        guard lastVivoPickerCode != code else { return }
+        lastVivoPickerCode = code
+        let event = ["event": "diagnostic", "phase": "discovery", "detail": code]
+        diagnostics.record(event)
+        developerTrace.engine(event)
+    }
+
     private func clearPeers() {
+        if lastVivoPickerCode != "lan_vivo_ui_inactive" { lastVivoPickerCode = nil }
         developerTrace.discovered([])
         nearbyBrands = []; peers = []; lastPeerUpdate = nil
     }
@@ -1417,12 +1429,35 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             case "ble_notify":
                 if let encoded = value["data"] as? String, let bytes = Data(base64Encoded: encoded) { notifyQueue.append((bytes, value["central"] as? String)); flushNotifications() }
             case "peers":
-                guard recipientPanel?.isVisible == true, receiving, engineReady else { clearPeers(); continue }
+                let hasVivo = value["vivo_requests"] != nil
+                guard recipientPanel?.isVisible == true, receiving, engineReady else {
+                    if hasVivo { recordVivoPicker("lan_vivo_ui_inactive") }
+                    clearPeers()
+                    continue
+                }
                 lastPeerUpdate = .now()
                 nearbyBrands = value["brand_hints"] as? [String] ?? []
-                peers = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
-                if canUseVivo, outgoing.isEmpty, let rows = value["vivo_requests"] as? [[String: String]] {
-                    peers += Peer.vivoSuitePeers(rows)
+                var detected = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
+                var vivoIssue: String?
+                if hasVivo {
+                    if !outgoing.isEmpty || busy {
+                        vivoIssue = "lan_vivo_ui_busy"
+                    } else if !canUseVivo {
+                        vivoIssue = "lan_vivo_ui_unavailable"
+                    } else {
+                        let suite = Peer.vivoSuitePeers(value["vivo_requests"] as? [[String: String]] ?? [])
+                        if suite.isEmpty { vivoIssue = "lan_vivo_ui_invalid" }
+                        detected += suite
+                    }
+                }
+                peers = detected
+                if let vivoIssue {
+                    recordVivoPicker(vivoIssue)
+                } else if hasVivo {
+                    let count = candidatePeers.filter(\.isVivoSuite).count
+                    recordVivoPicker(count == 0 ? "lan_vivo_ui_filtered" : "lan_vivo_ui_\(count)")
+                } else if lastVivoPickerCode != nil {
+                    recordVivoPicker("lan_vivo_ui_0")
                 }
                 developerTrace.discovered(peers)
                 attemptOutgoingRetry()

@@ -177,7 +177,7 @@ final class DiagnosticsStore {
     static let states: Set<String> = ["preparing", "waiting", "verifying", "connecting", "request", "transferring", "confirming", "complete", "failed", "declined", "cancelled"]
     // Keep these finite even for discovery. Neither protocol extensions nor
     // vendor-provided strings should become fields in a shareable report.
-    static let vivoCodes: Set<String> = [
+    static let vivoCodes: Set<String> = Set([
         "vivo_native_ready", "vivo_native_query", "vivo_native_busy", "vivo_native_expired",
         "vivo_native_waiting", "vivo_native_stopped", "vivo_native_connecting", "vivo_native_request_port",
         "vivo_native_request_no_port", "vivo_native_alternate_port", "vivo_native_timeout",
@@ -187,11 +187,17 @@ final class DiagnosticsStore {
         "lan_vivo_denied", "lan_vivo_search_failed", "lan_vivo_probe_failed",
         "lan_vivo_mobile_share_only", "lan_vivo_mobile_pcsuite", "lan_vivo_mobile_pc_share",
         "lan_vivo_pad_share_only", "lan_vivo_pad_pcsuite", "lan_vivo_pad_pc_share",
+        "lan_vivo_compat_services", "lan_vivo_compat_id", "lan_vivo_compat_version",
+        "lan_vivo_compat_port", "lan_vivo_compat_name",
+        "lan_vivo_drop_id", "lan_vivo_drop_services", "lan_vivo_drop_packet",
+        "lan_vivo_drop_stale", "lan_vivo_drop_conflict", "lan_vivo_drop_used", "lan_vivo_drop_limit",
+        "lan_vivo_withdrawn", "lan_vivo_ui_inactive", "lan_vivo_ui_unavailable",
+        "lan_vivo_ui_busy", "lan_vivo_ui_invalid", "lan_vivo_ui_filtered",
         "vivo_start", "vivo_ok", "vivo_missing", "vivo_expired", "vivo_busy", "vivo_unconfirmed",
         "vivo_declined", "vivo_peer_error", "vivo_peer_mismatch", "vivo_timeout", "vivo_cancelled",
         "vivo_failed", "vivo_invalid", "vivo_other", "vivo_closed", "vivo_phone_busy",
         "vivo_phone_cloud_busy", "vivo_phone_auth_failed"
-    ]
+    ] + (0...8).flatMap { ["lan_vivo_candidates_\($0)", "lan_vivo_ui_\($0)"] })
     static let vivoPhases: Set<String> = [
         "vivo_selection", "vivo_local_route", "vivo_websocket", "vivo_version", "vivo_file_offer",
         "vivo_approval", "vivo_http_download", "vivo_archive", "vivo_receipt", "vivo_save",

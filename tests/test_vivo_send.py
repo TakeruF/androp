@@ -21,6 +21,7 @@ import engine
 from network_routes import LANAddress
 from test_vivo_connbase import fixture, PC, PHONE, SUITE
 from test_vivo_srp import SyntheticPhone, fixture_tls
+from vivo_discovery import encode_pc_response, picker_reply
 from vivo_native import SuiteTarget
 import vivo_request
 import vivo_send
@@ -162,6 +163,33 @@ class VivoSend(unittest.IsolatedAsyncioTestCase):
         self.decision = fixture(service_id=SUITE, bytes=[1], target_id='other')
         await self.send()
         self.assertFalse(self.requests)
+
+    def select_extended_profile(self):
+        picker = self.app.vivo
+        original = picker._targets.pop('127.0.0.1')
+        packet = encode_pc_response(dict(deviceId='aB1234cD5678', deviceType='mobile', deviceName=' ',
+                                         serviceRecord=SUITE + '--com.example.extra', port=45221, version=5))
+        identity = picker_reply(packet)[2]
+        picker._record_target(identity, original.phone, original.link, original.epoch, original.pc_id)
+        row, = picker.rows()
+        self.assertEqual(row['name'], 'vivo')
+        self.command['peer'] = row['id']
+        return identity.sender
+
+    async def test_extended_profile_can_approve_and_receive_the_file(self):
+        sender = self.select_extended_profile()
+        self.decision = fixture(service_id=SUITE, bytes=[1], target_id=sender)
+        await self.send(state='complete')
+        self.assertEqual(self.contents, {self.file.name: self.file.read_bytes()})
+        self.assertEqual(self.stages[-1], ('vivo_receipt', 'vivo_ok'))
+        self.assertNotIn(sender, repr(self.events))
+
+    async def test_extended_profile_still_requires_the_exact_original_id(self):
+        sender = self.select_extended_profile()
+        self.decision = fixture(service_id=SUITE, bytes=[1], target_id=sender.lower())
+        await self.send()
+        self.assertFalse(self.requests)
+        self.assertNotIn(sender, repr(self.events))
 
     async def test_legacy_phone(self):
         await self.send('old')

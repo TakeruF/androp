@@ -61,6 +61,10 @@ struct DeveloperTraceTests {
         log.engine(["event":"diagnostic", "transfer_id":id, "direction":"send", "phase":"vivo_auth",
                     "detail":"vivo_failed", "address":"192.168.1.5", "token":"private"])
         log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_mobile_share_only"])
+        log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_compat_id"])
+        log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_candidates_1"])
+        log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_ui_1"])
+        log.engine(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_drop_private"])
         log.engine(["event":"diagnostic", "phase":"vivo_private", "detail":"vivo_native_private"])
         #expect(log.lastVivoStage?.phase == "vivo_auth")
         #expect(log.report.contains("vivo LAN  picker"))
@@ -68,6 +72,9 @@ struct DeveloperTraceTests {
         #expect(log.report.contains("T1  send  vivo PC Suite"))
         #expect(log.report.contains("T1  diagnostic  send  vivo_failed  vivo_auth"))
         #expect(log.report.contains("lan_vivo_mobile_share_only"))
+        #expect(log.report.contains("lan_vivo_compat_id"))
+        #expect(log.report.contains("lan_vivo_candidates_1"))
+        #expect(log.report.contains("lan_vivo_ui_1"))
         for secret in [id, peer.id, "private", "192.168.1.5", "BLE"] {
             #expect(!log.report.contains(secret))
         }

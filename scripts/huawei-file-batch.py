@@ -23,6 +23,11 @@ MAX_SEND_TOTAL = 2 ** 64 - 1
 MAX_RECEIVE_FILE = MAX_SEND_FILE
 MAX_RECEIVE_TOTAL = MAX_SEND_TOTAL
 COPY_CHUNK = 1024 * 1024
+# Pura 70 splits a single offer into DFile transactions of up to 100 files.
+# Incoming transaction sizes are taken from the authenticated header.
+GROUP_SIZE = 100
+DATA_WRITE_TARGET = 60 * 1024
+PROGRESS_INTERVAL = 0.2
 OPEN_FILE_WINDOW = 40
 OPEN_FILE_STEP = 20
 
@@ -170,19 +175,21 @@ def id_list(payload, count):
     return ids
 
 
-def headers(t, batch):
+def headers(t, batch, tid=1):
     payload = struct.pack('!H', batch.count)
     for file_id, entry in enumerate(batch.entries, 1):
         unit = struct.pack('!HQH', file_id, entry.size, len(entry.name)) + entry.name
         if len(payload) + len(unit) > 1400:
-            yield t.dfile_packet(1, 0, 1, payload)
+            yield t.dfile_packet(1, 0, tid, payload)
             payload = struct.pack('!H', batch.count)
         payload += unit
-    yield t.dfile_packet(1, 0, 1, payload)
+    yield t.dfile_packet(1, 0, tid, payload)
 
 
-def parse_header(payload, batch):
-    if len(payload) < 14 or struct.unpack_from('!H', payload)[0] != batch.count:
+def parse_header(payload, batch, *, count=None):
+    if count is None:
+        count = batch.count
+    if not 1 <= count <= batch.count or len(payload) < 14 or struct.unpack_from('!H', payload)[0] != count:
         raise ValueError('batch count mismatch')
     expected = {e.name: e for e in batch.entries}
     offset, entries = 2, {}
@@ -201,7 +208,7 @@ def parse_header(payload, batch):
             raise ValueError('batch filename or size mismatch')
         else:
             entry = expected[name]
-        if not 1 <= file_id <= batch.count or file_id in entries:
+        if not 1 <= file_id <= count or file_id in entries:
             raise ValueError('batch file ID mismatch')
         entries[file_id] = entry
     if len({e.name for e in entries.values()}) != len(entries):
@@ -209,7 +216,13 @@ def parse_header(payload, batch):
     return entries
 
 
-def send(t, process, key, batch, result, save):
+def data_cipher(key):
+    """One DATA cipher per batch. Nonces and tags remain per frame."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return key if isinstance(key, AESGCM) else AESGCM(key[:16])
+
+
+def send(t, process, key, batch, result, save, tid=1):
     # An inactivity timeout: a healthy large transfer may take much longer.
     deadline = time.monotonic() + 60
     try:
@@ -224,9 +237,18 @@ def send(t, process, key, batch, result, save):
         read_fd = None
     if read_fd is not None:
         os.set_blocking(read_fd, False)
-    incoming, pending = bytearray(), deque()
+    # A read containing DONE may also include part of a trailing control.
+    # Carry unfinished frames across transactions on this same connection.
+    incoming = getattr(process, '_dfile_read_buffer', None)
+    if incoming is None:
+        incoming = bytearray()
+        if read_fd is not None:
+            process._dfile_read_buffer = incoming
+    pending = deque()
+    stale_controls = 0
     result['batch_control_frames'] = []
     def accept_frame(header, payload):
+        nonlocal stale_controls
         kind, flags, session, transaction = header
         counts = result.setdefault('batch_control_counts', {})
         counts[str(kind)] = counts.get(str(kind), 0) + 1
@@ -235,7 +257,13 @@ def send(t, process, key, batch, result, save):
             frames.append({'type': kind, 'bytes': len(payload)})
         if kind == 11:
             return
-        if kind not in (2, 3, 5, 6, 9) or session != 0 or transaction != 1 or flags != 0:
+        if kind not in (2, 3, 5, 6, 9) or session != 0 or flags != 0:
+            raise ValueError('unexpected batch control frame')
+        if transaction != tid:
+            if tid > 1 and transaction == tid - 1 and kind in (5, 6) and stale_controls < 64:
+                t.dfile_decrypt_control(key, header, payload)
+                stale_controls += 1
+                return
             raise ValueError('unexpected batch control frame')
         payload = t.dfile_decrypt_control(key, header, payload)
         if kind == 9:
@@ -301,12 +329,29 @@ def send(t, process, key, batch, result, save):
             view = view[count:]
             deadline = time.monotonic() + 60
     def control(kind, payload):
-        write(t.dfile_encrypt_control(key, t.dfile_packet(kind, 0, 1, payload)))
-    for packet in headers(t, batch):
+        write(t.dfile_encrypt_control(key, t.dfile_packet(kind, 0, tid, payload)))
+    for packet in headers(t, batch, tid):
         write(t.dfile_encrypt_control(key, packet))
     result['batch_header_sent'] = True
+    cipher = data_cipher(key)
+    queued = 0
+    # Coalesce only DATA on the real byte stream. Flush every final frame
+    # before awaiting DONE and keep servicing inbound control during writes.
+    buffer = bytearray()
     sent, done = set(), set()
     last_save = time.monotonic()
+    def checkpoint(*, force=False):
+        # The worker serializes the full file list. Avoid sorting and rewriting
+        # it for every small file, but always persist control boundaries and DONE.
+        nonlocal last_save
+        now = time.monotonic()
+        if not force and now - last_save < PROGRESS_INTERVAL:
+            return
+        if len(result.get('batch_file_ids_queued', ())) != len(sent):
+            result['batch_file_ids_queued'] = sorted(sent)
+        save()
+        last_save = now
+
     while True:
         kind, payload = next_control()
         if kind in (2, 3):
@@ -317,16 +362,21 @@ def send(t, process, key, batch, result, save):
                 offset = 0
                 for sequence, chunk in enumerate(entry.chunks()):
                     flag = 3 if offset + len(chunk) == entry.size else (0 if sequence == 0 else 1)
-                    write(t.dfile_data_chunk(key, chunk, sequence, flag, file_id=file_id))
+                    buffer.extend(t.dfile_data_chunk(cipher, chunk, sequence, flag, file_id=file_id, tid=tid))
                     offset += len(chunk)
-                    result['data_bytes_queued'] = sum(batch.entries[i - 1].size for i in sent) + offset
-                    now = time.monotonic()
-                    if now - last_save >= .2:
-                        save(); last_save = now
+                    if fd is not None and flag != 3 and len(buffer) < DATA_WRITE_TARGET:
+                        continue
+                    write(buffer if fd is not None else bytes(buffer))
+                    buffer.clear()
+                    result['data_bytes_queued'] = queued + offset
+                    if flag != 3:
+                        checkpoint()
+                if buffer or offset != entry.size:
+                    raise ValueError('incomplete DFile source')
                 sent.add(file_id)
-                result['batch_file_ids_queued'] = sorted(sent)
-                result['data_bytes_queued'] = sum(batch.entries[i - 1].size for i in sent)
-                save()
+                queued += offset
+                result['data_bytes_queued'] = queued
+                checkpoint()
         elif kind == 6:
             ids = set(id_list(payload, batch.count))
             if not ids <= sent:
@@ -336,9 +386,9 @@ def send(t, process, key, batch, result, save):
             if len(done) == batch.count:
                 control(7, b'')
                 result.update(file_data_sent=bool(batch.size), dfile_transfer_done_received=True, dfile_done_ack_sent=True)
-                save()
+                checkpoint(force=True)
                 return
-        save()
+        checkpoint(force=True)
 
 
 def receive(t, framing, process, key, batch, destination, result, save, publish_files=None):
@@ -363,48 +413,62 @@ def _receive(t, framing, process, key, batch, destination, result, save, staging
     def disk_digest(path):
         with path.open('rb') as source:
             return hashlib.file_digest(source, 'sha256').hexdigest()
-    published, records = set(), []
+    records, pending = [], []
     destination_created = False
-    def publish_completed():
+
+    def finish_file(i):
+        output = writers.pop(i, None)
+        if output is not None:
+            output.close()
+        entry = metadata[i]
+        with (staging / str(i)).open('rb') as handle:
+            os.fsync(handle.fileno())
+            if os.fstat(handle.fileno()).st_size != entry.size:
+                raise ValueError('batch staged file size mismatch')
+            digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+        if entry.sha256 is not None and digest != entry.sha256:
+            raise ValueError('batch content digest mismatch')
+        complete.add(i)
+        pending.append({'file_id': i, 'bytes': entry.size, 'sha256': digest})
+
+    def publish_completed(*, grouped=False):
         nonlocal destination_created
-        # Bind every name and the aggregate size to the accepted offer before
-        # exposing anything. Each completed file can then be saved independently.
-        if len(metadata) != batch.count:
-            return
-        for i in sorted(complete - published):
-            entry = metadata[i]
-            output = writers.pop(i, None)
-            if output is not None:
-                output.close()
-            source = staging / str(i)
-            with source.open('rb') as handle:
-                os.fsync(handle.fileno())
-                digest = hashlib.file_digest(handle, 'sha256').hexdigest()
-            if entry.sha256 is not None and digest != entry.sha256:
-                raise ValueError('batch content digest mismatch')
-            if not destination_created:
-                destination.mkdir(mode=0o700)
-                destination_created = True
-            path = destination / entry.name.decode('utf-8')
-            # The destination is an exclusively created private staging folder;
-            # normalized duplicate names were rejected in the metadata above.
-            source.rename(path)
-            if disk_digest(path) != digest:
+        if not destination_created:
+            destination.mkdir(mode=0o700)
+            destination_created = True
+        for record in sorted(pending, key=lambda r: r['file_id']):
+            i = record['file_id']
+            path = destination / metadata[i].name.decode('utf-8')
+            (staging / str(i)).rename(path)
+            if disk_digest(path) != record['sha256']:
                 raise ValueError('batch saved readback mismatch')
-            record = {'file_id': i, 'bytes': entry.size, 'sha256': digest}
-            if publish_files is not None:
+            if publish_files is not None and not grouped:
                 saved = publish_files(destination, [record])
                 result.setdefault('saved_files', []).extend(saved)
             records.append(record)
-            published.add(i)
-            result['received_files'] = list(records)
-            save()
-        if len(published) == batch.count:
+            if not grouped:
+                result['received_files'] = records
+                save()
+        if grouped:
+            # One call lets the runtime roll back this entire publication on
+            # cancellation or an I/O error. No earlier group was exposed.
+            if publish_files is not None:
+                result['saved_files'] = publish_files(destination, records)
+            result['received_files'] = records
+        pending.clear()
+        if len(records) == batch.count:
             result.update(file_received=True, saved_content_verified=True,
                           reference_content_verified=not isinstance(batch, IncomingBatch))
+
     deadline = time.monotonic() + 90
     settings = False
-    transaction = None
+    cipher = data_cipher(key)
+    # File IDs restart at 1 in each transaction, including the last partial
+    # group. Keep a single name index and byte budget for the accepted offer.
+    transaction, group_count, base = None, 0, 0
+    acknowledged = {}
+    awaiting_ack = False
+    names, total, received = set(), 0, 0
     metadata, contents, sequences, complete = {}, {}, {}, set()
     while True:
         remaining = deadline - time.monotonic()
@@ -421,35 +485,46 @@ def _receive(t, framing, process, key, batch, destination, result, save, staging
             settings = True
         elif kind == 11:
             pass
-        elif settings and result.get('preview_ack_sent') and kind == 1 and not result.get('file_received'):
-            if session != 0 or flags != 0 or (transaction is not None and trans != transaction):
+        elif settings and result.get('preview_ack_sent') and kind == 1 and not awaiting_ack:
+            if session != 0 or flags != 0 or trans in acknowledged or (transaction is not None and trans != transaction):
                 raise ValueError('batch header transaction mismatch')
-            transaction = trans
-            part = parse_header(t.dfile_decrypt_control(key, header, payload), batch)
-            for i, entry in part.items():
-                if i in metadata and (metadata[i].name, metadata[i].size) != (entry.name, entry.size):
-                    raise ValueError('batch file ID changed')
-                if any(other != i and safe_name(e.name) == safe_name(entry.name) for other, e in metadata.items()):
+            decoded = t.dfile_decrypt_control(key, header, payload)
+            if transaction is None:
+                if len(decoded) < 2:
+                    raise ValueError('short batch header')
+                group_count = struct.unpack_from('!H', decoded)[0]
+                if not 1 <= group_count <= batch.count - base:
+                    raise ValueError('batch count mismatch')
+                transaction = trans
+            part = parse_header(decoded, batch, count=group_count)
+            for local_id, entry in part.items():
+                i = base + local_id
+                if i in metadata:
+                    if (metadata[i].name, metadata[i].size) != (entry.name, entry.size):
+                        raise ValueError('batch file ID changed')
+                    continue
+                name_key = safe_name(entry.name)
+                if name_key in names:
                     raise ValueError('duplicate batch basename')
+                names.add(name_key)
                 metadata[i] = entry
-                if i not in contents:
-                    (staging / str(i)).touch(mode=0o600, exist_ok=False)
-                    contents[i] = 0
-                sequences.setdefault(i, 0)
+                total += entry.size
+                (staging / str(i)).touch(mode=0o600, exist_ok=False)
+                contents[i] = sequences[i] = 0
                 if entry.size == 0:
-                    complete.add(i)
-            total = sum(e.size for e in metadata.values())
+                    finish_file(i)
             if total > batch.size or (len(metadata) == batch.count and total != batch.size):
                 raise ValueError('batch metadata total differs from accepted offer')
             control(2, trans, struct.pack('!' + 'H' * len(part), *part))
-        elif settings and kind == 4 and trans == transaction and not result.get('file_received'):
+        elif settings and kind == 4 and trans == transaction and not awaiting_ack:
             if len(payload) < 6:
                 raise ValueError('short batch DATA')
-            file_id = struct.unpack_from('!H', payload)[0]
-            if file_id not in metadata or file_id in complete:
+            local_id = struct.unpack_from('!H', payload)[0]
+            file_id = base + local_id
+            if not 1 <= local_id <= group_count or file_id not in metadata or file_id in complete:
                 raise ValueError('unexpected batch DATA file ID')
             entry, content = metadata[file_id], contents[file_id]
-            chunk = framing.decrypt_data_chunk(key, header, payload, sequences[file_id], file_id=file_id)
+            chunk = framing.decrypt_data_chunk(cipher, header, payload, sequences[file_id], file_id=local_id)
             if not chunk or content + len(chunk) > entry.size:
                 raise ValueError('batch DATA size exceeded')
             end = content + len(chunk) == entry.size
@@ -466,24 +541,48 @@ def _receive(t, framing, process, key, batch, destination, result, save, staging
             output.write(chunk)
             contents[file_id] += len(chunk); sequences[file_id] += 1
             if end:
-                complete.add(file_id)
-            result['received_progress_bytes'] = sum(contents.values())
-        elif result.get('file_received') and kind == 7 and trans == transaction and session == 0 and flags == 0:
+                finish_file(file_id)
+            received += len(chunk)
+            result['received_progress_bytes'] = received
+        elif settings and kind == 7 and session == 0 and flags == 0:
             if t.dfile_decrypt_control(key, header, payload) != b'':
                 raise ValueError('invalid batch DONE ACK')
-            result['dfile_done_ack_verified'] = True
-            save()
-            return
+            if trans in acknowledged:
+                # Pura retransmits the prior DONE ACK between previews.
+                acknowledged[trans] += 1
+                if acknowledged[trans] > 64:
+                    raise ValueError('too many repeated batch DONE ACKs')
+            elif not awaiting_ack or trans != transaction:
+                raise ValueError('unexpected batch DONE ACK')
+            elif base + group_count == batch.count:
+                if received != batch.size:
+                    raise ValueError('batch received size mismatch')
+                if base:
+                    publish_completed(grouped=True)
+                result['dfile_done_ack_verified'] = True
+                save()
+                return
+            else:
+                acknowledged[trans] = 0
+                base += group_count
+                transaction, group_count, awaiting_ack = None, 0, False
+                result.pop('dfile_group_ack_pending', None)
+                result['preview_ack_sent'] = False
         else:
             raise ValueError('unsupported batch receive stage')
-        if not result.get('file_received'):
+        # Preserve immediate per-file saving for a single transaction once
+        # all metadata is known. A split offer stays private until its last ACK.
+        if not base and pending and len(metadata) == batch.count:
             publish_completed()
-        if result.get('file_received') and not result.get('dfile_done_sent'):
-            ids = sorted(complete)
-            for offset in range(0, len(ids), 7000):
-                part = ids[offset:offset + 7000]
+        if transaction is not None and not awaiting_ack and len(complete) == base + group_count:
+            for offset in range(0, group_count, 7000):
+                part = range(offset + 1, min(group_count, offset + 7000) + 1)
                 control(6, transaction, struct.pack('!' + 'H' * len(part), *part))
-            result['dfile_done_sent'] = True
+            awaiting_ack = True
+            if len(complete) == batch.count:
+                result['dfile_done_sent'] = True
+            else:
+                result['dfile_group_ack_pending'] = True
         if kind in (1, 4):
             deadline = time.monotonic() + 90
         if kind != 4 or counts.get('4', 0) % 256 == 0 or result.get('file_received'):

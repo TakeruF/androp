@@ -339,6 +339,7 @@ class VivoReceiver:
                 await self._valid_route(target, lambda: self._current(epoch) and target.phone in self._targets)
 
     def _record_target(self, identity, phone, link, epoch, pc_id, *, notice=False, probe=False, stamp=None):
+        """Update one source. Only return fixed diagnostic codes to the picker."""
         if not self._current(epoch) or self._route_lost:
             return
         if self._prune_targets():
@@ -351,7 +352,7 @@ class VivoReceiver:
             # Compare only this source's own dated advertisements. Same-second
             # transitions are possible. Only the monotonic clock sets expiry.
             if stamp is not None and old.stamp is not None and stamp < old.stamp:
-                return
+                return 'drop_stale'
             latest = stamp or old.stamp
             if notice:
                 # Withdraw immediately. A scan notice neither consumes a manual
@@ -359,6 +360,7 @@ class VivoReceiver:
                 self._targets[phone] = replace(old, handle=None, stamp=latest)
                 if old.handle is not None:
                     self.engine.publish_peers()
+                    return 'withdrawn'
             elif old.handle is not None:
                 if stamp is None or stamp != old.stamp:
                     self._targets[phone] = replace(old, expires=expires, stamp=latest)
@@ -375,17 +377,18 @@ class VivoReceiver:
             # A mismatched Share notice can revoke only its own source.
             if old:
                 self._retire([old])
+                return 'drop_conflict'
             return
         # Never redirect an existing prompt, even if a new reply reuses its
         # name or source. Keep the quarantine bounded by the picker row limit.
         conflicts = [t for t in self._targets.values() if t.phone == phone or t.sender.lower() == sender]
         if conflicts:
             self._retire(conflicts)
-            return
+            return 'drop_conflict'
         if phone in self._used or sender in self._used.values():
-            return
+            return 'drop_used'
         if len(self._targets) + len(self._used) >= _MAX_CANDIDATES:
-            return
+            return 'drop_limit'
         self._targets[phone] = SuiteTarget('vivo:' + secrets.token_hex(16), identity.name, identity.kind,
                                            phone, identity.sender, pc_id, link, epoch, expires, stamp)
         if self._target_monitor is None or self._target_monitor.done():
@@ -462,6 +465,18 @@ class VivoReceiver:
         pc_id = '02' + secrets.token_hex(5)
         packet = pc_search_packet(pc_id)
         target = (VIVO_DISCOVERY_GROUP, VIVO_DISCOVERY_PORT)
+        # Only counts of selectable rows, never a handle or a remote field.
+        # Bound churn during a burst, but always report the final count.
+        last_count, remaining = None, 2 * _MAX_CANDIDATES
+
+        def report_count(*, final=False):
+            nonlocal last_count, remaining
+            count = sum(t.handle is not None for t in self._targets.values())
+            if count != last_count and (final or (remaining and (count or last_count is not None))):
+                self.engine.scan_diagnostic(f'lan_vivo_candidates_{count}')
+                last_count = count
+                remaining -= 1
+
         with closing(_listener(link)) as sock:
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(link.address))
             sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, b'\x01')
@@ -476,7 +491,7 @@ class VivoReceiver:
                     # same socket live for early replies and the same deadline.
                     try:
                         async with asyncio.timeout(_PROBE_DELAY):
-                            await self._collect(sock, epoch, link, links, pc_id)
+                            await self._collect(sock, epoch, link, links, pc_id, report_count)
                     except TimeoutError:
                         pass
                     if not self._current(epoch):
@@ -500,11 +515,12 @@ class VivoReceiver:
                     except OSError:
                         sent = False
                     self.engine.scan_diagnostic('lan_vivo_probe' if sent else 'lan_vivo_probe_failed')
-                    await self._collect(sock, epoch, link, links, pc_id)
+                    await self._collect(sock, epoch, link, links, pc_id, report_count)
             except TimeoutError:
-                pass
+                if self._current(epoch):
+                    report_count(final=True)
 
-    async def _collect(self, sock, epoch, link, links, pc_id):
+    async def _collect(self, sock, epoch, link, links, pc_id, report_count):
         # One entry per observed profile per search/probe window. Still process
         # every reply so renewal and revocation of picker rows are unaffected.
         reported = set()
@@ -520,19 +536,23 @@ class VivoReceiver:
             if not self._current(epoch):
                 return
             if source[1] == VIVO_DISCOVERY_PORT and _source(source[0], link, links):
-                observation = picker_update(data)
+                observation = picker_update(data, trace=report)
                 if observation:
                     kind, probe, identity, notice, stamp = observation
                     report(kind)
                     if probe:
                         report('probe_reply')
                     if identity or (notice and source[0] in self._targets):
-                        self._record_target(identity or notice, source[0], link, epoch, pc_id,
-                                            notice=notice is not None, probe=probe, stamp=stamp)
+                        reason = self._record_target(identity or notice, source[0], link, epoch, pc_id,
+                                                     notice=notice is not None, probe=probe, stamp=stamp)
+                        if reason:
+                            report(reason)
                     elif source[0] in self._targets:
                         # A subsequent mobile response at this address no longer
                         # offers a compatible PC Suite profile. Revoke the prompt.
                         self._retire([self._targets[source[0]]])
+                        report('withdrawn')
+                    report_count()
             await asyncio.sleep(0)
 
     async def _watch(self):

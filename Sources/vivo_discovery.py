@@ -145,30 +145,52 @@ def _invalid_number(_):
     raise ValueError
 
 
+def _picker_name(value):
+    """Only the display label may be rewritten. Never derive an ID from it."""
+    if not isinstance(value, str):
+        return 'vivo'
+    text = ''.join(' ' if c.isspace() else c for c in value
+                   if c.isspace() or c == '\u200d' or unicodedata.category(c) not in ('Cc', 'Cf', 'Cs'))
+    name = ' '.join(text.split()).strip(' \u200d')
+    name = name.encode('utf-8')[:128].decode('utf-8', 'ignore').rstrip(' \u200d')
+    return name if any(unicodedata.category(c)[0] in 'LNPS' for c in name) else 'vivo'
+
+
 def _picker_shape(pairs):
     shape = _shape(pairs)
-    if (shape.get('deviceType') not in ('mobile', 'pad') or not shape.get('validServices')
-            or not shape.get('deviceId') or not shape.get('deviceName')):
+    if shape.get('deviceType') not in ('mobile', 'pad'):
         return shape
     fields = dict(pairs)
     # ConnBase also announces the services active when a scan starts.
     # A Share-only notice may withdraw a row, never create a Suite target.
-    notice = fields['serviceRecord'] == _PC_SHARE and fields.get('exposed') == 'exposed'
-    if not shape['serviceRecord'][0] and not notice:
+    suite, share = shape.get('serviceRecord', (False, False))
+    notice = not suite and share and fields.get('exposed') == 'exposed'
+    if not suite and not notice:
         return shape
-    # X300 ConnBase 3111 advertises 10179 for this version. That is a format
-    # check only. Never take a connection endpoint from the payload.
-    if (type(fields.get('port')) is not int or fields['port'] != 10179
-            or type(fields.get('version')) is not int or fields['version'] != 4
-            or not set(fields['serviceRecord'].split('--')) <= {_PC_SUITE, _PC_SHARE}
-            or not re.fullmatch(r'[0-9a-fA-F]{6}', fields['deviceId'])):
+    # The original identifier must fit ConnBase's exact reply check. Do not
+    # trim, truncate, change case or substitute a name for an unusable ID.
+    sender = fields.get('deviceId')
+    if (not isinstance(sender, str) or not 1 <= len(sender) <= 128 or sender != sender.strip()
+            or any(unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') for c in sender)):
         return shape
-    name = fields['deviceName']
-    if (not name.strip() or any(unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') for c in name)
-            or len(name.encode('utf-8')) > 128):
-        return shape
+    name = _picker_name(fields.get('deviceName'))
     shape['shareNotice' if notice else 'suiteIdentity'] = SuiteIdentity(
-        fields['deviceId'], name.strip(), 'tablet' if shape['deviceType'] == 'pad' else 'phone')
+        sender, name, 'tablet' if shape['deviceType'] == 'pad' else 'phone')
+    if suite:
+        # These describe differences from the X300 profile, not requirements.
+        # In particular the advertised P2P port is never a WLAN destination.
+        notes = []
+        if type(fields.get('port')) is not int or fields['port'] != 10179:
+            notes.append('compat_port')
+        if type(fields.get('version')) is not int or fields['version'] != 4:
+            notes.append('compat_version')
+        if not shape['validServices'] or not set(fields['serviceRecord'].split('--')) <= {_PC_SUITE, _PC_SHARE}:
+            notes.append('compat_services')
+        if not re.fullmatch(r'[0-9a-fA-F]{6}', sender):
+            notes.append('compat_id')
+        if name != fields.get('deviceName') or '\u200d' in name:
+            notes.append('compat_name')
+        shape['notes'] = notes
     return shape
 
 
@@ -183,7 +205,7 @@ def _picker_date(date):
     return None
 
 
-def _response(packet, detailed, *, picker=False):
+def _response(packet, detailed, *, picker=False, trace=None):
     if not packet.startswith(_RESPONSE) or not packet.endswith(b'\r\n'):
         return None
     body = packet[len(_RESPONSE):-2]
@@ -202,20 +224,34 @@ def _response(packet, detailed, *, picker=False):
         return None
     shape = json.loads(data.decode('utf-8'), object_pairs_hook=_picker_shape if picker else _shape,
                        parse_constant=_invalid_number)
-    if (not isinstance(shape, dict) or not shape.get('deviceType')
-            or not shape.get('deviceId') or not shape.get('deviceName')
-            or (shape['deviceType'] == 'pc' and 'serviceRecord' not in shape)):
+    if not isinstance(shape, dict) or not shape.get('deviceType'):
+        if trace:
+            trace('drop_packet')
         return None
     suite, share = shape.get('serviceRecord', (False, False))
     kind = shape['deviceType']
     if picker:
         # A PC may announce both of these services too. Never report it as a
         # mobile device. A Share-only ad cannot authorize a PC Suite upload.
-        if kind == 'pc' or not (suite or share) or not shape.get('validServices'):
+        if kind == 'pc':
+            return None
+        if not suite and not (share and shape.get('validServices')):
+            if trace:
+                trace('drop_services')
+            return None
+        if trace:
+            if not shape.get('deviceId') or (suite and 'suiteIdentity' not in shape):
+                trace('drop_id')
+            for note in shape.get('notes', ()):
+                trace(note)
+        if not shape.get('deviceId'):
             return None
         profile = ('_pc_share' if share else '_pcsuite') if suite else '_share_only'
         return (kind + profile, shape.get('exposed', False), shape.get('suiteIdentity'),
                 shape.get('shareNotice'), _picker_date(date))
+    if (not shape.get('deviceId') or not shape.get('deviceName')
+            or (kind == 'pc' and 'serviceRecord' not in shape)):
+        return None
     # VivoConnService 7.2.1 checks the actual decoded text before parsing
     # the JSON. Also require the matching top-level fields, never a name or
     # nested service record. No port in the response authorizes a connection.
@@ -225,14 +261,18 @@ def _response(packet, detailed, *, picker=False):
     return 'pc_share' if share else 'advertisement'
 
 
-def picker_update(packet):
+def picker_update(packet, *, trace=None):
     """Keep a matching Share scan notice separate from selectable Suite identities."""
-    if not isinstance(packet, bytes) or not 0 < len(packet) <= _MAX_PACKET or not packet.isascii():
+    if not isinstance(packet, bytes) or not packet.startswith(_RESPONSE):
         return None
     try:
-        return _response(packet, True, picker=True)
+        if len(packet) <= _MAX_PACKET and packet.isascii():
+            return _response(packet, True, picker=True, trace=trace)
     except (ValueError, RecursionError):
-        return None
+        pass
+    if trace:
+        trace('drop_packet')
+    return None
 
 
 def picker_reply(packet):

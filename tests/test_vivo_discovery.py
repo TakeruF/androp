@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Sources'))
 from vivo_discovery import (SuiteIdentity, classify_picker_reply, classify_vivo_ssdp, pc_probe_packet,
-                            picker_observation, picker_reply, share_query_sender, vivo_search)
+                            picker_observation, picker_reply, picker_update, share_query_sender, vivo_search)
 
 SEARCH = (b'M-SEARCH * HTTP/1.1\nHost:239.255.255.250:2200\nMan:"ssdp:discover"\n'
           b'MX:5\nST:vivo_connect\ndeviceId:sample\nopenId:\nService:test\r\n')
@@ -39,26 +39,63 @@ class VivoDiscoveryTests(unittest.TestCase):
                 self.assertEqual(picker_reply(wire), (*observation, SuiteIdentity('AbC123', '携帯', label)))
                 self.assertNotIn('AbC123', repr(picker_reply(wire)))
 
-    def test_unsupported_profile_is_observation_only(self):
+    def test_picker_accepts_each_profile_variation_and_tracks_only_fixed_reasons(self):
         item = dict(PC, deviceType='mobile', deviceId='abc123', version=4, port=10179)
-        for key, values in (
-                ('deviceName', ('', ' ', 'x\u202ey', 'x\u2028y', 'x\u2029y', 'x\ny', 'x\0y', 'あ' * 43)),
-                ('deviceId', ('abcdef0', 'abz123', 'abc12', 'abc123\n', ' abc123')),
-                ('version', ('4', 4.0, 5, None, False)), ('port', ('10179', 10179.0, 10191, None, True)),
-                ('serviceRecord', (SHARE, SUITE + '--ONLY_SCAN_EXPOSEDMSG', SUITE + '--other'))):
+        for key, reason, values in (
+                ('deviceId', 'id', ('abcdef0', 'abz123', 'abc12', 'aB1234cD5678', 'id-test_v2', 'x' * 128)),
+                ('version', 'version', ('4', 4.0, 5, None, False)),
+                ('port', 'port', ('10179', 10179.0, 10191, None, True)),
+                ('serviceRecord', 'services', (SUITE + '--ONLY_SCAN_EXPOSEDMSG', SUITE + '--other',
+                                               'other-service--' + SUITE + '--' + SHARE))):
             for value in values:
                 with self.subTest(key=key, value=value):
-                    result = picker_reply(response(dict(item, **{key: value})))
-                    self.assertIsNotNone(result)
-                    self.assertIsNone(result[2])
-        self.assertIsNone(picker_reply(response(json.dumps(dict(item, deviceName='\ud800')).encode()))[2])
+                    fields = dict(item, **{key: value})
+                    codes = []
+                    result = picker_update(response(fields), trace=codes.append)
+                    self.assertEqual(result[2], SuiteIdentity(fields['deviceId'], '試験', 'phone'))
+                    self.assertEqual(codes, ['compat_' + reason])
         for key in ('version', 'port'):
             wire = response({k: v for k, v in item.items() if k != key})
-            self.assertIsNone(picker_reply(wire)[2])
+            self.assertEqual(picker_reply(wire)[2].sender, 'abc123')
+
+    def test_picker_formats_display_names_without_losing_the_identity(self):
+        item = dict(PC, deviceType='pad', deviceId='abc123', version=4, port=10179)
+        for raw, expected in (('', 'vivo'), (None, 'vivo'), ('  ', 'vivo'), ('\ud800', 'vivo'),
+                              ('x\u202ey', 'xy'), ('x\u2028y', 'x y'), ('x\u2029y', 'x y'),
+                              ('x\ny', 'x y'), ('x\0y', 'xy'), ('あ' * 43, 'あ' * 42),
+                              ('👩\u200d💻', '👩\u200d💻'), ('\ufe0f\u200d', 'vivo')):
+            with self.subTest(raw=raw):
+                notes = []
+                wire = response(json.dumps(dict(item, deviceName=raw)).encode())
+                self.assertEqual(picker_update(wire, trace=notes.append)[2], SuiteIdentity('abc123', expected, 'tablet'))
+                self.assertEqual(notes, ['compat_name'])
+        del item['deviceName']
+        self.assertEqual(picker_reply(response(item))[2].name, 'vivo')
+
+    def test_only_top_level_mobile_suite_with_correlatable_sender_can_create_a_target(self):
+        item = dict(PC, deviceType='mobile', deviceId='abc123', version=4, port=10179)
+        for sender in ('', ' ', None, 12, 'abc123\n', ' abc123', 'abc\x00d', 'x' * 129, 'a\u202eb'):
+            notes = []
+            result = picker_update(response(dict(item, deviceId=sender)), trace=notes.append)
+            self.assertFalse(result and result[2])
+            self.assertEqual(notes, ['drop_id'])
+        for service in (SHARE, 'x' + SUITE, SUITE + '_V2', SUITE.lower(), SHARE + '--other'):
+            result = picker_reply(response(dict(item, serviceRecord=service, nested=item)))
+            self.assertFalse(result and result[2])
         duplicate = json.dumps(item).encode()[:-1] + b',"deviceId":"abd123"}'
         self.assertIsNone(picker_reply(response(duplicate)))
         self.assertIsNone(picker_reply(response(dict(item, deviceType='pc'))))
         self.assertIsNone(picker_reply(response(dict(item, nested=item, serviceRecord=SHARE)))[2])
+
+    def test_picker_diagnostics_do_not_derive_codes_from_nested_fields_or_malformed_data(self):
+        notes = []
+        item = dict(PC, deviceType='mobile', deviceId='abc123', version=4, port=10179)
+        wire = response(dict(item, nested=dict(item, deviceId='private', port=1234)))
+        self.assertIsNotNone(picker_update(wire, trace=notes.append)[2])
+        self.assertFalse(notes)
+        picker_update(response(dict(item, serviceRecord='com.private.service')), trace=notes.append)
+        picker_update(response(b'bad private json'), trace=notes.append)
+        self.assertEqual(notes, ['drop_services', 'drop_packet'])
 
     def test_scan_only_packet_is_a_pc_without_a_service_or_endpoint(self):
         packet = pc_probe_packet('02aabbccddee')

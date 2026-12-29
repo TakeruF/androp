@@ -311,6 +311,24 @@ import Testing
     #expect(unrelated.report.developer?.failure == nil)
 }
 
+@MainActor @Test func vivoPickerReportRestrictsCodesAndCandidateCounts() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let accepted = ["compat_services", "compat_port", "compat_version", "compat_id", "compat_name",
+                    "drop_packet", "drop_services", "drop_id", "drop_conflict", "drop_limit",
+                    "drop_stale", "drop_used", "withdrawn", "candidates_0", "candidates_8",
+                    "ui_inactive", "ui_busy", "ui_unavailable", "ui_invalid", "ui_filtered", "ui_0", "ui_8"]
+    for suffix in accepted + ["candidates_9", "ui_99", "compat_private", "drop_192.168.1.1"] {
+        store.record(["event":"diagnostic", "phase":"discovery", "detail":"lan_vivo_" + suffix,
+                      "deviceId":"private-id", "deviceName":"private-name", "address":"192.168.1.1"])
+    }
+    let report = try DiagnosticsStore(folder: folder).makeReport(transfer: nil, appVersion: "test")
+    #expect(report.report.events.compactMap(\.code) == accepted.map { "lan_vivo_" + $0 })
+    #expect(!report.text.contains("private"))
+    #expect(!report.text.contains("192.168.1.1"))
+}
+
 @MainActor @Test func vivoFailureReportKeepsOnlyFixedTokensAcrossRestart() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
