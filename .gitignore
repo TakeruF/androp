@@ -30,8 +30,27 @@ __pycache__/
 *.key
 *.pem
 *.p12
+*.pfx
+*.cer
+*.crt
+*.der
+*.p8
+*.jks
+*.keystore
 *.mobileprovision
 *.provisionprofile
+
+# Xiaomi SDK runtime state, including copies outside the app sandbox
+Mi/
+account
+macbook.pending/
+linux-device-profile.json
+device-identity.json
+trusted-peers.json
+adv-keys.json
+d2d-keys.json
+cloud-devices.json
+mishare_transfers.json
 
 # Swift test build products
 /.build/

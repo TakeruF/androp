@@ -7,9 +7,27 @@ ROOT=Path(__file__).resolve().parent
 PR4_MULTI_BETA='--pr4-multi-beta' in sys.argv[1:]
 if PR4_MULTI_BETA and sys.argv[1:]!=['--pr4-multi-beta']:
  raise SystemExit('--pr4-multi-beta must be used on its own')
-APP_STORE='--app-store' in sys.argv
+XIAOMI_DEV='--xiaomi-dev' in sys.argv[1:]
+if XIAOMI_DEV and sys.argv[1:] != ['--xiaomi-dev']:
+ raise SystemExit('--xiaomi-dev must be used on its own')
+if XIAOMI_DEV:
+ # CLT-only builds can reuse a verified matching embedded engine and icon.
+ mi_tools=ROOT/'build/mi-tools'
+ if (mi_tools/'cargo/bin/cargo').is_file():
+  os.environ.update(CARGO_HOME=str(mi_tools/'cargo'),RUSTUP_HOME=str(mi_tools/'rustup'),
+                    PATH=str(mi_tools/'cargo/bin')+os.pathsep+os.environ['PATH'])
+ if not shutil.which('cargo'):
+  raise SystemExit('Install stable Rust with Cargo to build the Xiaomi SDK helper.')
+ sys.argv.append('--ui-only')
+ engine_app=Path(os.environ.get('ANDROP_ENGINE_APP','/Applications/anDrop Xiaomi Dev.app'))
+ subprocess.run(['codesign','--verify','--deep','--strict',engine_app],check=True)
+ installed=plistlib.loads((engine_app/'Contents/Info.plist').read_bytes())
+ expected=json.loads((ROOT/'release.json').read_text())
+ if installed['CFBundleIdentifier'] not in ('local.androp.xiaomi.dev',expected['bundle_identifier']) or installed['CFBundleVersion']!=str(expected['build']):
+  raise SystemExit('Xiaomi development build requires the matching engine assets via ANDROP_ENGINE_APP.')
+APP_STORE='--app-store' in sys.argv or XIAOMI_DEV
 USE_SPARKLE=not (APP_STORE or PR4_MULTI_BETA)
-APP_NAME='anDrop Beta' if PR4_MULTI_BETA else 'anDrop'
+APP_NAME='anDrop Xiaomi Dev' if XIAOMI_DEV else 'anDrop Beta' if PR4_MULTI_BETA else 'anDrop'
 if PR4_MULTI_BETA:
  FINAL=ROOT/'build'/f'{APP_NAME}.app'
  if FINAL.parent.is_symlink() or FINAL.exists() or FINAL.is_symlink():
@@ -18,12 +36,13 @@ if PR4_MULTI_BETA:
  staging=tempfile.TemporaryDirectory(prefix='.androp-pr4-multi-beta-',dir=FINAL.parent)
  APP=Path(staging.name)/FINAL.name
 else:
- FINAL=Path(os.environ.get('ANDROP_OUTPUT',str(ROOT/'build/anDrop.app'))).resolve()
- APP=Path(tempfile.mkdtemp(prefix='androp-build-'))/'anDrop.app'
+ FINAL=ROOT/'build'/f'{APP_NAME}.app' if XIAOMI_DEV else Path(os.environ.get('ANDROP_OUTPUT',str(ROOT/'build/anDrop.app'))).resolve()
+ staging=tempfile.TemporaryDirectory(prefix='androp-build-')
+ APP=Path(staging.name)/'anDrop.app'
 BUILD_WORK=APP.parent if PR4_MULTI_BETA else ROOT/'build'
 IDENTITY=os.environ.get('ANDROP_SIGN_IDENTITY','-')
 CONFIG=json.loads((ROOT/'release.json').read_text())
-BUNDLE_ID='com.takeruf.anDrop.beta' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUNDLE_ID',CONFIG['bundle_identifier'])
+BUNDLE_ID='local.androp.xiaomi.dev' if XIAOMI_DEV else 'com.takeruf.anDrop.beta' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUNDLE_ID',CONFIG['bundle_identifier'])
 # Keep the selected Xcode compiler and SDK together even when the invoking
 # shell exports a newer Command Line Tools SDKROOT.
 os.environ['SDKROOT']=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-path'],text=True).strip()
@@ -36,19 +55,20 @@ SPARKLE=None
 if USE_SPARKLE:
  SPARKLE=runpy.run_path(str(ROOT/'scripts/fetch-sparkle.py'))['fetch_sparkle']()
 SIGN_OPTIONS=['--options','runtime','--timestamp'] if IDENTITY!='-' else []
-PR4_SWIFT_FLAGS=['-D','PR4_MULTI_BETA'] if PR4_MULTI_BETA else []
+PR4_SWIFT_FLAGS=['-D','XIAOMI_DEV'] if XIAOMI_DEV else ['-D','PR4_MULTI_BETA'] if PR4_MULTI_BETA else []
 
 def run(*cmd,env=None):subprocess.run([str(x) for x in cmd],check=True,env=env)
 for path in ['Contents/MacOS','Contents/Resources','Contents/PlugIns/anDropShare.appex/Contents/MacOS']:(APP/path).mkdir(parents=True,exist_ok=True)
 # Declare a menu-bar app so URL launches do not promote it to regular and
 # trigger an asynchronous deactivation when the runtime restores accessory.
 # Petal coexistence still opts into regular activation explicitly at runtime.
-url_type={'CFBundleURLName':BUNDLE_ID+'.share','CFBundleURLSchemes':['androp-beta' if PR4_MULTI_BETA else 'androp']}
+url_type={'CFBundleURLName':BUNDLE_ID+'.share','CFBundleURLSchemes':['androp-xiaomi-dev' if XIAOMI_DEV else 'androp-beta' if PR4_MULTI_BETA else 'androp']}
 if PR4_MULTI_BETA:url_type['CFBundleTypeRole']='Editor'
 info={'CFBundleExecutable':'anDrop','CFBundleIdentifier':BUNDLE_ID,'CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'APPL','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSBluetoothAlwaysUsageDescription':'Discover nearby devices for file sharing through the Mutual Transfer Alliance (互传联盟) ecosystem.','NSLocalNetworkUsageDescription':'Send and receive files with Android devices on the same Wi-Fi.','NSHighResolutionCapable':True,'LSUIElement':True,'CFBundleURLTypes':[url_type],'CFBundleDocumentTypes':[{'CFBundleTypeName':'Files','CFBundleTypeRole':'Viewer','LSHandlerRank':'Alternate','LSItemContentTypes':['public.data','com.apple.live-photo-bundle','com.apple.private.live-photo-bundle']}],'CFBundleIconFile':'AppIconPaperplane','CFBundleIconName':'AppIconPaperplane'}
 if PR4_MULTI_BETA:
  info['anDropDisplayVersion']=f'{VERSION} PR4 Multi Beta ({BUILD})'
  info['anDropShowSettingsOnLaunch']=True
+if XIAOMI_DEV: info['anDropShowSettingsOnLaunch']=True
 info['NSBonjourServices']=['_lyra-mdns._udp']
 info['LSApplicationCategoryType']='public.app-category.utilities'
 service_title=f'Send Originals with {APP_NAME}'
@@ -73,7 +93,7 @@ ext=APP/'Contents/PlugIns/anDropShare.appex'
 extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','CFBundleExecutable':'anDropShare','CFBundleIdentifier':BUNDLE_ID+'.Share','CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'XPC!','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationDictionaryVersion':2,'NSExtensionActivationSupportsFileWithMaxCount':65535,'NSExtensionActivationSupportsImageWithMaxCount':65535,'NSExtensionActivationSupportsMovieWithMaxCount':65535}}}}
 (ext/'Contents/Info.plist').write_bytes(plistlib.dumps(extinfo))
 cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
-host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FinderReveal.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
+host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FinderReveal.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','XiaomiAccount.swift','XiaomiService.swift','XiaomiSharing.swift','main.swift']]
 framework_flags=[]
 if USE_SPARKLE:
  (APP/'Contents/Frameworks').mkdir()
@@ -94,7 +114,7 @@ if '--ui-only' not in sys.argv:
  if (APP/'Contents/Resources/Engine').exists():shutil.rmtree(APP/'Contents/Resources/Engine')
  shutil.copytree(engine_dist/'anDropEngine',APP/'Contents/Resources/Engine',symlinks=True)
 if '--ui-only' in sys.argv:
- engine_app=Path(os.environ.get('ANDROP_ENGINE_APP',str(FINAL))).resolve()
+ if not XIAOMI_DEV: engine_app=Path(os.environ.get('ANDROP_ENGINE_APP',str(FINAL))).resolve()
  shutil.copytree(engine_app/'Contents/Resources/Engine',APP/'Contents/Resources/Engine',symlinks=True)
  # Packaging probes run outside a sandboxed parent. Strip only the staged
  # copy's inherited sandbox before probing, then restore it at final signing.
@@ -114,18 +134,22 @@ shutil.copyfile(icon,APP/'Contents/Resources/AppIconPaperplane.icns')
 (ext/'Contents/Resources').mkdir(parents=True,exist_ok=True)
 shutil.copyfile(icon,ext/'Contents/Resources/ShareIcon.icns')
 # Modern system surfaces can resolve named icon assets rather than legacy ICNS.
-assets=APP.parent/'Assets.xcassets';assets.mkdir()
-(assets/'Contents.json').write_text(json.dumps({'info':{'author':'anDrop','version':1}}))
-iconset=APP.parent/'Paperplane.iconset'
-run('iconutil','-c','iconset',icon,'-o',iconset)
-appicon=assets/'AppIconPaperplane.appiconset';shutil.copytree(iconset,appicon)
-images=[]
-for size in [16,32,128,256,512]:
- for scale in [1,2]:
-  filename=f'icon_{size}x{size}'+('@2x' if scale==2 else '')+'.png'
-  images.append({'idiom':'mac','size':f'{size}x{size}','scale':f'{scale}x','filename':filename})
-(appicon/'Contents.json').write_text(json.dumps({'images':images,'info':{'author':'anDrop','version':1}}))
-run('xcrun','actool','--compile',APP/'Contents/Resources','--platform','macosx','--minimum-deployment-target',MIN_OS,'--app-icon','AppIconPaperplane','--output-partial-info-plist',APP.parent/'IconInfo.plist',assets)
+if XIAOMI_DEV:
+ # Reuse the signed release's icons on machines with Command Line Tools only.
+ shutil.copyfile(engine_app/'Contents/Resources/Assets.car',APP/'Contents/Resources/Assets.car')
+else:
+ assets=APP.parent/'Assets.xcassets';assets.mkdir()
+ (assets/'Contents.json').write_text(json.dumps({'info':{'author':'anDrop','version':1}}))
+ iconset=APP.parent/'Paperplane.iconset'
+ run('iconutil','-c','iconset',icon,'-o',iconset)
+ appicon=assets/'AppIconPaperplane.appiconset';shutil.copytree(iconset,appicon)
+ images=[]
+ for size in [16,32,128,256,512]:
+  for scale in [1,2]:
+   filename=f'icon_{size}x{size}'+('@2x' if scale==2 else '')+'.png'
+   images.append({'idiom':'mac','size':f'{size}x{size}','scale':f'{scale}x','filename':filename})
+ (appicon/'Contents.json').write_text(json.dumps({'images':images,'info':{'author':'anDrop','version':1}}))
+ run('xcrun','actool','--compile',APP/'Contents/Resources','--platform','macosx','--minimum-deployment-target',MIN_OS,'--app-icon','AppIconPaperplane','--output-partial-info-plist',APP.parent/'IconInfo.plist',assets)
 shutil.copyfile(APP/'Contents/Resources/Assets.car',ext/'Contents/Resources/Assets.car')
 
 run(sys.executable, ROOT/'scripts/check-runtime.py', APP, '--minimum', MIN_OS, '--arch', platform.machine())
@@ -145,6 +169,18 @@ def sign(path, entitlement=None, preserve=False):
  if entitlement:args+=['--entitlements',entitlement]
  elif preserve:args+=['--preserve-metadata=entitlements']
  run(*args,path)
+if XIAOMI_DEV:
+ run(sys.executable, ROOT/'NativeMi/prepare.py')
+ manifest=ROOT/'build/native-mi/Cargo.toml'
+ target=Path(os.environ.get('CARGO_TARGET_DIR',str(manifest.parent/'target'))).resolve()
+ env={**os.environ,'CARGO_TARGET_DIR':str(target),'MACOSX_DEPLOYMENT_TARGET':MIN_OS}
+ run('cargo','build','--release','--locked','--manifest-path',manifest,env=env)
+ helper=APP/'Contents/MacOS/anDropMi'
+ shutil.copyfile(target/'release/androp-mi',helper)
+ helper.chmod(0o755)
+ sign(helper,inherit_entitlements)
+ shutil.copyfile(ROOT/'build/mi-upstream/LICENSE',APP/'Contents/Resources/Mi-AGPL.txt')
+ shutil.copyfile(ROOT/'docs/xiaomi-account.md',APP/'Contents/Resources/Mi-Notice.md')
 sign(ext,entitlements)
 sign(APP/'Contents/MacOS/anDropLivePhoto',inherit_entitlements)
 # Sign leaves before containing framework/app bundles, preserving Sparkle helpers' entitlements.

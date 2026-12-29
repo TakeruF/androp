@@ -44,6 +44,8 @@ def check(app):
     require(bool(info.get('NSPhotoLibraryAddUsageDescription')), 'Photos additions purpose missing')
     require(set(host) == required | {finder_events} | ({exceptions} if 'SUFeedURL' in info else set()), 'Unexpected host entitlements')
     inherited = {'com.apple.security.app-sandbox': True, 'com.apple.security.inherit': True}
+    if info['CFBundleIdentifier'] == 'local.androp.xiaomi.dev':
+        require(entitlements(app/'Contents/MacOS/anDropMi') == inherited, 'Invalid Mi helper sandbox')
     for relative in ['Contents/Resources/Engine/anDropEngine', 'Contents/MacOS/anDropLivePhoto']:
         require(entitlements(app / relative) == inherited, f'Invalid sandbox inheritance: {relative}')
     require(entitlements(app / 'Contents/PlugIns/anDropShare.appex') == {

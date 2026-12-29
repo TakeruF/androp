@@ -121,7 +121,7 @@ struct Peer: Identifiable, Equatable {
 
 extension Peer {
     init?(advertisement: [String: String]) {
-        guard let id = advertisement["id"], let name = advertisement["name"] else { return nil }
+        guard let id = advertisement["id"], !id.hasPrefix("mi-account:"), let name = advertisement["name"] else { return nil }
         self.init(id: id, name: name, brand: advertisement["brand"] ?? "",
                   kind: Kind(rawValue: advertisement["kind"] ?? "") ?? .unknown)
         if id.hasPrefix("lyra:"), brand == "Xiaomi", kind == .phone || kind == .tablet,

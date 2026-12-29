@@ -6,11 +6,15 @@ import SwiftUI
 import CoreBluetooth
 import UserNotifications
 import ServiceManagement
+import Combine
 import CoreWLAN
 
 var applicationVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0" }
 
-#if PR4_MULTI_BETA
+#if XIAOMI_DEV
+private let shareURLScheme = "androp-xiaomi-dev"
+private let applicationDisplayName = "anDrop Xiaomi Dev"
+#elseif PR4_MULTI_BETA
 private let applicationDisplayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
 private let shareURLScheme = "androp-beta"
 #else
@@ -121,6 +125,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     }()
     @Published private(set) var customSharingName = UserDefaults.standard.string(forKey: "customSharingName") ?? ""
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "zh"
+    private var xiaomiObserver: AnyCancellable?
+    let xiaomi = XiaomiSharing()
     @Published var peers: [Peer] = []
     @Published private(set) var peerAliases = UserDefaults.standard.dictionary(forKey: "peerAliases") as? [String: String] ?? [:]
     @Published private(set) var hiddenDevices: HiddenDevices = {
@@ -238,6 +244,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         clearExpiredTransferNotifications()
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: L("Receive files from nearby devices", "接收附近设备的文件"))
         if #available(macOS 13, *) { startAtLogin = SMAppService.mainApp.status == .enabled }
+        xiaomi.publicDiscoveryChanged = { [weak self] in self?.configureEngine() }
+        xiaomiObserver = xiaomi.$devices.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            Task { @MainActor [weak self] in self?.attemptOutgoingRetry() }
+        }
         startEngine()
         peripheral = CBPeripheralManager(delegate: self, queue: nil)
         refreshEnvironment()
@@ -582,6 +593,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             hosting.autoresizingMask = [.width, .height]
             panel.contentView = hosting; panel.center(); recipientPanel = panel
         }
+        xiaomi.refresh()
         recipientPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         updateCompletedRecipientDismissal()
     }
@@ -593,7 +605,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         pickerAlias(for: peer) ?? peer.title(aliases: [:], chinese: appLanguage() == "zh")
     }
     func peerSubtitle(_ peer: Peer) -> String {
-        peer.details(excluding: peerTitle(peer), chinese: appLanguage() == "zh")
+        if peer.id.hasPrefix("mi-account:") { return L("Xiaomi · Same account", "小米 · 同账号") }
+        return peer.details(excluding: peerTitle(peer), chinese: appLanguage() == "zh")
     }
     func peerIsAmbiguous(_ peer: Peer) -> Bool {
         let chinese = appLanguage() == "zh"
@@ -605,7 +618,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     // Exclude Macs only from sending. Keep discovery and incoming requests intact.
     // Apply user hiding separately so a nearby Mac alone never prompts a restore.
     var supportedRecipients: [Peer] {
-        peers.filter { !($0.kind == .computer && $0.brand == "Apple") }
+        (peers + xiaomi.peers).filter { !($0.kind == .computer && $0.brand == "Apple") }
     }
     private var availablePeers: [Peer] { hiddenDevices.visible(supportedRecipients) }
     var candidatePeers: [Peer] { Peer.pickerCandidates(availablePeers, excluding: outgoing.map(\.peer)) }
@@ -731,7 +744,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             Task { @MainActor [weak self] in
                 guard let self, !self.terminating else { return }
                 self.engineReady = false; self.clearPeers()
-                for transfer in self.transfers.filter(\.active) {
+                for transfer in self.transfers.filter(\.active) where !self.xiaomi.owns(transfer.id) {
                     self.diagnostics.record(["event": "diagnostic", "transfer_id": transfer.id, "detail": "engine_stopped", "errno": Int(code)])
                     self.updateTransfer(["id": transfer.id, "state": "failed", "detail": L("The connection restarted. Please try again.", "连接已重新启动，请重试。")])
                 }
@@ -767,7 +780,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 self.error = L("Choose the save folder again to allow receiving files.", "请重新选择保存文件夹，以允许接收文件。")
             }
         }
-        if receiving && destinationReady && !trustedOnly { configuration["lyra_name"] = displayName }
+        // Omitting lyra_name withdraws only Xiaomi's public Bonjour receiver.
+        // Huawei datagrams and the shared Bluetooth advertisement remain active.
+        if receiving && destinationReady && !trustedOnly && xiaomi.allowsPublicDiscovery {
+            configuration["lyra_name"] = displayName
+        }
         command(configuration)
         command(["command": "enabled", "value": receiveSwitchIsOn])
     }
@@ -883,7 +900,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 }
             } else if t.state == "failed" {
                 sendNotification(t, category: "failed", title: t.label, body: t.detail)
-                recommendQuittingPetal()
+                if !xiaomi.owns(id) { recommendQuittingPetal() }
             } else if !t.active { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         }
         if t.state == "transferring" || t.state == "confirming" { updateTransferProgressNotification(t) }
@@ -1070,6 +1087,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         else { outgoing.append(item) }
         transfers.insert(Transfer(id: id, direction: "send", peer: label, state: "preparing", name: files[0].lastPathComponent, count: files.count, deviceKind: peer.kind.rawValue, deviceBrand: peer.brand), at: 0)
         error = ""
+        if peer.id.hasPrefix("mi-account:") {
+            xiaomi.send(id, peer: peer, files: files) { [weak self] in self?.updateTransfer($0) }
+            return
+        }
         let bookmarks: [String]
         do { bookmarks = try files.map(FileBookmarks.encode) }
         catch {
@@ -1130,7 +1151,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     func decide(_ transfer: Transfer, accept: Bool) {
         command(["command": "decision", "id": transfer.id, "accept": accept]); UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [transfer.id])
     }
-    func cancel(_ transfer: Transfer) { command(["command": "cancel", "id": transfer.id]) }
+    func cancel(_ transfer: Transfer) {
+        if xiaomi.owns(transfer.id) { xiaomi.cancel(transfer.id); return }
+        command(["command": "cancel", "id": transfer.id])
+    }
     func reveal(_ transfer: Transfer) {
         let urls = transfer.paths.map { URL(fileURLWithPath: $0) }
         guard !urls.isEmpty else { return }
@@ -1187,6 +1211,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         catch { self.error = L("Could not change login settings: \(error.localizedDescription)", "无法更改登录设置：\(error.localizedDescription)") }
     }
     private func refreshEnvironment() {
+        xiaomi.refresh()
         refreshPhotosAuthorization()
         refreshRadioAvailability()
         expirePeerUpdates()
@@ -1679,7 +1704,7 @@ private struct RecipientTile: View {
     private var transfer: Transfer? { model.outgoingTransfer(for: peer) }
     private var retrying: Bool { transfer.map { model.pendingRetryIDs.contains($0.id) } ?? false }
     private var accessibleName: String {
-        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.visiblePeers) : ""]
+        [model.peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh"), peer.id.hasPrefix("mi-account:") ? L("Same account", "同账号") : "", model.peerIsAmbiguous(peer) ? peer.distinguishingCode(among: model.visiblePeers) : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
     private var avatar: some View {
@@ -1745,6 +1770,10 @@ private struct RecipientTile: View {
                     .buttonStyle(.plain).disabled(!model.canSend(to: peer))
                     .accessibilityLabel(accessibleName)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if peer.id.hasPrefix("mi-account:") {
+                Label(L("Same account", "同账号"), systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             if model.peerIsAmbiguous(peer) {
                 Text(peer.distinguishingCode(among: model.visiblePeers)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
@@ -1885,6 +1914,9 @@ struct SettingsView: View {
         ScrollView {
         VStack(alignment: .leading, spacing: 20) {
             HStack { Text(applicationDisplayName).font(.title2.bold()); Spacer() }
+            #if XIAOMI_DEV
+            XiaomiSharingSettings(sharing: model.xiaomi, busy: model.busy)
+            #endif
             if let incoming = model.transfers.first(where: { $0.state == "request" }) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L("\(fileCountLabel(incoming.count)) from \(incoming.peer)", "来自 \(incoming.peer) 的 \(incoming.count) 个文件")).font(.headline)
