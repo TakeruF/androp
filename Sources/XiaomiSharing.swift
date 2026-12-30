@@ -59,16 +59,18 @@ extension XiaomiProblem {
     @Published private(set) var qr: NSImage?
     @Published private(set) var phase = ""
     @Published private(set) var received = 0
+    @Published private(set) var receiving = false
     @Published private(set) var mode: String?
     @Published private(set) var hasMacBook = false
     @Published private(set) var certificateType: Int?
     @Published private(set) var switching = false
     @Published private(set) var switchError = ""
     var enrolling: Bool { ["start", "scan", "register"].contains(phase) }
+    var busy: Bool { receiving || switching || !sending.isEmpty }
     private var lastOffer: String?
 
     func configure(_ value: Bool) {
-        guard !switching, sending.isEmpty, value != enabled else { return }
+        guard !busy, phase != "register", value != enabled else { return }
         enabled = value
         defaults.set(value, forKey: Self.optIn)
         if value {
@@ -79,11 +81,18 @@ extension XiaomiProblem {
         }
     }
 
-    func stop(erase: Bool) {
+    private func beginTransition() {
         generation = UUID()
         discovery?.cancel()
         discovery = nil
+        switching = true
         devices = []
+        switchError = ""
+    }
+
+    func stop(erase: Bool) {
+        guard !busy, phase != "register" else { return }
+        beginTransition()
         status = ""
         qr = nil
         phase = ""
@@ -91,33 +100,44 @@ extension XiaomiProblem {
         mode = nil
         hasMacBook = false
         certificateType = nil
-        switchError = ""
-        do {
-            try service.stop(erase: erase)
-            allowsPublicDiscovery = !enabled || erase
+        lastOffer = nil
+        let helper = service
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { try helper.stop(erase: erase) }.value
+                allowsPublicDiscovery = !enabled || erase
+            } catch {
+                status = L("Could not remove the local identity.", "未能删除本机登录信息。")
+            }
+            switching = false
+            // A cancelled scan restores the previous profile only after the old
+            // child has exited. Never race its shutdown with a new snapshot.
+            if enabled && !erase { refresh() }
         }
-        catch { status = L("Could not remove the local identity.", "未能删除本机登录信息。") }
     }
 
     func login() {
-        do { try service.login(); phase = "start"; refresh() }
-        catch { status = XiaomiProblem.unavailable.message }
+        guard enabled, !busy, !enrolling else { return }
+        beginTransition()
+        let helper = service
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { try helper.login() }.value
+                phase = "start"
+            } catch { status = XiaomiProblem.unavailable.message }
+            switching = false
+            refresh()
+        }
     }
 
     func cancelScan() {
         // Cancelling a second QR must never delete the existing device profiles.
         stop(erase: false)
-        refresh()
     }
 
     func changeIdentity() {
-        guard let mode, !switching, !enrolling, sending.isEmpty else { return }
-        generation = UUID()
-        discovery?.cancel()
-        discovery = nil
-        switching = true
-        devices = []
-        switchError = ""
+        guard let mode, !busy, !enrolling else { return }
+        beginTransition()
         let helper = service
         let apply = !hasMacBook
         Task {
@@ -145,9 +165,9 @@ extension XiaomiProblem {
             }
             let result = await withTaskCancellationHandler { await request.value } onCancel: { request.cancel() }
             guard self.generation == generation else { return }
-            discovery = nil
             switch result {
             case .success(let snapshot):
+                receiving = snapshot.receiving == true || snapshot.offer != nil
                 devices = (try? snapshot.recipients()) ?? []
                 received = snapshot.received ?? 0
                 mode = snapshot.mode
@@ -172,17 +192,26 @@ extension XiaomiProblem {
                 case "broken", "registrationFailed": status = L("Unable to use this device identity. Sign out and retry.", "设备身份注册或加载失败，请退出登录后重新扫码。")
                 default: status = XiaomiProblem.signIn.message
                 }
-                if let offer = snapshot.offer, lastOffer != offer.id { confirm(offer) }
-            case .failure:
+                if let offer = snapshot.offer, lastOffer != offer.id {
+                    // Keep the poll occupied and the controls locked until the
+                    // decision returns and a fresh snapshot confirms completion.
+                    await confirm(offer)
+                    discovery = nil
+                    refresh()
+                    return
+                }
+            case .failure(let error):
+                if error as? XiaomiProblem == .unavailable { receiving = false }
                 devices = []
                 qr = nil
                 phase = ""
                 status = XiaomiProblem.unavailable.message
             }
+            discovery = nil
         }
     }
 
-    private func confirm(_ offer: XiaomiSnapshot.Offer) {
+    private func confirm(_ offer: XiaomiSnapshot.Offer) async {
         lastOffer = offer.id
         let alert = NSAlert()
         alert.messageText = L("Receive in Downloads?", "接收到「下载」文件夹？")
@@ -196,16 +225,19 @@ extension XiaomiProblem {
         RunLoop.main.add(timer, forMode: .modalPanel)
         let yes = alert.runModal() == .alertSecondButtonReturn
         timer.invalidate()
-        try? service.decide(offer.id, accept: yes)
+        let helper = service
+        try? await Task.detached(priority: .userInitiated) {
+            try helper.decide(offer.id, accept: yes)
+        }.value
     }
 
     func owns(_ id: String) -> Bool { sending[id] != nil }
 
     func cancel(_ id: String) { sending[id]?.cancel() }
 
-    func send(_ id: String, peer: Peer, files: [URL], update: @escaping @MainActor ([String: Any]) -> Void) {
+    func send(_ id: String, peer: Peer, files: [URL], update: @escaping @MainActor ([String: Any], [URL]?) -> Void) {
         guard enabled, let target = devices.first(where: { $0.peerID == peer.id }) else {
-            update(["id": id, "state": "failed", "detail": XiaomiProblem.offline.message])
+            update(["id": id, "state": "failed", "detail": XiaomiProblem.offline.message], files)
             return
         }
         let service = self.service
@@ -235,28 +267,41 @@ extension XiaomiProblem {
                 ids = try await withTaskCancellationHandler { try await request.value } onCancel: { request.cancel() }
                 let batch = ids
                 var last: XiaomiProgress?
+                var requestedCancel = false
                 while true {
-                    try Task.checkCancellation()
-                    let progress = try await Task.detached(priority: .utility) { try service.progress(batch) }.value
+                    let cancel = Task.isCancelled && !requestedCancel
+                    let progress = try await Task.detached(priority: .utility) {
+                        try service.progress(batch, cancelling: cancel)
+                    }.value
+                    requestedCancel = requestedCancel || cancel
                     if progress != last {
+                        let retry = progress.retryIndices.map { files[$0] }
+                        var detail = progress.state == "failed" ? XiaomiProblem.failed.message : ""
+                        if progress.deliveredCount > 0 && progress.state != "complete" {
+                            detail = L("Sent \(progress.deliveredCount) of \(files.count).", "已发送 \(progress.deliveredCount)/\(files.count) 个文件。")
+                            if !retry.isEmpty && progress.state != "cancelled" {
+                                detail += L(" Retry only unsent files.", "仅重试未发送的文件。")
+                            }
+                        }
                         update(["id": id, "state": progress.state, "completed": progress.completed, "total": progress.total,
-                                "detail": progress.state == "failed" ? XiaomiProblem.failed.message : ""])
+                                "detail": detail], progress.terminal ? retry : nil)
                         last = progress
                     }
-                    if ["complete", "failed", "cancelled", "declined"].contains(progress.state) { return }
-                    try await Task.sleep(for: .milliseconds(650))
+                    if progress.terminal { return }
+                    // After cancellation the parent is permanently cancelled.
+                    // Continue pacing polls until any pending receipt arrives.
+                    if requestedCancel {
+                        try await Task.detached { try await Task.sleep(nanoseconds: 650_000_000) }.value
+                    } else {
+                        try? await Task.sleep(nanoseconds: 650_000_000)
+                    }
                 }
             } catch is CancellationError {
-                let batch = ids
-                let ok: Bool
-                do {
-                    try await Task.detached(priority: .userInitiated) { try service.cancel(batch) }.value
-                    ok = true
-                } catch { ok = false }
-                update(["id": id, "state": ok ? "cancelled" : "failed", "detail": ok ? "" : XiaomiProblem.uncertain.message])
+                // Only staging or preflight can be cancelled before submission.
+                update(["id": id, "state": "cancelled"], [])
             } catch {
-                let issue: XiaomiProblem = error as? XiaomiProblem ?? .uncertain
-                update(["id": id, "state": "failed", "detail": issue.message])
+                let issue = ids.isEmpty ? (error as? XiaomiProblem ?? .invalidFile) : .uncertain
+                update(["id": id, "state": "failed", "detail": issue.message], issue == .uncertain ? [] : files)
             }
         }
     }
@@ -265,10 +310,11 @@ extension XiaomiProblem {
 struct XiaomiSharingSettings: View {
     @ObservedObject var sharing: XiaomiSharing
     let busy: Bool
+    private var blocked: Bool { busy || sharing.busy }
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Toggle(L("Xiaomi account devices", "小米同账号设备"), isOn: Binding(get: { sharing.enabled }, set: { sharing.configure($0) }))
-                .disabled(busy || sharing.switching || sharing.phase == "register")
+                .disabled(blocked || sharing.phase == "register")
             if sharing.enabled {
                 Text(L("Mac mini · LAN only · Confirm downloads individually", "Mac mini · 仅限局域网 · 接收前确认，保存到「下载」"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -280,7 +326,7 @@ struct XiaomiSharingSettings: View {
                             Spacer()
                             let label = !sharing.hasMacBook ? L("Request MacBook certificate…", "申请 MacBook 证书…") :
                                 (mode == "macbook" ? L("Switch to tablet", "切回平板模式") : L("Switch to MacBook", "切换到 MacBook"))
-                            Button(label) { sharing.changeIdentity() }.disabled(busy || sharing.switching)
+                            Button(label) { sharing.changeIdentity() }.disabled(blocked)
                         }
                     }
                     if !sharing.hasMacBook {
@@ -295,19 +341,21 @@ struct XiaomiSharingSettings: View {
                 }
                 if sharing.received > 0 {
                     Button(L("Show Downloads · \(sharing.received) received this session", "打开下载 · 本次已接收 \(sharing.received) 个文件")) {
-                        NSWorkspace.shared.open(URL.downloadsDirectory)
+                        NSWorkspace.shared.open(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0])
                     }.buttonStyle(.link)
                 }
-                Text(sharing.switching ? L("Switching…", "正在切换…") : sharing.status).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Text(sharing.receiving ? L("Receiving files…", "正在接收文件…") :
+                    sharing.switching ? L("Please wait…", "请稍候…") : sharing.status)
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     if sharing.enrolling {
                         Button(L("Cancel scan", "取消扫码")) { sharing.cancelScan() }
-                            .disabled(sharing.phase == "register" || busy)
+                            .disabled(sharing.phase == "register" || blocked)
                     } else if sharing.mode != nil || ["broken", "registrationFailed"].contains(sharing.phase) {
                         Button(L("Sign out on this Mac", "退出本机登录")) { sharing.stop(erase: true) }
-                            .disabled(busy || sharing.switching)
+                            .disabled(blocked)
                     } else {
-                        Button(L("Sign in with Xiaomi", "小米账号扫码登录")) { sharing.login() }.disabled(busy)
+                        Button(L("Sign in with Xiaomi", "小米账号扫码登录")) { sharing.login() }.disabled(blocked)
                     }
                     Button(L("Refresh", "刷新")) { sharing.refresh() }
                 }

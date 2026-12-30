@@ -47,6 +47,9 @@ emit('services_list.rs','pub fn services() -> Vec<interconnect_core::sdk::Busine
 adapter=vendor(base+'channel_adapter.rs').replace('medium_policy: MediumPolicy::Any','medium_policy: MediumPolicy::WlanOnly').replace('trust_policy: TrustPolicy::Authenticated','trust_policy: TrustPolicy::SameAccount')
 guard='if ctx.direction == interconnect_core::sdk::ChannelDirection::Outbound {'
 assert adapter.count(guard)==1
+receive='super::channel_socket::serve_mishare_stream('
+assert adapter.count(receive)==1
+adapter=adapter.replace(receive, 'let _incoming = crate::network::InboundStream::begin();\n        '+receive)
 emit(base+'channel_adapter.rs',adapter.replace(guard,'''anyhow::ensure!(ctx.medium == interconnect_core::sdk::MediumKind::Wlan &&
             ctx.trust == interconnect_core::sdk::AuthenticatedTrust::SameAccount &&
             ctx.authenticated_account.is_some(), "Expected authenticated same-account WLAN");

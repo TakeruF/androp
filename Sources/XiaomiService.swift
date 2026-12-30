@@ -13,7 +13,7 @@ nonisolated final class XiaomiService: @unchecked Sendable {
 
     init(executable: URL? = nil, directory: URL? = nil) {
         self.executable = executable ?? Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/anDropMi")
-        self.directory = directory ?? URL.applicationSupportDirectory.appendingPathComponent("anDrop/Mi")
+        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("anDrop/Mi")
     }
 
     func snapshot() throws -> XiaomiSnapshot { try call("service.snapshot") }
@@ -36,7 +36,6 @@ nonisolated final class XiaomiService: @unchecked Sendable {
         let ok: Bool
         let result: T?
     }
-    private struct Cancellation: Decodable { let cancelled: Bool }
 
     func submit(_ target: XiaomiDevice, files: [URL]) throws -> [String] {
         guard !files.isEmpty, files.allSatisfy({ url in
@@ -56,18 +55,12 @@ nonisolated final class XiaomiService: @unchecked Sendable {
         return reply.transfer_ids
     }
 
-    func progress(_ ids: [String]) throws -> XiaomiProgress {
-        let rows: [XiaomiProgress.Row] = try call("mishare.transfers", ["ids": ids])
+    func progress(_ ids: [String], cancelling: Bool = false) throws -> XiaomiProgress {
+        // A cancellation is a request, never a result. Read back every file's
+        // actual state, including any that finished since the previous poll.
+        let method = cancelling ? "mishare.cancel_pending" : "mishare.transfers"
+        let rows: [XiaomiProgress.Row] = try call(method, ["ids": ids])
         return try XiaomiProgress.read(rows, for: ids)
-    }
-
-    func cancel(_ ids: [String]) throws {
-        var complete = true
-        for id in ids {
-            let result: Cancellation? = try? call("mishare.cancel_transfer", ["transfer_id": id])
-            if result?.cancelled != true { complete = false }
-        }
-        if !complete { throw XiaomiProblem.uncertain }
     }
 
     private func call<T: Decodable>(_ method: String, _ params: [String: Any] = [:]) throws -> T {
@@ -90,7 +83,7 @@ nonisolated final class XiaomiService: @unchecked Sendable {
             if child?.isRunning != true {
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = [directory.path, URL.downloadsDirectory.path]
+                process.arguments = [directory.path, FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0].path]
                 let up = Pipe(), down = Pipe()
                 process.standardInput = up
                 process.standardOutput = down

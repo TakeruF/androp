@@ -142,7 +142,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     var outgoingTransfers: [Transfer] { outgoing.compactMap { item in transfers.first { $0.id == item.id } } }
     var outgoingActive: Bool { outgoingTransfers.contains(where: \.active) }
     var outgoingComplete: Bool { !outgoing.isEmpty && outgoingTransfers.count == outgoing.count && outgoingTransfers.allSatisfy { $0.state == "complete" } }
-    func canRetry(_ transfer: Transfer) -> Bool { ["failed", "declined"].contains(transfer.state) }
+    func canRetry(_ transfer: Transfer) -> Bool {
+        ["failed", "declined"].contains(transfer.state)
+            && outgoing.first(where: { $0.id == transfer.id })?.retryFiles?.isEmpty != true
+    }
     func outgoingTransfer(for peer: Peer) -> Transfer? { outgoing.first { $0.peer.id == peer.id }.flatMap { item in transfers.first { $0.id == item.id } } }
     var recipientFiles: [URL] { outgoing.first?.files ?? selectedFiles }
     var visiblePeers: [Peer] {
@@ -228,7 +231,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         return name.isEmpty ? "Mac" : name
     }
-    var busy: Bool { authorizingPhotosImport || pendingPhotosImports > 0 || transfers.contains(where: \.active) }
+    var busy: Bool { xiaomi.receiving || authorizingPhotosImport || pendingPhotosImports > 0 || transfers.contains(where: \.active) }
     var activePhotosImports: [Transfer] { transfers.filter { $0.photosImport?.active == true } }
     var byteFormat: ByteCountFormatter { let f = ByteCountFormatter(); f.countStyle = .file; return f }
 
@@ -837,7 +840,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             }
         }
     }
-    private func updateTransfer(_ obj: [String: Any]) {
+    private func updateTransfer(_ obj: [String: Any], attemptedFiles: [URL]? = nil) {
         guard let id = obj["id"] as? String else { return }
         let index: Int
         if let found = transfers.firstIndex(where: { $0.id == id }) { index = found }
@@ -863,7 +866,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         // UI-generated failures (including engine restarts) follow the same log path.
         diagnostics.record(["event": "transfer", "id": t.id, "direction": t.direction, "state": t.state])
         let filenames: [String]
-        if t.direction == "send", let item = outgoing.first(where: { $0.id == t.id }) { filenames = item.files.map(\.lastPathComponent) }
+        if t.direction == "send", let item = outgoing.first(where: { $0.id == t.id }) { filenames = (attemptedFiles ?? item.files).map(\.lastPathComponent) }
         else if !t.paths.isEmpty { filenames = t.paths.map { URL(fileURLWithPath: $0).lastPathComponent } }
         else { filenames = [t.name].filter { ![L("Files", "文件"), "Files", "文件"].contains($0) } }
         let apps = diagnostics.needsAppSnapshot(id: t.id, state: t.state) ? NSWorkspace.shared.runningApplications
@@ -1082,13 +1085,23 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         var label = [peerTitle(peer), peer.deviceLabel(chinese: appLanguage() == "zh")].filter { !$0.isEmpty }.joined(separator: " · ")
         if peerIsAmbiguous(peer) { label += " · " + peer.distinguishingCode(among: visiblePeers) }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let item = OutgoingPresentation(id: id, peer: peer, files: files, preserveOriginals: preserveOriginals)
-        if let previousID, let index = outgoing.firstIndex(where: { $0.id == previousID }) { outgoing[index] = item }
-        else { outgoing.append(item) }
-        transfers.insert(Transfer(id: id, direction: "send", peer: label, state: "preparing", name: files[0].lastPathComponent, count: files.count, deviceKind: peer.kind.rawValue, deviceBrand: peer.brand), at: 0)
+        var item = OutgoingPresentation(id: id, peer: peer, files: files, preserveOriginals: preserveOriginals)
+        if let previousID, let index = outgoing.firstIndex(where: { $0.id == previousID }) {
+            item.retryFiles = outgoing[index].retryFiles
+            guard item.retryFiles?.isEmpty != true else { return }
+            outgoing[index] = item
+        } else { outgoing.append(item) }
+        let attempt = item.retryFiles ?? files
+        transfers.insert(Transfer(id: id, direction: "send", peer: label, state: "preparing", name: attempt[0].lastPathComponent, count: attempt.count, deviceKind: peer.kind.rawValue, deviceBrand: peer.brand), at: 0)
         error = ""
         if peer.id.hasPrefix("mi-account:") {
-            xiaomi.send(id, peer: peer, files: files) { [weak self] in self?.updateTransfer($0) }
+            xiaomi.send(id, peer: peer, files: attempt) { [weak self] event, retry in
+                guard let self else { return }
+                if let retry, let index = outgoing.firstIndex(where: { $0.id == id }) {
+                    outgoing[index].retryFiles = retry
+                }
+                updateTransfer(event, attemptedFiles: attempt)
+            }
             return
         }
         let bookmarks: [String]
@@ -1756,7 +1769,7 @@ private struct RecipientTile: View {
                 if transfer.active {
                     Button(L("Cancel", "取消")) { model.cancel(transfer) }.font(.caption).buttonStyle(.plain)
                 }
-                if !transfer.detail.isEmpty, model.canRetry(transfer) {
+                if !transfer.detail.isEmpty, model.canRetry(transfer) || (peer.id.hasPrefix("mi-account:") && !transfer.active) {
                     Text(transfer.detail).font(.system(size: 10)).foregroundStyle(.secondary)
                         .lineLimit(3).multilineTextAlignment(.center).help(transfer.detail)
                 }

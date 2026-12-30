@@ -92,12 +92,12 @@ async fn enroll(dir: &Path, login: &Mutex<Login>, mode: DeviceMode) -> Result<()
     };
     let (_tx, rx) = tokio::sync::watch::channel(false);
     let result = qr_login::poll_qr_until_done(&session, &device_id, rx).await?;
+    let qr_login::QrPollOutcome::Authenticated(c) = result else {
+        anyhow::bail!("expired")
+    };
     *login.lock().unwrap() = Login {
         phase: "register",
         qr: None,
-    };
-    let qr_login::QrPollOutcome::Authenticated(c) = result else {
-        anyhow::bail!("expired")
     };
     if mode == MAC && c.user_id != fs::read_to_string(dir.join("account"))? {
         login.lock().unwrap().phase = "wrongAccount";

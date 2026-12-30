@@ -4,9 +4,31 @@ use host::device_profile::{DeviceMode, TransferPreferences};
 use interconnect_core::driver_api::{BleDriver, BoxFuture};
 use interconnect_driver_macos::{ble::MacosBleDriver, network};
 use services::file_transfer::{
-    channel_adapter, confirmation::ConfirmationReply, FileTransferEngine,
+    channel_adapter, confirmation::ConfirmationReply, engine::TransferPhase, FileTransferEngine,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+
+// The helper runs one profile at a time. A file stream outlives the confirmation
+// reply and can span gaps between individual files' progress records.
+static INBOUND_STREAMS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) struct InboundStream;
+
+impl InboundStream {
+    pub(crate) fn begin() -> Self {
+        INBOUND_STREAMS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+    fn active() -> bool {
+        INBOUND_STREAMS.load(Ordering::Acquire) != 0
+    }
+}
+impl Drop for InboundStream {
+    fn drop(&mut self) {
+        INBOUND_STREAMS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub fn hardware() -> HardwareDescriptor {
     HardwareDescriptor {
@@ -92,7 +114,8 @@ impl Drop for Session {
 }
 impl Session {
     pub fn idle(&self) -> bool {
-        self.offer.lock().unwrap().is_none()
+        !InboundStream::active()
+            && self.offer.lock().unwrap().is_none()
             && self
                 .files
                 .list_transfers()
@@ -240,6 +263,7 @@ impl Session {
         if let Some(o) = offer.as_ref() {
             v["offer"] = o.info.clone();
         }
+        v["receiving"] = json!(offer.is_some() || InboundStream::active());
     }
     pub fn request(&mut self, method: &str, p: &Value) -> Result<Value> {
         match method {
@@ -252,12 +276,27 @@ impl Session {
                     .reply
                     .decide(p["accept"] == true)))
             }
-            "mishare.transfers" => {
+            "mishare.transfers" | "mishare.cancel_pending" => {
                 let ids = p["ids"].as_array().context("missing transfer IDs")?;
+                if method == "mishare.cancel_pending" {
+                    // Cancel queued files first. A late click must not replace an
+                    // existing result, or interrupt the final delivery receipt.
+                    for id in ids.iter().rev() {
+                        let id = id.as_str().context("id")?;
+                        let Some(row) = self.files.get_progress(id) else { continue };
+                        if row.is_inbound != Some(false) || row.phase.is_terminal()
+                            || row.phase == TransferPhase::AwaitingConfirmation
+                            || row.transferred_bytes >= row.total_bytes
+                        {
+                            continue;
+                        }
+                        self.files.request_cancel(id);
+                    }
+                }
                 let rows: Vec<_> = ids
                     .iter()
                     .filter_map(|id| self.files.get_progress(id.as_str()?))
-                    .filter(|r| r.is_inbound != Some(true))
+                    .filter(|r| r.is_inbound == Some(false))
                     .map(|r| {
                         json!({"transfer_id":r.transfer_id,"is_complete":r.is_complete,
                         "phase":r.phase,"failed":r.failed,"rejected":r.rejected,
@@ -265,11 +304,6 @@ impl Session {
                     })
                     .collect();
                 Ok(json!(rows))
-            }
-            "mishare.cancel_transfer" => {
-                self.files
-                    .request_cancel(p["transfer_id"].as_str().context("id")?);
-                Ok(json!({"cancelled":true}))
             }
             "mishare.send" => {
                 let s = self.engine.snapshot();
@@ -291,10 +325,18 @@ impl Session {
                 let routes = self.engine.routing_handle().context("offline")?;
                 let mut jobs = vec![];
                 let mut ids = vec![];
+                // Keep worker-owned links to the host's private snapshots. An
+                // SDK cancellation can become terminal before the sender exits.
+                let stage = tempfile::tempdir()?;
                 for path in p["paths"].as_array().context("files")? {
                     let path = PathBuf::from(path.as_str().context("file")?);
                     ensure!(path.symlink_metadata()?.is_file());
                     let id = Uuid::new_v4().to_string();
+                    let folder = stage.path().join(&id);
+                    fs::create_dir(&folder)?;
+                    let snapshot = folder.join(path.file_name().context("file name")?);
+                    fs::hard_link(&path, &snapshot)?;
+                    let path = snapshot;
                     let meta = FileTransferEngine::prepare_outbound_meta(&path, id.clone())?;
                     ensure!(meta.file_size > 0);
                     jobs.push((path, meta));
@@ -311,16 +353,31 @@ impl Session {
                     );
                 }
                 let target = self.mode.mishare().target;
-                std::thread::spawn(move || {
+                std::thread::Builder::new().spawn(move || {
+                    let _stage = stage;
                     for (path, m) in jobs {
                         let id = m.transfer_id.clone();
-                        if let Err(_) =
-                            files.send_file_via_native_wlan(&routes, peer, &path, m, NAME, target)
-                        {
+                        if files.is_cancelled(&id) {
+                            continue;
+                        }
+                        let result = files.send_file_via_native_wlan(&routes, peer, &path, m, NAME, target);
+                        let Some(row) = files.get_progress(&id) else { continue };
+                        if row.phase.is_terminal() {
+                            continue;
+                        }
+                        // Once the phone was asked, losing the acknowledgement
+                        // is not evidence that the file was never delivered.
+                        if result.is_err() && row.phase == TransferPhase::Connecting {
                             files.mark_failed(&id, "Transfer failed");
+                        } else {
+                            files.mark_outcome_unknown(&id, "Delivery not confirmed");
                         }
                     }
-                });
+                }).inspect_err(|_| {
+                    for id in &ids {
+                        self.files.mark_failed(id, "Could not start sender");
+                    }
+                })?;
                 Ok(json!({"status":"accepted","transfer_ids":ids}))
             }
             _ => anyhow::bail!("unknown operation"),

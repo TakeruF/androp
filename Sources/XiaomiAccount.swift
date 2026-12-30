@@ -42,6 +42,7 @@ nonisolated struct XiaomiSnapshot: Decodable {
     let certificate_type: Int?
     let offer: Offer?
     let received: Int?
+    let receiving: Bool?
 
     func recipients() throws -> [XiaomiDevice] {
         guard logged_in else { throw XiaomiProblem.signIn }
@@ -65,6 +66,10 @@ nonisolated struct XiaomiBatch: Decodable, Sendable {
 nonisolated struct XiaomiProgress: Equatable, Sendable {
     let state: String
     let completed, total: Int64
+    // Indices in submit order. SDK progress rows may arrive in any order.
+    var retryIndices: [Int] = []
+    var deliveredCount: Int = 0
+    var terminal: Bool { ["complete", "failed", "cancelled", "declined"].contains(state) }
 
     struct Row: Decodable {
         let transfer_id: String
@@ -78,7 +83,7 @@ nonisolated struct XiaomiProgress: Equatable, Sendable {
     static func read(_ rows: [Row], for ids: [String]) throws -> Self {
         let wanted = Set(ids)
         let matches = rows.filter { wanted.contains($0.transfer_id) && $0.is_inbound != true }
-        guard !ids.isEmpty, matches.count == ids.count, Set(matches.map(\.transfer_id)) == wanted
+        guard !ids.isEmpty, wanted.count == ids.count, matches.count == ids.count, Set(matches.map(\.transfer_id)) == wanted
         else { throw XiaomiProblem.uncertain }
         var total: Int64 = 0, done: Int64 = 0
         for row in matches {
@@ -94,12 +99,23 @@ nonisolated struct XiaomiProgress: Equatable, Sendable {
             else if matches.contains(where: { $0.phase == "awaiting_acceptance" }) { state = "waiting" }
             else if matches.contains(where: { $0.phase == "awaiting_confirmation" }) { state = "confirming" }
             else { state = "connecting" }
-        } else if matches.contains(where: { $0.phase == "outcome_unknown" }) { throw XiaomiProblem.uncertain }
+            return Self(state: state, completed: done, total: total)
+        }
+        guard matches.allSatisfy({ row in
+            switch row.phase {
+            case "completed": row.is_complete && !row.failed && row.rejected != true
+            case "failed": row.failed && !row.is_complete
+            case "cancelled": !row.is_complete && row.transferred_bytes < row.total_bytes
+            default: false
+            }
+        }) else { throw XiaomiProblem.uncertain }
+        let failed = Set(matches.filter { $0.phase == "failed" }.map(\.transfer_id))
+        if matches.contains(where: { $0.phase == "cancelled" }) { state = "cancelled" }
+        else if failed.isEmpty { state = "complete" }
         else if matches.contains(where: { $0.rejected == true }) { state = "declined" }
-        else if matches.contains(where: { $0.phase == "cancelled" }) { state = "cancelled" }
-        else if matches.contains(where: { $0.failed || $0.phase == "failed" }) { state = "failed" }
-        else if matches.allSatisfy({ $0.phase == "completed" && $0.is_complete }) { state = "complete" }
-        else { throw XiaomiProblem.uncertain }
-        return Self(state: state, completed: done, total: total)
+        else { state = "failed" }
+        return Self(state: state, completed: done, total: total,
+                    retryIndices: ids.indices.filter { failed.contains(ids[$0]) },
+                    deliveredCount: matches.filter { $0.phase == "completed" }.count)
     }
 }

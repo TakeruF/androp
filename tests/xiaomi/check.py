@@ -36,7 +36,8 @@ def serve():
     path = Path(sys.argv[1])/'sample.txt'
     def reply(method, result, params=None, version=1, drop=False):
         req = json.loads(sys.stdin.readline())
-        if method == "mishare.transfers": params = dict(ids=ids[:2])
+        if method in ("mishare.transfers", "mishare.cancel_pending") and params is None:
+            params = dict(ids=ids[:2])
         assert req == dict(method=method, version=1, params=params or {}), req.get('method')
         if not drop:
             print(json.dumps(dict(ok=True, version=version, result=result)), flush=True)
@@ -45,9 +46,17 @@ def serve():
         reply('service.snapshot', snapshot(**fields))
     if path.parent.name == "test-identity":
         if path.parent.exists():
-            discover(phase="ready")
-            discover(phase="ready", devices=[])
-            discover(phase="broken", logged_in=False, devices=[])
+            if not path.exists():
+                discover(phase="ready")
+                discover(phase="ready", devices=[])
+                discover(phase="broken", logged_in=False, devices=[])
+                discover(phase="ready", mode="pad", certificate_type=4, has_macbook=False)
+                reply("identity.enroll", True)
+                path.touch()
+                discover(phase="scan", mode="pad", certificate_type=4, has_macbook=False)
+                # No more requests accepted until the cancelled scan has stopped.
+                assert sys.stdin.readline() == ''
+                return
             discover(phase="ready", mode="pad", certificate_type=4, has_macbook=False)
             reply("identity.enroll", True)
             discover(phase="scan", mode="pad", certificate_type=4, has_macbook=False)
@@ -56,6 +65,8 @@ def serve():
             discover(phase="ready", mode="pad", certificate_type=4, has_macbook=True)
             reply("identity.select", True, dict(mode="macbook"))
             discover(phase="ready", mode="macbook", certificate_type=14, has_macbook=True)
+            discover(phase="ready", mode="macbook", devices=[], receiving=True, received=1)
+            discover(phase="ready", mode="macbook", receiving=False, received=2)
         else:
             discover(phase="", logged_in=False, devices=[])
             reply("login", True)
@@ -66,6 +77,31 @@ def serve():
     def row(i, phase='completed', **kwargs):
         return dict(dict(transfer_id=ids[i], transferred_bytes=10, total_bytes=10,
                     phase=phase, is_complete=phase=='completed', failed=phase=='failed'), **kwargs)
+    if path.parent.name == "test-send":
+        def submit(*names):
+            discover()
+            req = json.loads(sys.stdin.readline())
+            assert req["method"] == "mishare.send" and req["params"]["target"] == "A"
+            paths = [Path(p) for p in req["params"]["paths"]]
+            assert [p.name for p in paths] == list(names)
+            assert all(p.read_text() == '0123456789' for p in paths)
+            result = dict(status="accepted", transfer_ids=ids[:len(names)])
+            print(json.dumps(dict(ok=True, version=1, result=result)), flush=True)
+        discover(phase="ready")
+        submit("sample.txt", "second.txt")
+        reply("mishare.transfers", [row(1, "failed", transferred_bytes=0), row(0)])
+        submit("second.txt")
+        reply("mishare.transfers", [row(0)], dict(ids=ids[:1]))
+        submit("sample.txt", "second.txt")
+        reply("mishare.transfers", [row(0), row(1, "transferring", transferred_bytes=3)])
+        reply("mishare.cancel_pending", [row(0), row(1, "awaiting_confirmation")])
+        reply("mishare.transfers", [row(1), row(0)])
+        submit("sample.txt", "second.txt")
+        reply("mishare.transfers", [row(0), row(1, "transferring", transferred_bytes=3)])
+        reply("mishare.cancel_pending", [row(0), row(1, "cancelled", transferred_bytes=4)])
+        submit("sample.txt", "second.txt")
+        reply("mishare.transfers", [row(0), row(1, "outcome_unknown")])
+        return
     reply("login", True)
     reply("decide", True, dict(id="test",accept=False))
     reply('service.snapshot', snapshot())
@@ -78,8 +114,7 @@ def serve():
     reply('mishare.transfers', [row(0)])
     reply('mishare.transfers', [row(1), row(0)])
     reply('mishare.transfers', [row(0), row(1,'failed',rejected=True)])
-    for i in ids[:2]:
-        reply('mishare.cancel_transfer', dict(cancelled=True), dict(transfer_id=i))
+    reply('mishare.cancel_pending', [row(0), row(1, 'cancelled')])  # All bytes sent, no receipt.
     reply('service.snapshot', snapshot(), version=2)
     discover()
     reply('mishare.send', {}, dict(target='B', paths=[str(path)]), drop=True)
