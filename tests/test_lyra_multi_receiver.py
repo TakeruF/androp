@@ -228,7 +228,8 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                          {'first.txt': b'abc', 'empty.bin': b''})
 
     async def test_listener_reports_real_batch_after_lost_reply(self):
-        engine = SimpleNamespace(lyra_name='Mac', trusted_only=False, destination=str(self.folder),
+        engine = SimpleNamespace(lyra_name='Mac', lyra_ident=b'abcd', trusted_only=False,
+                                 destination=str(self.folder),
                                  busy=False, lyra_listener=asyncio.current_task(), session=None,
                                  read_state=Mock(), approve_receive=AsyncMock(return_value=True),
                                  update=Mock(), complete_received_files=Mock(), reset=AsyncMock())
