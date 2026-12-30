@@ -25,8 +25,8 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     def test_mac_advertisement_keeps_guest_wlan_fields(self):
         name = '测试 Mac'.encode()
         txt = advertisement(bytes.fromhex('1234abcd'), 5000, name)
-        # NetBus type 14 selects the Mac icon. Keep the 1.4.0 guest layout.
-        data = bytes.fromhex('0000 0e 1234abcd 010180 02') + bytes([len(name)]) + name
+        # Keep the NetBus type used by the working 1.4.0 guest layout.
+        data = bytes.fromhex('0000 15 1234abcd 010180 02') + bytes([len(name)]) + name
         data += bytes.fromhex('0a03011388')
         row = b'AppData=' + base64.b64encode(data)
         self.assertEqual(txt, bytes([len(row)]) + row + b'\x0eMediumType=128\x04CH=0')
@@ -59,7 +59,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
                         await phone.open_service('local.test', bytes(32), lambda _: None)
                     await requests.put(phone.logical(3, 4, message((1, 0))))
                 sync, = sync_replies
-                self.assertEqual(fields(sync[2]), {2: b'1234ABCD', 5: 14, 6: b'Lab'})
+                self.assertEqual(fields(sync[2]), {2: b'1234ABCD', 5: 21, 6: b'Lab'})
                 self.assertEqual(sync[3], 128)
                 self.assertEqual(stages[-1], 'express')
 
@@ -162,6 +162,40 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
             engine.trusted_only = True
             engine.decisions['rx'].set_result(True)
             self.assertFalse(await decision)
+
+    async def test_listener_reuses_guest_id_only_within_one_engine(self):
+        import ipaddress
+        from unittest.mock import MagicMock, call
+        from engine import Engine
+        from lyra_listen import listen
+        from network_routes import LANAddress
+
+        link = LANAddress('en0', '192.168.0.3', ipaddress.ip_network('192.168.0.0/24'))
+        with patch('engine.secrets') as random:
+            random.token_bytes.side_effect = [b'abcd', b'efgh']
+            first, second = Engine(), Engine()
+            self.assertEqual(random.token_bytes.call_args_list, [call(4), call(4)])
+
+        sock = MagicMock()
+        sock.__enter__.return_value.getsockname.side_effect = [
+            (link.address, port) for port in (5000, 6000, 7000)]
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('lyra_listen.interfaces', return_value=[link]),
+              patch('lyra_listen.lan_socket', return_value=sock),
+              patch('lyra_listen.announce') as announce,
+              patch.object(asyncio.get_running_loop(), 'sock_recvfrom',
+                           side_effect=asyncio.CancelledError)):
+            for engine in (first, first, second):
+                engine.destination = folder
+                engine.lyra_name = 'Mac'
+                engine.lyra_listener = asyncio.current_task()
+                with self.assertRaises(asyncio.CancelledError):
+                    await listen(engine, lambda *a, **kw: None, None)
+        self.assertEqual(announce.call_args_list, [
+            call(link, b'abcd', 5000, b'Mac'),
+            call(link, b'abcd', 6000, b'Mac'),
+            call(link, b'efgh', 7000, b'Mac'),
+        ])
 
     async def test_scope_change_withdraws_advertisement(self):
         from engine import Engine

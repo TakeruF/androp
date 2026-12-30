@@ -7,7 +7,7 @@ No cloud, saved peer credentials, or USB transport. One transfer at a time.
 from ble_trace import BLETrace
 import lyra_discovery
 import lyra_routes
-import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
+import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, sys, tempfile, time, uuid, zipfile
 from pathlib import Path
 from peer_metadata import parse_peer_metadata, peer_identifier
 from file_types import offer_mime_type
@@ -267,6 +267,10 @@ class Engine:
         self.lyra_task=None
         self.lyra_listener=None
         self.lyra_name=None
+        # Keep one Bonjour instance identity for the lifetime of the engine.
+        # Reusing it lets phones replace a changed port instead of retaining
+        # an old same-name Mac as a second device.
+        self.lyra_ident=secrets.token_bytes(4)
         self.lyra_peers={}
         self.lyra_successes=lyra_routes.RecentSuccesses()
         self.scanner=None;self.scan_token=None;self.devices={};self.peers={};self.decisions={};self.scan_enabled=True;self.discovering=False;self.jobs=set()

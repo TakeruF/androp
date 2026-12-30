@@ -7,7 +7,6 @@ import ctypes
 import shutil
 import ipaddress
 from pathlib import Path
-import secrets
 import socket
 import tempfile
 import uuid
@@ -167,7 +166,7 @@ async def listen(engine, emit, t):
         if not link or not enabled():
             await asyncio.sleep(8)
             return
-        ident = secrets.token_bytes(4)
+        ident = engine.lyra_ident
         with lan_socket(link.address, socket.SOCK_DGRAM) as sock:
             with announce(link, ident, sock.getsockname()[1], label):
                 emit('diagnostic', detail='lyra_listening')

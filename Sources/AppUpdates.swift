@@ -248,12 +248,12 @@ struct UpdateSettingsView: View {
         }
         Divider()
         settingSwitch(L("Check for updates automatically", "自动检查更新"), isOn: Binding(
-            get: { updates.automaticallyChecks }, set: updates.setAutomaticallyChecks
+            get: { updates.automaticallyChecks }, set: { updates.setAutomaticallyChecks($0) }
         ))
         .help(L("Get notified when a new version is available.", "有新版本时会通过通知提醒你。"))
         Divider()
         settingSwitch(L("Install updates automatically", "自动安装更新"), isOn: Binding(
-            get: { updates.automaticallyDownloads }, set: updates.setAutomaticallyDownloads
+            get: { updates.automaticallyDownloads }, set: { updates.setAutomaticallyDownloads($0) }
         ))
         .disabled(!updates.automaticallyChecks)
         .help(L("Verified updates install when no transfer is running. You’ll get a notification when anDrop updates.",

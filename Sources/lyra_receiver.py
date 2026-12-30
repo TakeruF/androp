@@ -20,8 +20,8 @@ from lyra_session import Agreement, EVERYONE, Session, require
 
 MAX_BUSINESS = 1024**2
 MAX_FILES = 256
-# Xiaomi NetBus device type for the Mac receiving a share, in both Bonjour and sync.
-MACBOOK_TYPE = 14
+# Xiaomi NetBus device type used by the working 1.4.0 receiver path.
+MACBOOK_TYPE = 21
 
 
 class Receiver(Session):
