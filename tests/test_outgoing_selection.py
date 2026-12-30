@@ -84,7 +84,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             sources = ['AppUpdates.swift', 'FileAccess.swift', 'FinderReveal.swift', 'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
-                       'PhotosImporter.swift']
+                       'PhotosImporter.swift', 'XiaomiAccount.swift', 'XiaomiService.swift', 'XiaomiSharing.swift']
             compiled = subprocess.run([
                 'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor',
                 '-module-cache-path', str(stage / 'module-cache'),

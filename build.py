@@ -152,7 +152,6 @@ else:
  run('xcrun','actool','--compile',APP/'Contents/Resources','--platform','macosx','--minimum-deployment-target',MIN_OS,'--app-icon','AppIconPaperplane','--output-partial-info-plist',APP.parent/'IconInfo.plist',assets)
 shutil.copyfile(APP/'Contents/Resources/Assets.car',ext/'Contents/Resources/Assets.car')
 
-run(sys.executable, ROOT/'scripts/check-runtime.py', APP, '--minimum', MIN_OS, '--arch', platform.machine())
 run('xattr','-cr',APP)
 entitlements=APP.parent/'share-entitlements.plist';entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.files.user-selected.read-only':True}))
 host_entitlements=APP.parent/'host-entitlements.plist'
@@ -181,6 +180,7 @@ if XIAOMI_DEV:
  sign(helper,inherit_entitlements)
  shutil.copyfile(ROOT/'build/mi-upstream/LICENSE',APP/'Contents/Resources/Mi-AGPL.txt')
  shutil.copyfile(ROOT/'docs/xiaomi-account.md',APP/'Contents/Resources/Mi-Notice.md')
+run(sys.executable, ROOT/'scripts/check-runtime.py', APP, '--minimum', MIN_OS, '--arch', platform.machine())
 sign(ext,entitlements)
 sign(APP/'Contents/MacOS/anDropLivePhoto',inherit_entitlements)
 # Sign leaves before containing framework/app bundles, preserving Sparkle helpers' entitlements.
