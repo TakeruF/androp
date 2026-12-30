@@ -351,6 +351,8 @@ class PhoneLink:
     def report(self, code, error):
         reason = str(error) if isinstance(error, ProtocolError) else ''
         phase = self.open_phase if self.phase == 'link_open' else self.phase
+        if code == 'xiaomi_link_closed' and self.main.diagnostic_phase:
+            phase = self.main.diagnostic_phase
         self.describe()
         self.links.emit('diagnostic', detail=code, phase=phase, error_type=type(error).__name__,
                         reason=reason if reason.isidentifier() and len(reason) <= 40 else '')

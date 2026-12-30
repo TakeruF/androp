@@ -507,7 +507,7 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
                     await end.serve()
             await self.until(lambda: not self.engine.phone_links.links)
         [closed] = [e for e in self.events if e['detail'] == 'xiaomi_link_closed']
-        self.assertEqual((closed['phase'], closed['reason']), ('link_proof', 'other_account'))
+        self.assertEqual((closed['phase'], closed['reason']), ('proof_account', 'other_account'))
         after, _ = self.engine.phone_links.retry[self.phone.short_id]
         self.assertGreater(after - time.monotonic(), 500)
 
@@ -548,6 +548,44 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: not self.engine.phone_links.links)
         self.assertNotIn('xiaomi_link_mismatch', self.codes())
         self.assertNotIn('xiaomi_link_ready', self.codes())
+
+    async def test_link_failure_records_setup_stage_without_packet_values(self):
+        for registry in (False, True):
+            with self.subTest(registry=registry):
+                end, link, candidate = await self.connect(wait=False)
+                original = link.main.wire._read
+
+                async def read(kind):
+                    if kind == 2 and not registry:
+                        return kind, b'\xff'
+                    return await original(kind)
+
+                with (patch.object(link.main.wire, '_read', read),
+                      patch.object(link.main, 'service', side_effect=ValueError('private fixture'))):
+                    phone = asyncio.create_task(end.serve())
+                    try:
+                        await self.until(lambda: not self.engine.phone_links.links)
+                    finally:
+                        phone.cancel()
+                        await asyncio.gather(phone, return_exceptions=True)
+                self.assertIsNone(self.engine.phone_links.shown(candidate))
+                [closed] = [e for e in self.events if e['detail'] == 'xiaomi_link_closed']
+                self.assertEqual(closed, dict(detail='xiaomi_link_closed', error_type='ValueError',
+                                              phase='registry_open' if registry else 'proof_envelope',
+                                              reason=''))
+                self.assertNotIn('xiaomi_link_ready', self.codes())
+                self.engine.phone_links.retry.clear()
+                self.events.clear()
+
+    def test_every_setup_phase_survives_the_diagnostics_filter(self):
+        root = Path(__file__).parent.parent / 'Sources'
+        used = set()
+        for name in ('lyra_account_session.py', 'lyra_sender.py'):
+            used.update(re.findall(r"'((?:proof_|registry_)[a-z_]+|xiaomi_guest_fallback)'",
+                                   (root / name).read_text()))
+        swift = (root / 'Diagnostics.swift').read_text()
+        listed = swift[swift.index('linkSetupPhases: Set<String> = ['):]
+        self.assertEqual(used, set(re.findall(r'"([a-z_]+)"', listed[:listed.index(']\n')])))
 
     def test_every_open_phase_survives_the_diagnostics_filter(self):
         root = Path(__file__).parent.parent / 'Sources'

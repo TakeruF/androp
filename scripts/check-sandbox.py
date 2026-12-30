@@ -44,7 +44,7 @@ def check(app):
     require(bool(info.get('NSPhotoLibraryAddUsageDescription')), 'Photos additions purpose missing')
     require(set(host) == required | {finder_events} | ({exceptions} if 'SUFeedURL' in info else set()), 'Unexpected host entitlements')
     inherited = {'com.apple.security.app-sandbox': True, 'com.apple.security.inherit': True}
-    for relative in ['Contents/Resources/Engine/anDropEngine', 'Contents/MacOS/anDropLivePhoto']:
+    for relative in ['Contents/Resources/Engine/anDropEngine', 'Contents/MacOS/anDropLivePhoto','Contents/MacOS/anDropMi']:
         require(entitlements(app / relative) == inherited, f'Invalid sandbox inheritance: {relative}')
     require(entitlements(app / 'Contents/PlugIns/anDropShare.appex') == {
         'com.apple.security.app-sandbox': True, 'com.apple.security.files.user-selected.read-only': True,

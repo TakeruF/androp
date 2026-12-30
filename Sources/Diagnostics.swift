@@ -144,11 +144,13 @@ final class DiagnosticsStore {
     private static func stages(_ events: [Event], id: String?) -> [Event] {
         guard let id else { return [] }
         var previous: String?
+        var previousPhase: String?
         return events.filter { event in
             guard event.transfer == id else { return false }
             if let state = event.state {
-                guard previous != state else { return false }
+                guard previous != state || previousPhase != event.phase else { return false }
                 previous = state
+                previousPhase = event.phase
                 return true
             }
             return event.code != nil || event.phase != nil || event.errorType != nil
@@ -216,7 +218,13 @@ final class DiagnosticsStore {
         "link_open_account_hint_device", "link_open_device_id", "link_open_candidate_type",
         "link_open_candidate_id"
     ]
-    static let phases = states.union(vivoPhases).union(transportPhases).union(linkOpenPhases).union(["listen", "sync", "negotiation", "agreement", "service", "lyra_file_channel", "link_open", "link_proof", "link_service", "link_registry", "ack", "express", "associated", "invitation", "approval", "tcp", "stream", "blocks", "finish", "discovery", "busy", "undiscovered_peer", "connect", "bandwidth", "negotiate", "download", "save", "bind", "discovery_address", "discovery_coap", "discovery_resource", "discovery_record", "discovery_port", "discovery_identity", "malformed", "receive", "receive_preview", "receive_preview_frame", "receive_metadata", "receive_data"])
+    /// Fixed labels only. Do not include account, channel or certificate values.
+    static let linkSetupPhases: Set<String> = [
+        "proof_frame", "proof_envelope", "proof_channel", "proof_sync", "proof_account",
+        "proof_exchange", "proof_certificate", "proof_finished", "proof_identity",
+        "registry_open", "registry_record", "registry_device", "xiaomi_guest_fallback"
+    ]
+    static let phases = states.union(vivoPhases).union(transportPhases).union(linkOpenPhases).union(linkSetupPhases).union(["listen", "sync", "negotiation", "agreement", "service", "lyra_file_channel", "link_open", "link_proof", "link_service", "link_registry", "ack", "express", "associated", "invitation", "approval", "tcp", "stream", "blocks", "finish", "discovery", "busy", "undiscovered_peer", "connect", "bandwidth", "negotiate", "download", "save", "bind", "discovery_address", "discovery_coap", "discovery_resource", "discovery_record", "discovery_port", "discovery_identity", "malformed", "receive", "receive_preview", "receive_preview_frame", "receive_metadata", "receive_data"])
     static let errorTypes: Set<String> = ["ProtocolError", "ClientConnectorError", "ClientConnectionError", "ClientConnectionResetError", "ClientOSError", "ClientPayloadError", "ServerDisconnectedError", "ServerTimeoutError", "ConnectionTimeoutError", "SocketTimeoutError", "TimeoutError", "OSError", "PermissionError", "ConnectionError", "ConnectionRefusedError", "ConnectionResetError", "BrokenPipeError", "FileNotFoundError", "ValueError", "TypeError", "UnicodeDecodeError", "TransferError", "BleakError", "BleakDBusError", "ClientSSLError", "ServerFingerprintMismatch", "WSServerHandshakeError", "BadZipFile"]
     static let networkOfferFields: Set<String> = ["wlan", "wlan_accept", "ip", "port", "ssid", "psk", "reuse", "key", "state", "number", "type", "taskId", "id", "status", "reason"]
     static let extensions: Set<String> = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "xml", "md", "html", "css", "js", "py", "swift", "log", "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "svg", "tif", "tiff", "bmp", "raw", "dng", "mp4", "mov", "mkv", "avi", "webm", "m4v", "mp3", "m4a", "aac", "wav", "flac", "ogg", "zip", "7z", "rar", "gz", "tar", "dmg", "pkg", "apk", "bin", "epub"]
@@ -282,7 +290,8 @@ final class DiagnosticsStore {
     func record(_ value: [String: Any]) {
         guard let entry = Self.sanitized(value) else { return }
         if entry.event == "transfer", let previous = events.last,
-           previous.event == entry.event, previous.transfer == entry.transfer, previous.state == entry.state { return }
+           previous.event == entry.event, previous.transfer == entry.transfer,
+           previous.state == entry.state, previous.phase == entry.phase { return }
         events.append(entry); events = Array(events.suffix(300))
         try? write(events, to: folder.appendingPathComponent("recent.json"))
     }

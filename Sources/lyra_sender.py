@@ -248,7 +248,8 @@ async def send_selected(engine, session, target, paths, translate):
                             raise
                         check_active()
                         # Keep the binding guard so unlinking cancels this send.
-                        engine.update(session, 'connecting', xiaomi_guest_fallback=True)
+                        engine.update(session, 'connecting', xiaomi_guest_fallback=True,
+                                      phase='xiaomi_guest_fallback')
                         digest = await asyncio.to_thread(build_digest)
                 # Always open a new guest transport, pinned to this observation.
                 with lan_socket(link.address, socket.SOCK_DGRAM) as sock:

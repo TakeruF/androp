@@ -486,10 +486,16 @@ struct SettingsView: View {
             ))
             if XiaomiLinkModel.isAvailable {
                 Divider()
-                XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.xiaomiAccount,
-                                   artwork: AppArtwork(size: 40), autoAcceptTrusted: model.autoAcceptTrusted)
-                    .id(SettingsSection.xiaomiAccount)
-                    .onAppear { model.xiaomiLink.restore() }
+                VStack(alignment: .leading, spacing: 10) {
+                    if !model.xiaomi.enabled {
+                        XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.xiaomiAccount,
+                                           artwork: AppArtwork(size: 40), autoAcceptTrusted: model.autoAcceptTrusted)
+                            .onAppear { model.xiaomiLink.restore() }
+                        Divider()
+                    }
+                    XiaomiSharingSettings(sharing: model.xiaomi,
+                        busy: model.busy || model.xiaomiLink.busy || model.xiaomiLink.showingPairing || model.xiaomiLink.confirmingRemoval)
+                }.id(SettingsSection.xiaomiAccount)
             }
             if model.vivoSuiteState != .absent {
                 Divider()

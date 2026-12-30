@@ -167,6 +167,9 @@ class _Session:
         self.short = self.kind = None
         self.mismatches = []
         self.device_name = b''
+        # Diagnostics only. The sender's stage callback also controls whether
+        # a fallback is permitted, so keep these labels out of that callback.
+        self.diagnostic_phase = None
 
     async def sync(self, account, name, application, *, mark_open=lambda _: None, expected=None):
         mark_open('link_open_write')
@@ -231,13 +234,18 @@ class _Session:
         await self.wire._write(2, pb((2, pb((1, msg)))))
 
     async def read(self, kind):
+        opening = kind == 5 and self.diagnostic_phase == 'proof_frame'
         _, raw = await self.wire._read(2)
+        if opening:
+            self.diagnostic_phase = 'proof_envelope'
         outer = fields(raw)
         envelope = fields(outer[2])
         msg = fields(envelope[1])
         protected = kind not in (5, 6)
         _check(outer.keys() == {2} and envelope.keys() == {1}
                and msg.keys() <= {1, 2, 3, 4, 5} and msg.get(4, 0) == int(protected))
+        if opening:
+            self.diagnostic_phase = 'proof_channel'
         remote, full = msg[1], msg[3]
         _check(type(full) is int and 0 < full < 2**32 and type(remote) is int
                and (1 <= remote <= 127 if self.server else 128 <= remote <= 255))
@@ -250,6 +258,8 @@ class _Session:
             _check(kind == 5)
             self.remote = remote
         _check(remote == self.remote)
+        if opening:
+            self.diagnostic_phase = 'proof_sync'
         inner = fields(self.session.decrypt(msg[5]) if protected else msg[5])
         _check(inner.keys() == {1, kind + 1} and inner[1] == kind)
         return fields(inner[kind + 1])
@@ -264,30 +274,36 @@ class _Session:
         sync = pb((1, 10000), (2, _PAIR), (4, _NETWORK), (5, _feature(account, nonce)))
         if not self.server:
             await self.write(5, sync)
+        self.diagnostic_phase = 'proof_frame'
         other = await self.read(5)
         _check(other.keys() == {1, 2, 4, 5} and 0 < other[1] <= 120000
                and other[2] == _PAIR and other[4] == _NETWORK)
+        self.diagnostic_phase = 'proof_account'
         _check_feature(other[5], account, nonce)
         if self.server:
             await self.write(5, sync)
 
         self.wire._mark('lyra_key_agree')
+        self.diagnostic_phase = 'proof_exchange'
         factory = account.server if self.server else account.client
         session = self.session = factory(self.kind, self.short, expected_full=expected_full)
         if not self.server:
             await self.write(6, pb((1, 1), (2, session.client_notify())))
         # Two peer messages per role in the full AccountPair exchange.
-        for _ in range(2):
+        for step in range(2):
+            self.diagnostic_phase = 'proof_finished' if step else 'proof_certificate'
             exchange = await self.read(6)
             _check(exchange.keys() == {1, 2} and exchange[1] == 1)
             reply = session.handle(exchange[2])
             if reply is not None:
                 await self.write(6, pb((1, 1), (2, reply)))
+        self.diagnostic_phase = 'proof_identity'
         _check(session.complete and session.take_private_data() is None)
         peer = session.peer
         _check(peer.device_type == self.kind and peer.short_id == self.short
                and peer.full_id != account.full_id
                and (expected_full is None or expected_full == peer.full_id))
+        self.diagnostic_phase = None
         return peer
 
     async def service(self):
@@ -311,7 +327,9 @@ class _Session:
             await self.write(3, b'')
 
     async def networking(self, account, name, peer):
+        self.diagnostic_phase = 'registry_open'
         await self.service()
+        self.diagnostic_phase = 'registry_record'
         device = _network_device(account, name)
         if not self.server:
             sync = pb((1, 1), (5, pb((1, 1), (2, device))))
@@ -326,11 +344,13 @@ class _Session:
             _check(body.keys() == {1, 2} and body[1] == 1)
         else:
             _check(body.keys() <= {1, 2, 3} and body.get(1, 0) == 0 and body[2] == 1)
+        self.diagnostic_phase = 'registry_device'
         label = _check_device(body[op + 1], account, peer).get(1)
         self.device_name = label if type(label) is bytes else b''
         if self.server:
             reply = pb((1, 2), (6, pb((2, 1), (3, device))))
             await self.write_data(4, b'\0' + reply)
+        self.diagnostic_phase = None
 
     async def write_data(self, kind, raw):
         head = bytes([self.remote]) if kind == 4 else bytes([self.remote, 1])

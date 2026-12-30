@@ -1,6 +1,6 @@
 {
   "version": "1.4.1",
-  "build": 14152,
+  "build": 14153,
   "bundle_identifier": "com.takeruf.anDrop",
   "minimum_macos": "14.0",
   "repository": "TakeruF/androp",

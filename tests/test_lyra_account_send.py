@@ -409,7 +409,8 @@ class SendTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.a.fileno() < 0)
         self.guest.return_value.negotiate.assert_awaited_once()
         self.guest_send.assert_awaited_once()
-        self.assertTrue(any(c.kwargs.get('xiaomi_guest_fallback') for c in self.engine.update.call_args_list))
+        self.assertEqual([c.kwargs.get('phase') for c in self.engine.update.call_args_list
+                          if c.kwargs.get('xiaomi_guest_fallback')], ['xiaomi_guest_fallback'])
         self.assertTrue(channel.sock.fileno() < 0)
         self.assertEqual(self.states()[-1], 'complete')
 

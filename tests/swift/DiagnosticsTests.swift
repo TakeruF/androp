@@ -21,6 +21,26 @@ import Testing
     #expect(mismatch.phase == "link_open_account_hint_device")
 }
 
+@MainActor @Test func xiaomiSetupDiagnosticsKeepStageOnlyAndPreserveFallback() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DiagnosticsStore(folder: folder)
+    let id = UUID().uuidString
+    for phase in ["proof_envelope", "proof_identity", "registry_device", "proof_private"] {
+        store.record(["event": "diagnostic", "detail": "xiaomi_link_closed",
+                      "phase": phase, "reason": "private fixture", "name": "private phone"])
+    }
+    #expect(store.events.map(\.phase) == ["proof_envelope", "proof_identity", "registry_device", nil])
+    store.record(["event": "transfer", "id": id, "state": "connecting"])
+    for _ in 0..<2 {
+        store.record(["event": "transfer", "id": id, "state": "connecting", "phase": "xiaomi_guest_fallback"])
+    }
+    #expect(store.events.count == 6)
+    #expect(store.events.last?.phase == "xiaomi_guest_fallback")
+    let report = try store.makeReport(transfer: nil, appVersion: "test")
+    #expect(!report.text.contains("private"))
+}
+
 @MainActor @Test func fileChannelFailureKeepsOnlyTheStage() throws {
     let event = try #require(DiagnosticsStore.sanitized([
         "event": "transfer", "direction": "send", "state": "failed",

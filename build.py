@@ -75,7 +75,7 @@ ext=APP/'Contents/PlugIns/anDropShare.appex'
 extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','CFBundleExecutable':'anDropShare','CFBundleIdentifier':BUNDLE_ID+'.Share','CFBundleName':APP_NAME,'CFBundleDisplayName':APP_NAME,'CFBundlePackageType':'XPC!','CFBundleShortVersionString':VERSION,'CFBundleVersion':BUILD,'CFBundleDevelopmentRegion':'zh-Hans','CFBundleLocalizations':['en','zh-Hans'],'LSMinimumSystemVersion':MIN_OS,'NSExtension':{'NSExtensionPointIdentifier':'com.apple.share-services','NSExtensionPrincipalClass':'ShareViewController','NSExtensionAttributes':{'NSExtensionActivationRule':{'NSExtensionActivationDictionaryVersion':2,'NSExtensionActivationSupportsFileWithMaxCount':65535,'NSExtensionActivationSupportsImageWithMaxCount':65535,'NSExtensionActivationSupportsMovieWithMaxCount':65535}}}}
 (ext/'Contents/Info.plist').write_bytes(plistlib.dumps(extinfo))
 cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
-host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
+host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiAccount.swift','XiaomiSharing.swift','XiaomiService.swift','XiaomiLink.swift', 'XiaomiLinkKeychain.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
 framework_flags=[]
 host_sources.extend(ROOT/'Sources'/name for name in ['VivoSuiteProtocol.swift','VivoSuite.swift'])
 if not (APP_STORE or PR4_MULTI_BETA):
@@ -90,7 +90,7 @@ if USE_SPARKLE:
  (APP/'Contents/Frameworks').mkdir()
  shutil.copytree(SPARKLE/'Sparkle.framework',APP/'Contents/Frameworks/Sparkle.framework',symlinks=True)
  framework_flags=['-F',SPARKLE,'-framework','Sparkle','-Xlinker','-rpath','-Xlinker','@executable_path/../Frameworks']
-run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*(['-D','APP_STORE'] if APP_STORE else []),*PR4_SWIFT_FLAGS,'-module-name','anDrop','-module-cache-path',cache,*framework_flags,*host_sources,'-o',APP/'Contents/MacOS/anDrop')
+run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*(['-D','APP_STORE'] if APP_STORE else []),*PR4_SWIFT_FLAGS,'-D','XIAOMI_DEV','-module-name','anDrop','-module-cache-path',cache,*framework_flags,*host_sources,'-o',APP/'Contents/MacOS/anDrop')
 run('swiftc','-swift-version','6','-target',TARGET,'-module-cache-path',cache,'-parse-as-library',ROOT/'Sources/FileAccess.swift',ROOT/'Sources/LivePhotoConverter.swift','-o',APP/'Contents/MacOS/anDropLivePhoto')
 run('swiftc','-swift-version','6','-default-isolation','MainActor','-target',TARGET,*PR4_SWIFT_FLAGS,'-module-cache-path',cache,'-parse-as-library','-emit-executable','-Xlinker','-e','-Xlinker','_NSExtensionMain',ROOT/'Sources/Localization.swift',ROOT/'Sources/FileAccess.swift',ROOT/'Sources/SharedFileStaging.swift',ROOT/'Sources/ShareViewController.swift','-o',ext/'Contents/MacOS/anDropShare')
 if '--ui-only' not in sys.argv:
@@ -142,7 +142,13 @@ for size in [16,32,128,256,512]:
 run('xcrun','actool','--compile',APP/'Contents/Resources','--platform','macosx','--minimum-deployment-target',MIN_OS,'--app-icon','AppIconPaperplane','--output-partial-info-plist',APP.parent/'IconInfo.plist',assets)
 shutil.copyfile(APP/'Contents/Resources/Assets.car',ext/'Contents/Resources/Assets.car')
 
-run(sys.executable, ROOT/'scripts/check-runtime.py', APP, '--minimum', MIN_OS, '--arch', platform.machine())
+helper=APP/'Contents/MacOS/anDropMi'
+mi=Path(os.environ['ANDROP_MI_DIR'])
+shutil.copyfile(mi/platform.machine()/'androp-mi',helper)
+helper.chmod(0o755)
+for doc in ['Mi-AGPL.txt','Mi-Notice.md','Mi-source.zip','Mi-dependencies.txt']:
+ shutil.copyfile(mi/doc,APP/'Contents/Resources'/doc)
+run(sys.executable, ROOT/'scripts/check-runtime.py' , APP, '--minimum', MIN_OS, '--arch', platform.machine())
 run('xattr','-cr',APP)
 entitlements=APP.parent/'share-entitlements.plist';entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.files.user-selected.read-only':True}))
 host_entitlements=APP.parent/'host-entitlements.plist'
@@ -159,6 +165,7 @@ def sign(path, entitlement=None, preserve=False):
  if entitlement:args+=['--entitlements',entitlement]
  elif preserve:args+=['--preserve-metadata=entitlements']
  run(*args,path)
+sign(helper,inherit_entitlements)
 sign(ext,entitlements)
 sign(APP/'Contents/MacOS/anDropLivePhoto',inherit_entitlements)
 # Sign leaves before containing framework/app bundles, preserving Sparkle helpers' entitlements.
