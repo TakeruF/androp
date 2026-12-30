@@ -38,6 +38,8 @@ struct OutgoingPresentation {
     let peer: Peer
     let files: [URL]
     var preserveOriginals = false
+    // Keep the full batch for other recipients. An empty subset disables retry.
+    var retryFiles: [URL]?
 }
 
 /// Progress updates share one notification and are throttled per transfer.

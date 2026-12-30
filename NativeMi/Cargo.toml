@@ -1,0 +1,31 @@
+[package]
+name = "androp-mi"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+[dependencies]
+interconnect-core = { path="../mi-upstream/interconnect-sdk/crates/interconnect-core",features=["account-enrol"] }
+interconnect-driver-macos = { path="../mi-upstream/interconnect-sdk/crates/interconnect-driver-macos" }
+anyhow = "1"
+tokio = { version="1", features=["rt-multi-thread","time","sync","macros","io-util","net"] }
+serde = { version="1", features=["derive"] }
+serde_json = "1"
+uuid = {version="1",features=["v4"]}
+base64 = "0.23"
+prost = "0.14"
+tracing = "0.1"
+sha2 = "0.11"
+sha1 = "0.11"
+hex = "0.4"
+rand = "0.10"
+aes-gcm = "0.11"
+tempfile = "3"
+reqwest = {version="0.13",features=["json","query","form","http2","rustls-no-provider"],default-features=false}
+image = {version="0.25",features=["png","jpeg","gif"],default-features=false}
+libc = "0.2"
+socket2="0.6"
+
+[profile.release]
+opt-level = 2
+strip = true

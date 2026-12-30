@@ -4,7 +4,10 @@
 import AppKit
 import UniformTypeIdentifiers
 
-#if PR4_MULTI_BETA
+#if XIAOMI_DEV
+private let shareURLScheme = "androp-xiaomi-dev"
+private let shareApplicationName = "anDrop Xiaomi Dev"
+#elseif PR4_MULTI_BETA
 private let shareURLScheme = "androp-beta"
 private let shareApplicationName = Bundle(for: ShareViewController.self).object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "anDrop Beta"
 #else
