@@ -29,6 +29,7 @@ class OutgoingSelectionTests(unittest.TestCase):
                 'CFBundleIdentifier': 'org.androp.tests.outgoing-selection',
                 'CFBundlePackageType': 'APPL',
                 'LSUIElement': True,
+                'anDropXiaomiRegistration': True,
             }))
             # Keep the production model and views; isolate preferences/logs and
             # substitute Petal detection and window presentation at the OS boundary.
@@ -43,6 +44,10 @@ class OutgoingSelectionTests(unittest.TestCase):
                 if diagnostics in line else line for line in lines
             )
             source = source.replace('UserDefaults.standard', 'selectionTestDefaults')
+            source = source.replace('let xiaomi = XiaomiSharing.unified()',
+                'let xiaomi = XiaomiSharing.unified(directory: URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("normal/MiUnified"), executable: URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("mock"))')
+            source = source.replace('let xiaomiDelivery = XiaomiDelivery()',
+                'let xiaomiDelivery = XiaomiDelivery(root: URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("test-mi"))')
             petal_detection = 'NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == "com.EMUIInterconnect.app" }'
             self.assertEqual(source.count(petal_detection), 1)
             source = source.replace(petal_detection, 'petalTestRunning')
@@ -82,7 +87,11 @@ class OutgoingSelectionTests(unittest.TestCase):
             source += '\n' + (ROOT / 'tests/ui/PetalCoexistenceTests.swift').read_text()
             source += '\n' + (ROOT / 'tests/ui/NotificationExpiryTests.swift').read_text()
             source += '\n' + (ROOT / 'tests/ui/NotificationProgressTests.swift').read_text()
-            source += '\n' + (ROOT / 'tests/ui/PhotosImportTests.swift').read_text()
+            source += '\n' + (ROOT / 'tests/ui/XiaomiDeliveryTests.swift').read_text()
+            source += '\n' + (ROOT / 'tests/ui/XiaomiUnifiedTests.swift').read_text()
+            photos = (ROOT / 'tests/ui/PhotosImportTests.swift').read_text()
+            source += '\n' + photos.replace('try await AppModel().exercisePhotosImport()',
+                'try await AppModel().exerciseXiaomiDelivery()\n        try await AppModel().exerciseXiaomiUnified()\n        try await AppModel().exercisePhotosImport()')
             generated = stage / 'main.swift'
             generated.write_text(source)
             localization = stage / 'Localization.swift'
@@ -95,12 +104,13 @@ class OutgoingSelectionTests(unittest.TestCase):
             button = '.disabled(!model.canChangeSuite)'
             self.assertEqual(view.count(button), 1)
             settings.write_text(view.replace(button, button + '.background(SuiteButtonMarker())'))
-            sources = ['VivoSuite.swift', 'VivoSuiteProtocol.swift', 'AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiLink.swift', 'XiaomiLinkKeychain.swift', 'Localization.swift', 'Peer.swift',
+            sources = ['XiaomiService.swift', 'XiaomiAccount.swift', 'XiaomiSharing.swift',
+                       'XiaomiInbox.swift', 'XiaomiDelivery.swift', 'XiaomiUnified.swift', 'XiaomiGuestPicker.swift', 'VivoSuite.swift', 'VivoSuiteProtocol.swift', 'AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift',  'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']
             compiled = subprocess.run([
-                'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor',
+                'swiftc', '-swift-version', '6', '-default-isolation', 'MainActor', '-D', 'XIAOMI_DEV',
                 '-module-cache-path', str(stage / 'module-cache'),
                 *[str(stage / name if name in ('Localization.swift', 'SettingsView.swift') else ROOT / 'Sources' / name) for name in sources],
                 str(generated), '-o', str(executable),
@@ -108,6 +118,10 @@ class OutgoingSelectionTests(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             # Redirect preference writes (history) to this disposable app domain.
             suite = 'org.androp.tests.outgoing-selection.' + stage.name
+            mock = stage/'diagnostics/mock'
+            (mock.parent/'normal').mkdir(parents=True)
+            mock.write_text(f'#!{sys.executable}\n' + (ROOT/'tests/xiaomi/check_unified.py').read_text())
+            mock.chmod(0o700)
             executed = subprocess.run([
                 str(executable), str(stage / 'diagnostics'), suite,
             ], capture_output=True, text=True, timeout=30)
@@ -118,6 +132,8 @@ class OutgoingSelectionTests(unittest.TestCase):
             self.assertIn('Petal coexistence regression scenarios passed', executed.stdout)
             self.assertIn('Notification expiry regression scenarios passed', executed.stdout)
             self.assertIn('Notification progress integration scenarios passed', executed.stdout)
+            self.assertIn('Xiaomi saved file, retry, history, notification and Photos scenarios passed', executed.stdout)
+            self.assertIn('Unified Xiaomi account and guest routes passed', executed.stdout)
             self.assertIn('Photos import integration scenarios passed', executed.stdout)
 
 

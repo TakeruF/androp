@@ -17,7 +17,7 @@ from vivo_connbase import pc_transfer_request, read_connection_frame
 from vivo_pc_upload import send_pc_upload
 from vivo_receive import VivoTrace, _client
 from vivo_request import CONNECT_TIMEOUT, REPLY_TIMEOUT, _connect, write_request
-from vivo_srp import exchange_paired_session
+from vivo_srp import CapabilityError, exchange_paired_session
 
 SUITE_PORT = 10380
 
@@ -37,7 +37,7 @@ class _PairingLeaf(Fingerprint):
         self.pin.check(transport)
 
 
-async def _authenticate(client, origin, token):
+async def _authenticate(client, origin, token, on_capability):
     # A device can acknowledge ConnBase just before its HTTPS listener starts.
     # Retry only refused GET /test connections, never a proof or upload.
     leaf = _PairingLeaf()
@@ -48,11 +48,15 @@ async def _authenticate(client, origin, token):
                 async with client.request('GET' if body is None else 'POST', origin + path,
                                           data=body, ssl=leaf, allow_redirects=False) as response:
                     if response.status != 200 or response.history:
+                        if body is None:
+                            raise CapabilityError('vivo_cap_invalid')
                         raise ValueError('PC Suite refused authentication')
                     limit = 4096 if body is None else 65536
                     data = bytearray()
                     async for chunk in response.content.iter_chunked(4096):
                         if len(data) + len(chunk) > limit:
+                            if body is None:
+                                raise CapabilityError('vivo_cap_invalid')
                             raise ValueError('Oversized PC Suite reply')
                         data.extend(chunk)
                     return bytes(data)
@@ -61,7 +65,7 @@ async def _authenticate(client, origin, token):
                     raise
                 await asyncio.sleep(delay)
 
-    grant = await exchange_paired_session(token, exchange)
+    grant = await exchange_paired_session(token, exchange, on_capability=on_capability)
     if leaf.pin is None or grant.certificate_sha256 != leaf.pin.fingerprint:
         raise ValueError('PC Suite certificate changed')
     return grant
@@ -96,6 +100,11 @@ async def send_selected(app, session, handle, paths, preserve_originals, emit):
     def advance(step):
         trace(trace.step, 'ok')
         trace(step, 'start')
+
+    def capability(category):
+        # Supplemental diagnostics must not replace the active auth step.
+        emit('diagnostic', transfer_id=session['id'], direction=session['direction'],
+             phase='vivo_capability', detail=category)
 
     writer = None
     failure = 'failed'
@@ -138,7 +147,7 @@ async def send_selected(app, session, handle, paths, preserve_originals, emit):
         app.update(session, 'verifying')
         origin = f'https://{target.phone}:{SUITE_PORT}'
         async with _client(target.link, target.phone, SUITE_PORT, check_route=check_route) as client:
-            grant = await _authenticate(client, origin, token)
+            grant = await _authenticate(client, origin, token, capability)
             await check_route()
             advance('prepare')
             app.update(session, 'preparing')
@@ -159,10 +168,19 @@ async def send_selected(app, session, handle, paths, preserve_originals, emit):
     except Exception as error:
         trace(trace.step, 'timeout' if isinstance(error, TimeoutError) else failure, error=error)
         detail = transfer_error_detail(error, receiving=False)
-        if isinstance(error, ValueError) and not isinstance(error, TransferError):
+        if isinstance(error, CapabilityError):
+            for category in error.reasons:
+                capability(category)
+            if 'vivo_cap_version_old' in error.reasons or 'vivo_cap_srp_disabled' in error.reasons:
+                detail = t('The phone does not support secure PC transfers. Check for system updates on the phone. No files were sent.',
+                           '手机暂不支持安全的电脑互传。请检查手机系统更新。未发送文件。')
+            else:
+                detail = t('Could not verify the phone’s PC transfer support. Reopen PC sharing on the phone and try again. No files were sent.',
+                           '无法确认手机是否支持电脑互传。请在手机上重新打开电脑互联后重试。未发送文件。')
+        elif isinstance(error, ValueError) and not isinstance(error, TransferError):
             if trace.step == 'vivo_auth':
-                detail = t('PC Suite authentication failed or is unsupported. No files were sent.',
-                           '电脑互联验证失败或设备不支持验证，未发送文件。')
+                detail = t('PC Suite authentication failed. Choose the phone again. No files were sent.',
+                           '电脑互联验证失败。请重新选择手机。未发送文件。')
             elif trace.step in ('vivo_connect', 'approval'):
                 detail = t('Unexpected PC Suite response. Choose the phone again.', '电脑互联响应异常，请重新选择手机。')
             elif trace.step in ('file_offer', 'vivo_upload', 'receipt'):

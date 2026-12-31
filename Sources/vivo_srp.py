@@ -63,7 +63,91 @@ def _answer(secret, public, password_hash, challenge):
     return proof.hex().encode('ascii'), _hash(_minimal(public), proof, key), key
 
 
-async def exchange_paired_session(pairing_token, exchange):
+class CapabilityError(ValueError):
+    """Fixed diagnostic categories only. Never retain the phone's response."""
+    def __init__(self, *reasons):
+        super().__init__('Invalid or unsupported PC Suite capabilities')
+        self.reasons = reasons
+
+
+def _capability_object(pairs):
+    try:
+        return _unique(pairs)
+    except ValueError:
+        raise CapabilityError('vivo_cap_conflict') from None
+
+
+def _invalid_constant(_):
+    # json.loads accepts NaN and Infinity by default, unlike standard JSON.
+    raise CapabilityError('vivo_cap_invalid')
+
+
+def _check_capabilities(raw):
+    """Classify the advertised version without negotiating a weaker profile."""
+    if not isinstance(raw, bytes) or len(raw) > 4096:
+        raise CapabilityError('vivo_cap_invalid')
+    try:
+        info = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_capability_object,
+                          parse_constant=_invalid_constant)
+    except CapabilityError:
+        raise
+    except (ValueError, RecursionError):
+        raise CapabilityError('vivo_cap_invalid') from None
+    if not isinstance(info, dict):
+        raise CapabilityError('vivo_cap_invalid')
+
+    # Only the two exact top-level fields are authoritative. Do not pick
+    # between competing spellings, nested claims or an error envelope.
+    pending = [info]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            for name, value in item.items():
+                key = name.strip().replace('_', '').replace('-', '').casefold()
+                if key in ('srpsupported', 'connbaseversioncode'):
+                    if item is not info or name not in ('srpSupported', 'connBaseVersionCode'):
+                        raise CapabilityError('vivo_cap_conflict')
+                if item is info:
+                    # Optional envelope fields cannot supply a capability.
+                    # Check each one independently, even alongside a success flag.
+                    if key in ('error', 'errors', 'errorcode', 'errormessage'):
+                        if not (value is None or value is False or value in ('', [], {})
+                                or (type(value) is int and value == 0)
+                                or (key == 'errorcode' and value == '0')):
+                            raise CapabilityError('vivo_cap_invalid')
+                    elif key == 'success':
+                        if value is not True and not (type(value) is int and value == 1):
+                            raise CapabilityError('vivo_cap_invalid')
+                    elif key in ('code', 'status'):
+                        if not ((type(value) is int and value in (0, 200)) or value in ('0', '200')
+                                or (key == 'status' and isinstance(value, str) and value.lower() == 'ok')):
+                            raise CapabilityError('vivo_cap_invalid')
+                if isinstance(value, (dict, list)):
+                    pending.append(value)
+
+    version = info.get('connBaseVersionCode')
+    if 'connBaseVersionCode' not in info:
+        category = 'vivo_cap_version_missing'
+    elif type(version) is int:
+        category = 'vivo_cap_version_int' if version >= 2501 else 'vivo_cap_version_old'
+    elif isinstance(version, str) and re.fullmatch(r'0|[1-9][0-9]{0,9}', version):
+        category = 'vivo_cap_version_text' if int(version) >= 2501 else 'vivo_cap_version_old'
+    else:
+        category = 'vivo_cap_version_invalid'
+    if 'srpSupported' not in info:
+        raise CapabilityError(category, 'vivo_cap_srp_missing')
+    if info['srpSupported'] is False:
+        raise CapabilityError(category, 'vivo_cap_srp_disabled')
+    if info['srpSupported'] is not True:
+        raise CapabilityError(category, 'vivo_cap_srp_type')
+    if category not in ('vivo_cap_version_int', 'vivo_cap_version_text'):
+        raise CapabilityError(category)
+    return category
+
+
+async def exchange_paired_session(pairing_token, exchange, *, on_capability=None):
     """Perform one exchange after the PC Suite capability check.
 
     exchange(path, body) returns bounded bytes for GET (body=None) or POST,
@@ -74,15 +158,9 @@ async def exchange_paired_session(pairing_token, exchange):
         raise ValueError('Missing PC Suite pairing token')
     async with asyncio.timeout(5):
         raw = await exchange('/test', None)
-    if not isinstance(raw, bytes) or len(raw) > 4096:
-        raise ValueError('Invalid PC Suite capabilities')
-    try:
-        info = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
-    except (ValueError, RecursionError):
-        raise ValueError('Invalid PC Suite capabilities') from None
-    if (not isinstance(info, dict) or info.get('srpSupported') is not True
-            or type(info.get('connBaseVersionCode')) is not int or info['connBaseVersionCode'] < 2501):
-        raise ValueError('PC Suite SRP unavailable')
+    category = _check_capabilities(raw)
+    if on_capability is not None:
+        on_capability(category)
     secret = secrets.randbelow(_N - 2) + 1
     public = await asyncio.to_thread(pow, _G, secret, _N)
     async with asyncio.timeout(5):

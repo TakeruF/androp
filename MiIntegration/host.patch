@@ -1,0 +1,65 @@
+--- a/main.rs
++++ b/main.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ #![allow(dead_code, unused_imports)]
++mod delivery;
+ mod passport;
+ mod qr_login;
+ mod tls {
+@@ -26,7 +27,8 @@
+         use std::sync::atomic::{AtomicU64, Ordering};
+         pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
+         pub fn mishare_receiving(_: &str, _: &str, _: Option<&str>) {}
+-        pub fn mishare_received(_: &str, _: Option<&str>, _: std::path::PathBuf) {
++        pub fn mishare_received(_: &str, _: Option<&str>, path: std::path::PathBuf) {
++            crate::delivery::completed(&path);
+             RECEIVED.fetch_add(1, Ordering::Relaxed);
+         }
+     }
+@@ -218,7 +220,8 @@
+     tls::install_crypto_provider();
+     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+     let dir = args.next().context("storage")?;
+-    let downloads = args.next().context("downloads")?;
++    let _downloads = args.next().context("downloads")?;
++    let downloads = delivery::initialize(&dir)?;
+     fs::create_dir_all(&dir)?;
+     let login = Arc::new(Mutex::new(Login::default()));
+     let runtime = tokio::runtime::Runtime::new()?;
+--- a/network.rs
++++ b/network.rs
+@@ -131,12 +131,13 @@
+         };
+         let dir = dir.as_path();
+         let hash = account_hash_for_uid(&uid);
++        let current_account = uid.clone();
+         let (profile, _) =
+             BootstrapPaths::for_data_dir(dir).load_bound_identity(&uid, mode.certificate_type())?;
+         let local_device = LocalDeviceDescriptor {
+             device_id: profile.did().to_owned(),
+             device_type: mode.device_type(),
+-            device_name: NAME.into(),
++            device_name: delivery::display_name(),
+             model_name: NAME.into(),
+             local_ble_short_id: ShortDeviceId::from_hex(&profile.device_id_short_hex()).unwrap(),
+             capabilities: LocalCapabilities {
+@@ -172,6 +173,9 @@
+         )?;
+         engine.register_ble_driver_factory(Arc::new(Bluetooth))?;
+         let files = Arc::new(FileTransferEngine::new(downloads, dir));
++        files.install_same_account_receive_policy(Arc::new(move |authenticated| {
++            delivery::policy(&current_account, authenticated)
++        }));
+         files.set_inbound_enabled(true);
+         files.set_express_enabled(mode != DeviceMode::MacBook);
+         let offer = Arc::new(Mutex::new(None::<Offer>));
+@@ -360,7 +364,7 @@
+                         if files.is_cancelled(&id) {
+                             continue;
+                         }
+-                        let result = files.send_file_via_native_wlan(&routes, peer, &path, m, NAME, target);
++                        let result = files.send_file_via_native_wlan(&routes, peer, &path, m, &delivery::display_name(), target);
+                         let Some(row) = files.get_progress(&id) else { continue };
+                         if row.phase.is_terminal() {
+                             continue;

@@ -86,6 +86,16 @@ class VivoSend(unittest.IsolatedAsyncioTestCase):
                 raise web.HTTPFound('/wrong')
             if self.case == 'old':
                 return web.json_response(dict(srpSupported=False, connBaseVersionCode=1155))
+            if self.case in ('positive_fields', 'contradictory_fields'):
+                return web.json_response(dict(srpSupported=True, connBaseVersionCode=2501,
+                                              status='ok', code='200', success=1,
+                                              errorCode='0' if self.case == 'positive_fields' else '1'))
+            if self.case == 'text':
+                return web.Response(body=b'\xef\xbb\xbf{"srpSupported":true,"connBaseVersionCode":"2501"}')
+            if self.case == 'malformed':
+                return web.json_response(dict(srpSupported=True, connBaseVersionCode='private-marker'))
+            if self.case == 'oversized':
+                return web.Response(body=b' ' * 4097)
         if request.path.startswith('/srp/') or request.path == '/test':
             if self.case == 'moved' and request.path == '/srp/verify':
                 self.route.return_value = False
@@ -111,6 +121,7 @@ class VivoSend(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app.busy)
         transfers = [data for event, data in self.events if event == 'transfer']
         self.assertEqual(transfers[-1]['state'], state, transfers)
+        self.detail = transfers[-1].get('detail')
         diagnostics = [data for event, data in self.events if event == 'diagnostic'
                        and data.get('phase', '').startswith('vivo_')]
         self.stages = [(data['phase'], data['detail']) for data in diagnostics]
@@ -127,10 +138,12 @@ class VivoSend(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_send_and_replay(self):
         await self.send(state='complete')
-        self.assertEqual(self.stages, [('vivo_' + step, 'vivo_' + outcome)
-                                       for step in ('selection', 'connect', 'approval', 'auth', 'prepare',
-                                                    'file_offer', 'upload', 'receipt')
-                                       for outcome in ('start', 'ok')])
+        expected = [('vivo_' + step, 'vivo_' + outcome)
+                    for step in ('selection', 'connect', 'approval', 'auth', 'prepare',
+                                 'file_offer', 'upload', 'receipt')
+                    for outcome in ('start', 'ok')]
+        expected.insert(expected.index(('vivo_auth', 'vivo_ok')), ('vivo_capability', 'vivo_cap_version_int'))
+        self.assertEqual(self.stages, expected)
         body, = self.frames
         self.assertEqual((body['target_id'], body['bytes'], body['service_id']), (PC, [0], SUITE))
         self.assertEqual(json.loads(body['extra_info']), dict(connectType=1, token=self.phone.token))
@@ -192,20 +205,69 @@ class VivoSend(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(sender, repr(self.events))
 
     async def test_legacy_phone(self):
-        await self.send('old')
-        self.assertEqual(self.stages[-1], ('vivo_auth', 'vivo_failed'))
+        with patch.object(engine, 'LANG', 'zh'):
+            await self.send('old')
+        self.assertEqual(self.stages[-3:], [('vivo_auth', 'vivo_failed'),
+                                           ('vivo_capability', 'vivo_cap_version_old'),
+                                           ('vivo_capability', 'vivo_cap_srp_disabled')])
+        self.assertEqual(self.requests, ['/test'])
+        self.assertIn('手机系统更新', self.detail)
+        self.assertIn('未发送文件', self.detail)
+
+    async def test_decimal_version_still_requires_auth_and_a_receipt(self):
+        await self.send('text', 'complete')
+        self.assertIn(('vivo_capability', 'vivo_cap_version_text'), self.stages)
+        self.assertEqual(self.requests, ['/test', '/srp/auth', '/srp/verify',
+                                         '/pc_file_manager/drop_files_info', '/upload/drop_file_to_phone'])
+        self.assertEqual(self.contents, {self.file.name: self.file.read_bytes()})
+        self.assertEqual(self.stages[-1], ('vivo_receipt', 'vivo_ok'))
+
+    async def test_legacy_success_fields_complete_the_normal_upload(self):
+        await self.send('positive_fields', 'complete')
+        self.assertIn(('vivo_capability', 'vivo_cap_version_int'), self.stages)
+        self.assertEqual(self.requests, ['/test', '/srp/auth', '/srp/verify',
+                                         '/pc_file_manager/drop_files_info', '/upload/drop_file_to_phone'])
+        self.assertEqual(self.contents, {self.file.name: self.file.read_bytes()})
+        self.assertEqual(self.stages[-1], ('vivo_receipt', 'vivo_ok'))
+
+    async def test_success_and_error_stop_before_auth(self):
+        await self.send('contradictory_fields')
+        self.assertEqual(self.requests, ['/test'])
+        self.assertEqual(self.stages[-1], ('vivo_capability', 'vivo_cap_invalid'))
+
+    async def test_bad_version_is_distinct_from_an_auth_failure(self):
+        with patch.object(engine, 'LANG', 'en'):
+            await self.send('malformed')
+        self.assertEqual(self.stages[-1], ('vivo_capability', 'vivo_cap_version_invalid'))
+        self.assertEqual(self.requests, ['/test'])
+        self.assertIn('Reopen PC sharing', self.detail)
+        self.assertIn('No files were sent', self.detail)
+        self.assertNotIn('private-marker', repr(self.events))
+        rejected = next(i for i, (_, data) in enumerate(self.events)
+                        if data.get('detail') == 'vivo_cap_version_invalid')
+        failed = next(i for i, (name, data) in enumerate(self.events)
+                      if name == 'transfer' and data['state'] == 'failed')
+        self.assertLess(rejected, failed)
+
+    async def test_oversized_reply(self):
+        await self.send('oversized')
+        self.assertEqual(self.stages[-1], ('vivo_capability', 'vivo_cap_invalid'))
         self.assertEqual(self.requests, ['/test'])
 
     async def test_no_redirect(self):
         await self.send('redirect')
         self.assertEqual(self.requests, ['/test'])
+        self.assertEqual(self.stages[-1], ('vivo_capability', 'vivo_cap_invalid'))
 
     async def test_wrong_certificate(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         fixture_tls(folder)
         self.phone.certificate = x509.load_pem_x509_certificate((folder / 'cert').read_bytes()).public_bytes(Encoding.DER)
-        await self.send()
+        with patch.object(engine, 'LANG', 'en'):
+            await self.send()
         self.assertEqual(self.requests, ['/test', '/srp/auth', '/srp/verify'])
+        self.assertEqual(self.stages[-1], ('vivo_auth', 'vivo_failed'))
+        self.assertIn('authentication failed', self.detail)
 
     async def test_route_change_stops_before_filenames(self):
         await self.send('moved')

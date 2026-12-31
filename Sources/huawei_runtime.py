@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
-from network_routes import interfaces, private_ipv4
+from network_routes import LANAddress, interfaces, private_ipv4
 from motion_photos import prepare_send, materialize_received
 from huawei_tcp import TCPListener
 from received_files import mark_download
@@ -111,10 +111,110 @@ def unique_json(pairs):
     return value
 
 
-def decode_advertisement(data, host, local):
+def _mobile_endpoint_key(host, identity):
+    """Match alternate serializations of a single UDID on one LAN host."""
+    if not identity.lstrip().startswith('{'):
+        return None
+    try:
+        fields = json.loads(identity, object_pairs_hook=unique_json)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(fields, dict) or fields.keys() != {'UDID'}:
+        return None
+    udid = fields['UDID']
+    if not isinstance(udid, str) or not udid.strip() or not udid.isprintable():
+        return None
+    # This is a transient comparison key only. Keep the original picker ID
+    # and never use a discovery claim to establish trust.
+    return hashlib.sha256((host + '\0' + udid).encode()).digest()
+
+
+class _RejectedDiscovery(ValueError):
+    """An existing rejection category plus a fixed, non-identifying reason."""
+    def __init__(self, category, reason):
+        super().__init__(category)
+        self.reason = reason
+
+
+class _HBNObservation(ValueError):
+    """An HBN discovery packet never supplies a Huawei Share TCP route."""
+    def __init__(self, query):
+        super().__init__('HBN discovery')
+        self.query = query
+
+
+def _share_port(ports):
+    if not ports:
+        raise _RejectedDiscovery('invalid or ambiguous discovery port', 'discovery_port_missing')
+    if len(ports) != 1:
+        raise _RejectedDiscovery('invalid or ambiguous discovery port', 'discovery_port_multiple')
+    if not ports[0].isascii() or not ports[0].isdigit():
+        raise _RejectedDiscovery('invalid or ambiguous discovery port', 'discovery_port_format')
+    number = int(ports[0])
+    if not number:
+        raise _RejectedDiscovery('invalid or ambiguous discovery port', 'discovery_port_zero')
+    if number > 65535:
+        raise _RejectedDiscovery('invalid or ambiguous discovery port', 'discovery_port_range')
+    return number
+
+
+def _check_hbn_service(service):
+    # Hicom combines different advertisers in one short field. Even a valid
+    # port here may belong to a completely different service.
+    if not service:
+        return
+    keys = set()
+    if len(service.encode()) >= 64 or not service.isprintable():
+        raise _RejectedDiscovery('invalid discovery service data', 'discovery_summary_invalid')
+    for field in service.removesuffix(',').split(','):
+        key, _, value = field.partition(':')
+        if not key or not value or key in keys:
+            raise _RejectedDiscovery('invalid discovery service data', 'discovery_summary_invalid')
+        keys.add(key)
+        if key == 'port':
+            _share_port([value])
+
+
+def _classify_hbn(value, fields, service, options, token_size, confirmable, targets, destination):
+    # The sequenced t2stack NON and the older CON response can carry the
+    # same summary as HBN, but use ordinary file transfer ports.
+    if 'nbVer:9' not in fields or not any(f.startswith('summary:') for f in fields):
+        return
+    if 'seqNo' in value:
+        if type(value['seqNo']) is not int or not 0 <= value['seqNo'] <= 65535:
+            raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_summary_invalid')
+        return
+    query = 'coapUri' in value
+    if confirmable and not query and any(item.startswith('port:') for item in service.split(',')):
+        return
+    summaries = [item[8:] for item in fields if item.startswith('summary:')]
+    if (len(summaries) != 1 or len(summaries[0]) != 40
+            or not all(c in '0123456789ABCDEF' for c in summaries[0])
+            or len(value['extendServiceData'].encode()) >= 128
+            or sum(f.startswith('nbVer:') for f in fields) != 1
+            or len(value['capabilityBitmap']) != 1 or len(value['deviceId'].encode()) >= 96
+            or not value['deviceId'].strip() or not value['deviceId'].isprintable()
+            or 'devicename' not in value or len(value['devicename'].encode()) >= 64
+            or value.get('bData', '') != '' or token_size or 12 in options):
+        raise _RejectedDiscovery('not a Huawei Share discovery record', 'discovery_summary_invalid')
+    _check_hbn_service(service)
+    # If Uri-Host is absent, only native IP_RECVDSTADDR can identify the
+    # query destination. Never use the JSON or a guessed IP in its place.
+    target = options.get(3)
+    if target is None and isinstance(destination, str):
+        target = destination.encode()
+    if query and (confirmable or value['mode'] != 1 or target not in targets):
+        raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_query_invalid')
+    raise _HBNObservation(query)
+
+
+def decode_advertisement(data, host, local, *, include_queries=False, destination=None):
     """Parse one complete CoAP datagram; never scan arbitrary bytes for JSON."""
-    if not private_ipv4(host) or ipaddress.ip_address(host) not in local.network or host == local.address:
-        raise ValueError('discovery source is not on selected LAN')
+    if (not isinstance(host, str) or not private_ipv4(host) or host == local.address
+            or ipaddress.ip_address(host) not in local.network
+            or (local.network.prefixlen < 31 and ipaddress.ip_address(host) in
+                (local.network.network_address, local.network.broadcast_address))):
+        raise _RejectedDiscovery('discovery source is not on selected LAN', 'discovery_source')
     if not 4 <= len(data) <= 8192 or data[0] >> 6 != 1 or data[0] & 15 > 8:
         raise ValueError('invalid CoAP header')
     message_type, token_size = (data[0] >> 4) & 3, data[0] & 15
@@ -141,12 +241,14 @@ def decode_advertisement(data, host, local):
         options.append((number, data[offset:offset + length])); offset += length
     # HarmonyOS sends Uri-Host + Uri-Path with no Content-Format. Its Uri-Host
     # must remain bound to this LAN pair; never use it as a connection target.
-    uri_hosts = (local.address.encode(), host.encode(), str(local.network.broadcast_address).encode(), b'224.0.0.1')
-    valid = (len({n for n, _ in options}) == len(options)
-             and dict(options).get(11) == b'device_discover'
-             and all(n in (3, 11, 12) for n, _ in options)
-             and dict(options).get(3, local.address.encode()) in uri_hosts
-             and dict(options).get(12, b'2') == b'2')
+    query_hosts = (local.address.encode(), str(local.network.broadcast_address).encode(), b'224.0.0.1')
+    uri_hosts = (*query_hosts, host.encode())
+    by_number = dict(options)
+    valid = (len(by_number) == len(options) and by_number.get(11) == b'device_discover'
+             and by_number.keys() <= {3, 7, 11, 12}
+             and by_number.get(7, b'\x16\x34') == b'\x16\x34'  # Uri-Port 5684 only
+             and by_number.get(3, query_hosts[0]) in uri_hosts
+             and by_number.get(12, b'2') == b'2')
     if not valid or offset >= len(data) - 1:
         shape = ','.join(f'{n}:{len(v)}' for n, v in options)
         shape += f';path={dict(options).get(11) == b"device_discover"};host={dict(options).get(3, local.address.encode()) in uri_hosts};format={dict(options).get(12, b"2") == b"2"}'
@@ -157,42 +259,66 @@ def decode_advertisement(data, host, local):
     if payload.endswith(b'\0'):
         payload = payload[:-1]
     value = json.loads(payload.decode('utf-8'), object_pairs_hook=unique_json)
-    if not isinstance(value, dict) or value.get('wlanIp') != host or value.get('bType') != 5:
-        raise ValueError('discovery address or business mismatch')
+    if not isinstance(value, dict) or value.get('wlanIp') != host:
+        raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_ip')
+    business = value.get('bType', 0)
+    if type(business) is not int or business not in (0, 5):
+        raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_business')
     caps = value.get('capabilityBitmap')
+    mode = value.get('mode')
     kind = DEVICE_KINDS.get(value['type'], 'unknown') if type(value.get('type')) is int else 'unknown'
-    # An idle HarmonyOS 7 phone answers discovery without the SHARE bit, yet
-    # accepts Huawei Share on its advertised port. Other types must advertise it.
-    if (not isinstance(caps, list) or not 1 <= len(caps) <= 4 or any(type(v) is not int or not 0 <= v < 2**32 for v in caps)
-            or not (caps[0] & SHARE_CAPABILITY or kind in ('phone', 'tablet'))
-            or type(value.get('mode')) is not int or value['mode'] not in (0, 1, 2, 10)):
-        mode = value.get('mode')
-        shape = f'mode={mode}' if type(mode) is int and 0 <= mode <= 255 else 'mode=invalid'
-        if isinstance(caps, list) and len(caps) <= 4 and all(type(v) is int and 0 <= v < 2**32 for v in caps):
-            shape += ';caps=' + ','.join(str(v) for v in caps)
-        raise ValueError('not a Huawei Share discovery record:' + shape)
-    service = value.get('serviceData')
-    if not isinstance(service, str) or len(service) > 256:
-        raise ValueError('invalid discovery service data')
-    ports = [item[5:] for item in service.split(',') if item.startswith('port:')]
-    if len(ports) != 1 or not ports[0].isascii() or not ports[0].isdigit() or not 1 <= int(ports[0]) <= 65535:
-        raise ValueError('invalid or ambiguous discovery port')
+    mobile = kind in ('phone', 'tablet')
+    if (not isinstance(caps, list) or not 1 <= len(caps) <= 4
+            or any(type(v) is not int or not 0 <= v < 2**32 for v in caps)
+            or type(mode) is not int or mode not in (0, 1, 2, 10)):
+        raise ValueError('not a Huawei Share discovery record')
+    share = bool(caps[0] & SHARE_CAPABILITY)
+    # HarmonyOS 7's idle reply can omit SHARE. This exception is limited
+    # to current-format mobile endpoints with an actual advertised port.
+    if (business == 0 and (not mobile or mode == 2 or not share)) or (not share and not mobile):
+        raise ValueError('not a Huawei Share discovery record')
+    bound_uri = value.get('coapUri') in (f'coap://{host}/device_discover', f'coap://{host}:5684/device_discover')
+    if business == 0 and 'coapUri' in value and not bound_uri:
+        raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_query_invalid')
     identity = value.get('deviceId')
     name = value.get('devicename', 'Huawei')
-    if not isinstance(identity, str) or not 1 <= len(identity) <= 512 or not isinstance(name, str) or not 1 <= len(name) <= 100 or any(ord(c) < 32 for c in name):
+    if (not isinstance(identity, str) or not 1 <= len(identity) <= 512
+            or not isinstance(name, str) or not 1 <= len(name) <= 100
+            or any(ord(c) < 32 or 0xd800 <= ord(c) <= 0xdfff for c in name)):
         raise ValueError('invalid discovery identity metadata')
-    # Ephemeral routing ID only: never feed this into anDrop's trusted-device IDs.
-    identifier = 'huawei:' + hashlib.sha256((host + '\0' + identity).encode()).hexdigest()
-    # PC + osType:2 is the Apple compatibility advertisement already emitted
-    # by anDrop and Petal. Transport is not manufacturer identity. Use this
-    # optional, self-reported hint only for display, never for peer trust.
+    service = value.get('serviceData', '')
+    if not isinstance(service, str):
+        raise _RejectedDiscovery('invalid discovery service data', 'discovery_service_type')
+    if len(service) > 256:
+        raise _RejectedDiscovery('invalid discovery service data', 'discovery_service_length')
     extension = value.get('extendServiceData')
+    if business == 0 and isinstance(extension, str):
+        _classify_hbn(value, extension.split(','), service, by_number, token_size, confirmable,
+                      query_hosts, destination)
+    if service:
+        port = _share_port([item[5:] for item in service.split(',') if item.startswith('port:')])
+    elif include_queries and mode == 1 and mobile and share and bound_uri and by_number.get(3, query_hosts[0]) in query_hosts:
+        port = None
+    else:
+        if mode == 1 and 'coapUri' in value and not bound_uri:
+            raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_query_invalid')
+        reason = 'discovery_service_empty' if 'serviceData' in value else 'discovery_service_missing'
+        raise _RejectedDiscovery('invalid discovery service data', reason)
+    # These identifiers are ephemeral routing keys, not trusted identities.
+    identifier = 'huawei:' + hashlib.sha256((host + '\0' + identity).encode()).hexdigest()
     os_types = []
     if isinstance(extension, str) and len(extension) <= 256:
         os_types = [item.partition(':')[2] for item in extension.split(',') if item.partition(':')[0] == 'osType']
     brand = 'Apple' if kind == 'computer' and os_types == ['2'] else 'Huawei'
-    return {'id': identifier, 'host': host, 'port': int(ports[0]), 'name': name, 'brand': brand,
-            'kind': kind, 'last': time.monotonic()}, confirmable, data[2:4]
+    peer = {'id': identifier, 'host': host, 'port': port, 'name': name, 'brand': brand,
+            'kind': kind, 'last': time.monotonic()}
+    if mobile and port is not None:
+        key = _mobile_endpoint_key(host, identity)
+        if key is not None:
+            peer['_endpoint_key'] = key
+    if business == 0:
+        peer['legacy'] = True
+    return peer, confirmable, data[2:4]
 
 
 def advertisement(local, port, identity, name, discovering=False):
@@ -203,6 +329,29 @@ def advertisement(local, port, identity, name, discovering=False):
     if discovering:
         value['coapUri'] = f'coap://{local}:5684/device_discover'
     return b'\x42\x02' + secrets.token_bytes(4) + b'\xbd\x02device_discover\x11\x32\xff' + json.dumps(value, separators=(',', ':')).encode()
+
+
+def legacy_advertisement(local, port, identity, name, destination, discovering=False, *,
+                         broadcast=False, query_sequence=None, nearby_summary=None, hbn_reply=False):
+    """nStackX POST with Uri-Host, Uri-Path and a single C terminator."""
+    host = str(ipaddress.IPv4Address(destination)).encode('ascii')
+    length = bytes([0x30 + len(host)]) if len(host) < 13 else bytes([0x3d, len(host) - 13])
+    # HBN expects NON even for direct replies, older OpenHarmony expects CON.
+    header = b'\x50\x02' if discovering or broadcast or hbn_reply else b'\x40\x02'
+    display = name[:60].encode('utf-8')[:63].decode('utf-8', errors='ignore') or 'anDrop'
+    extension = 'osType:2,nbVer:9,rssi:-58,abl:8'
+    if nearby_summary is not None:
+        extension = f'summary:{nearby_summary.hex().upper()},osType:2,nbVer:9,abl:8'
+    value = {'deviceId': json.dumps({'UDID': identity}, separators=(',', ':')), 'devicename': display,
+             'type': 12, 'hicomversion': '', 'mode': 1 if discovering else 10, 'deviceHash': '',
+             'serviceData': f'port:{port},', 'extendServiceData': extension, 'wlanIp': local,
+             'capabilityBitmap': [SHARE_CAPABILITY], 'bType': 0, 'bData': ''}
+    if discovering:
+        value['coapUri'] = f'coap://{local}/device_discover'
+        if query_sequence is not None:
+            value['seqNo'] = query_sequence
+    return (header + secrets.token_bytes(2) + length + host + b'\x8d\x02device_discover\xff'
+            + json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode() + b'\0')
 
 
 def place_exclusive(source, destination):
@@ -334,47 +483,189 @@ class HuaweiRuntime:
         self.identity_path = IDENTITY; self.persistent = False
         self.loop = None
         self.responses = {}
-        self.last_rejection = 0
-    def datagram(self, obj):
-        if not self.enabled or self.local is None or obj.get('local') != self.local.address or obj.get('port') != 5684:
-            return
-        try:
-            data = b''
-            data = base64.b64decode(obj.get('data', ''), validate=True)
-            peer, confirmable, message_id = decode_advertisement(data, obj.get('host'), self.local)
-        except (ValueError, TypeError, KeyError, RecursionError) as error:
-            # Bare 4-byte CoAP ACKs answer our own confirmable datagrams.
-            if len(data) > 4 and time.monotonic() - self.last_rejection >= 2:
-                self.last_rejection = time.monotonic()
-                code = next((c for prefix, c in REJECTION_CODES if str(error).startswith(prefix)), 'malformed')
-                self.emit('diagnostic', detail='huawei_discovery_rejected', phase=code, error_type=type(error).__name__)
-            return
+        self.incoming_queries = {}
+        self._seen_queries = {}
+        self._facts = {}
+        self.last_rejection = float('-inf')
+        self._legacy_publish = float('-inf')
+        self._legacy_sequence = secrets.randbelow(65536)
+        self._nearby_summary = None
+
+    def _reset_discovery(self):
+        self.responses.clear()
+        self.incoming_queries.clear()
+        self._seen_queries.clear()
+        self.peers.clear()
+        self._facts.clear()
+        self._nearby_summary = None
+        self._legacy_publish = float('-inf')
+
+    def _fact(self, detail, now, phase='discovery'):
+        # Per-reason cooldown: unrelated traffic must not mask a valid query
+        # or a different rejection. Keys are fixed, never supplied by peers.
+        if now - self._facts.get((detail, phase), float('-inf')) >= 2:
+            self._facts[detail, phase] = now
+            self.emit('diagnostic', detail=detail, phase=phase)
+
+    def _accepting_queries(self):
+        # The listener is detached from the run loop before receive() runs.
+        return (self.enabled and self.active is None
+                and self.engine.huawei_enabled and self.engine.scan_enabled
+                and not getattr(self.engine, '_observer_sleep', False) and not self.engine.busy)
+
+    def _can_reply(self):
+        return self.listener is not None and self._accepting_queries()
+
+    def _reply_due(self, host, family, now):
+        key = host, family
+        if now - self.responses.get(key, float('-inf')) < 2:
+            return False
+        self.responses[key] = now
+        if len(self.responses) > 128:
+            self.responses.pop(min(self.responses, key=self.responses.get))
+        return True
+
+    def _new_query(self, host, raw, now):
+        # An exact retransmission may get another discovery reply, but
+        # cannot renew or reopen a one-shot inbound source match.
+        key = host, hashlib.sha256(raw).digest()
+        self._seen_queries = {k: at for k, at in self._seen_queries.items() if now - at < 10}
+        if key in self._seen_queries or len(self._seen_queries) >= 128:
+            return False
+        self._seen_queries[key] = now
+        return True
+
+    def _record_endpoint(self, peer, now):
         previous = self.peers.get(peer['id'])
+        key = peer.get('_endpoint_key')
+        if previous is None and key is not None:
+            previous = next((p for p in self.peers.values() if p.get('_endpoint_key') == key), None)
+
+        if previous is not None:
+            legacy = peer.get('legacy', False)
+            was_legacy = previous.get('legacy', False)
+            if 0 <= now - previous['last'] < 10:
+                if legacy and not was_legacy:
+                    # A legacy broadcast cannot overwrite or extend a current route.
+                    return
+                if legacy == was_legacy:
+                    # Keep a selection stable across formatting changes.
+                    peer['id'] = previous['id']
+            if previous['id'] != peer['id']:
+                del self.peers[previous['id']]
+
         self.peers[peer['id']] = peer
-        if previous is None or previous['port'] != peer['port']:
+        if previous is None or previous['port'] != peer['port'] or previous['id'] != peer['id']:
             self.emit('diagnostic', detail='huawei_peer_discovered', phase='discovery')
         if len(self.peers) > 64:
             self.peers.pop(min(self.peers, key=lambda k: self.peers[k]['last']))
+
+    def datagram(self, obj):
+        if (not self.enabled or self.local is None or obj.get('local') != self.local.address
+                or obj.get('port') != 5684 or not self.engine.huawei_enabled):
+            return
+        host, now = obj.get('host'), time.monotonic()
+        data = b''
+        try:
+            data = base64.b64decode(obj.get('data', ''), validate=True)
+            peer, confirmable, message_id = decode_advertisement(
+                data, host, self.local, include_queries=True, destination=obj.get('destination'))
+        except _HBNObservation as observation:
+            self._fact('huawei_hbn_observed', now)
+            if observation.query and self._can_reply() and not self.engine.trusted_only:
+                if self._new_query(host, data, now):
+                    self.incoming_queries.pop(host, None)
+                if self._reply_due(host, 'hbn', now):
+                    self.send_datagram(host, self.legacy_packet(host, False, hbn_reply=True))
+                    self._fact('huawei_hbn_reply', now)
+            return
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
+            # Keep coarse rejection events for old report readers.
+            if len(data) > 4 and now - self.last_rejection >= 2:
+                self.last_rejection = now
+                code = next((c for prefix, c in REJECTION_CODES if str(error).startswith(prefix)), 'malformed')
+                kind = 'ValueError' if isinstance(error, _RejectedDiscovery) else type(error).__name__
+                self.emit('diagnostic', detail='huawei_discovery_rejected', phase=code, error_type=kind)
+            if isinstance(error, _RejectedDiscovery):
+                self._fact('huawei_discovery_reason', now, error.reason)
+            return
+
         if confirmable:
-            self.send_datagram(peer['host'], b'\x60\x00' + message_id)
-        if time.monotonic() - self.responses.get(peer['host'], 0) >= 2:
-            self.responses[peer['host']] = time.monotonic()
-            if len(self.responses) > 64:
-                self.responses.pop(min(self.responses, key=self.responses.get))
-            # Always answer as a receiver (PUBLISH_MODE_PROACTIVE): phones do not
-            # list a mode-1 discoverer, even while our own recipient picker is open.
-            self.send_datagram(peer['host'], self.packet(discovering=False))
-        if self.engine.discovering:
+            self.send_datagram(host, b'\x60\x00' + message_id)
+        legacy = peer.get('legacy', False)
+        query = peer['port'] is None
+        if query:
+            self._fact('huawei_query_only', now)
+            if not self._can_reply():
+                return
+            if self._new_query(host, data, now):
+                self.incoming_queries[host] = peer
+                if len(self.incoming_queries) > 64:
+                    self.incoming_queries.pop(min(self.incoming_queries, key=lambda k: self.incoming_queries[k]['last']))
+        else:
+            self._record_endpoint(peer, now)
+            self.incoming_queries.pop(host, None)
+        # Send mode 10 replies even when the recipient picker is searching.
+        if (not legacy or self._can_reply()) and self._reply_due(host, 'legacy' if legacy else 'current', now):
+            self.send_datagram(host, self.legacy_packet(host, False) if legacy else self.packet(False))
+            if query:
+                self._fact('huawei_query_reply', now)
+            if legacy:
+                self._fact('huawei_legacy_reply', now)
+        if not query and self.engine.discovering:
             self.engine.publish_peers()
+
     def send_datagram(self, host, data):
         self.emit('huawei_datagram', host=host, data=base64.b64encode(data).decode())
+
     def packet(self, discovering=None):
         discovering = self.engine.discovering if discovering is None else discovering
         return advertisement(self.local.address, self.port, self.identity, self.engine.name, discovering)
+
+    def legacy_packet(self, destination, discovering, *, broadcast=False, hbn_reply=False):
+        summary = None
+        if self._can_reply() and not self.engine.trusted_only:
+            # A random discovery summary is local to this listener. It is
+            # neither the user's account ID nor a persistent trust decision.
+            if self._nearby_summary is None:
+                self._nearby_summary = secrets.token_bytes(20)
+            summary = self._nearby_summary
+        if discovering:
+            self._legacy_sequence = (self._legacy_sequence + 1) % 65536
+        return legacy_advertisement(self.local.address, self.port, self.identity, self.engine.name,
+                                    destination, discovering, broadcast=broadcast, nearby_summary=summary,
+                                    query_sequence=self._legacy_sequence, hbn_reply=hbn_reply)
+
+    def announce(self):
+        self.send_datagram('broadcast', self.packet())
+        self.send_datagram('multicast', self.packet())
+        if not self._can_reply():
+            return
+        now = time.monotonic()
+        group = str(self.local.network.broadcast_address)
+        if now - self._legacy_publish >= 3:
+            self.send_datagram('broadcast', self.legacy_packet(group, False, broadcast=True))
+            self._legacy_publish = now
+        if self.engine.discovering:
+            self.send_datagram('broadcast', self.legacy_packet(group, True, broadcast=True))
+
     def visible_peers(self):
         now = time.monotonic()
-        self.peers = {k: p for k, p in self.peers.items() if now - p['last'] < 10}
+        self.peers = {k: p for k, p in self.peers.items() if 0 <= now - p['last'] < 10}
+        self.incoming_queries = {k: p for k, p in self.incoming_queries.items() if 0 <= now - p['last'] < 10}
         return [{k: p[k] for k in ('id', 'name', 'brand', 'kind')} for p in self.peers.values()]
+
+    def _incoming_candidates(self, host):
+        # The connected socket's source may match a portless search once.
+        # Authentication and receive approval remain entirely downstream.
+        self.visible_peers()
+        candidates = [p for p in self.peers.values() if host == p['host']]
+        query = self.incoming_queries.pop(host, None)
+        if not candidates and query is not None and self._accepting_queries():
+            candidates.append(query)
+            self._fact('huawei_query_match', time.monotonic())
+        return candidates
+
     def cancel(self):
         self.cancel_receive()
         for children in self.senders.values():
@@ -396,8 +687,9 @@ class HuaweiRuntime:
                     allowed = self.engine.huawei_enabled
                     addresses = await asyncio.to_thread(interfaces)
                     current = next((a for a in addresses if a.interface == 'en0'), None)
-                    if not allowed or current is None or (self.local and self.local.address != current.address):
+                    if not allowed or current is None or (self.local and self.local != current):
                         self.enabled = False
+                        self._reset_discovery()
                         self.emit('huawei_discovery', enabled=False)
                         if self.children: self.children.close()
                         self.children = self.listener = None
@@ -411,8 +703,7 @@ class HuaweiRuntime:
                     self.enabled = True
                     self.emit('huawei_discovery', enabled=True)
                     if not self.engine.busy:
-                        self.send_datagram('broadcast', self.packet())
-                        self.send_datagram('multicast', self.packet())
+                        self.announce()
                     if self.listener and self.listener.stdout and await asyncio.to_thread(self.readable):
                         selected = self.listener
                         self.listener = None
@@ -428,6 +719,7 @@ class HuaweiRuntime:
                     # A transient interface/listener failure must not disable
                     # Huawei discovery until the application is restarted.
                     self.enabled = False
+                    self._reset_discovery()
                     if self.children: self.children.close()
                     self.children = self.listener = None
                     # Discovery is independent of an active outgoing transfer.
@@ -477,6 +769,9 @@ class HuaweiRuntime:
         self.identity = self.receiver.auth.protocol_v2_identity(public)
         self.node_id = self.receiver.auth.meta_node_id(public)
         self.children = Processes()
+        self.incoming_queries.clear()
+        self.responses.clear()
+        self._nearby_summary = None
         self.listener = TCPListener(self.local.address)
         self.port = self.listener.port
         self.children.append(self.listener)
@@ -493,8 +788,7 @@ class HuaweiRuntime:
             host = process.peer_address()
         except OSError:
             children.close(); return
-        self.visible_peers()
-        candidates = [p for p in self.peers.values() if host == p['host']]
+        candidates = self._incoming_candidates(host)
         if not candidates or self.engine.busy:
             self.emit('diagnostic', detail='huawei_incoming_rejected', phase='busy' if self.engine.busy else 'undiscovered_peer')
             children.close(); return
@@ -666,6 +960,20 @@ def send_worker():
 
 def runtime_check():
     """Packaging check with no network or filesystem mutations."""
+    local = LANAddress('en0', '192.168.30.2', ipaddress.ip_network('192.168.30.0/24'))
+    host = '192.168.30.3'
+    query = (b'\x50\x02\x00\x01\xbd\x02device_discover\xff'
+             b'{"deviceId":"check","type":14,"wlanIp":"192.168.30.3","mode":1,'
+             b'"capabilityBitmap":[256],"coapUri":"coap://192.168.30.3/device_discover"}\0')
+    peer, _, _ = decode_advertisement(query, host, local, include_queries=True)
+    if not peer.get('legacy') or peer['port'] is not None:
+        raise RuntimeError('Huawei legacy discovery packaging check failed')
+    try:
+        decode_advertisement(query, host, local)
+    except _RejectedDiscovery:
+        pass
+    else:
+        raise RuntimeError('Portless search became a send endpoint')
     transfer = protocol('huawei-transfer-probe')
     protocol('huawei-receive-probe')
     protocol('huawei-receive-channels')

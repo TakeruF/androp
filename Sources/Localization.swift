@@ -15,7 +15,16 @@ import Foundation
     else { arguments["AppleLanguages"] = [selected == "zh" ? "zh-Hans" : "en"] }
     UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
 }
-@MainActor func L(_ english: String, _ chinese: String) -> String { appLanguage() == "zh" ? chinese : english }
+@MainActor func L(_ english: String, _ chinese: String) -> String {
+    // The original compatibility UI uses Downloads as its destination. The
+    // integrated host chooses the save folder and prompts only when needed.
+    #if XIAOMI_DEV
+    if english == "Receive in Downloads?" {
+        return appLanguage() == "zh" ? "接收同账号设备发来的文件？" : "Receive files from your Xiaomi device?"
+    }
+    #endif
+    return appLanguage() == "zh" ? chinese : english
+}
 
 @MainActor func fileCountLabel(_ count: Int) -> String {
     L("\(count) \(count == 1 ? "file" : "files")", "\(count) 个文件")

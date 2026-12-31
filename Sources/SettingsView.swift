@@ -126,7 +126,7 @@ struct SettingsView: View {
 
     private var results: [SettingsSection] {
         SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable,
-                                xiaomiAvailable: XiaomiLinkModel.isAvailable, vivoSuiteAvailable: model.vivoSuiteState != .absent)
+                                xiaomiAvailable: XiaomiSharing.unifiedAvailable, vivoSuiteAvailable: model.vivoSuiteState != .absent)
     }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
@@ -484,17 +484,22 @@ struct SettingsView: View {
             settingSwitch(SettingsSection.autoAcceptTitle, isOn: Binding(
                 get: { model.autoAcceptTrusted }, set: { model.changeAutoAcceptTrusted($0) }
             ))
-            if XiaomiLinkModel.isAvailable {
+            if XiaomiSharing.unifiedAvailable {
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
-                    if !model.xiaomi.enabled {
-                        XiaomiLinkSettings(model: model.xiaomiLink, logo: BrandLogos.xiaomiAccount,
-                                           artwork: AppArtwork(size: 40), autoAcceptTrusted: model.autoAcceptTrusted)
-                            .onAppear { model.xiaomiLink.restore() }
-                        Divider()
+                    XiaomiAccountRow(sharing: model.xiaomi, destination: model.destination, busy: model.busy)
+                    if model.xiaomiPolicyFailed {
+                        hint(L("Xiaomi receiving is paused. Couldn’t save the receive settings.",
+                               "无法保存接收设置，小米同账号接收已暂停。"))
                     }
-                    XiaomiSharingSettings(sharing: model.xiaomi,
-                        busy: model.busy || model.xiaomiLink.busy || model.xiaomiLink.showingPairing || model.xiaomiLink.confirmingRemoval)
+                    if model.xiaomiDeliveryFailed {
+                        hint(L("Some Xiaomi files couldn’t be saved. They’re still on this Mac. Check the save folder and try again.",
+                               "部分小米文件未能保存，已暂存于这台 Mac。请检查保存位置后重试。"))
+                        HStack {
+                            Button(L("Retry Saving", "重试保存"), action: model.collectXiaomiFiles).disabled(model.busy)
+                            Button(L("Show Pending Files", "查看暂存文件"), action: model.showXiaomiPendingFiles)
+                        }
+                    }
                 }.id(SettingsSection.xiaomiAccount)
             }
             if model.vivoSuiteState != .absent {
@@ -856,6 +861,7 @@ extension DiagnosticsStore.Event {
         case "vivo_version": step = L("Version check", "协议版本检查")
         case "vivo_approval": step = direction == "send" ? L("Phone approval", "手机确认") : L("Mac approval", "Mac 确认")
         case "vivo_auth": step = L("Authentication", "身份验证")
+        case "vivo_capability": step = L("Compatibility check", "兼容性检查")
         case "vivo_prepare": step = L("File preparation", "准备文件")
         case "vivo_file_offer": step = L("File details", "文件信息")
         case "vivo_upload": step = L("Upload", "上传文件")
@@ -882,10 +888,153 @@ extension DiagnosticsStore.Event {
         case "vivo_peer_error": result = L("Phone returned an error", "手机返回错误")
         case "vivo_peer_mismatch": result = L("Device mismatch", "设备不匹配")
         case "vivo_phone_auth_failed": result = L("Phone authentication failed", "手机验证失败")
+        case "vivo_cap_invalid": result = L("Invalid capability reply", "设备能力回复无效")
+        case "vivo_cap_conflict": result = L("Conflicting capability fields", "设备能力信息不一致")
+        case "vivo_cap_srp_missing": result = L("Missing SRP flag", "缺少 SRP 标记")
+        case "vivo_cap_srp_disabled": result = L("SRP disabled", "未启用 SRP")
+        case "vivo_cap_srp_type": result = L("Invalid SRP flag format", "SRP 标记格式异常")
+        case "vivo_cap_version_missing": result = L("Missing protocol version", "缺少协议版本")
+        case "vivo_cap_version_invalid": result = L("Invalid protocol version", "协议版本无效")
+        case "vivo_cap_version_old": result = L("Protocol version too old", "协议版本过低")
+        case "vivo_cap_version_int": result = L("Version ≥ 2501 (number)", "版本 ≥ 2501（数字）")
+        case "vivo_cap_version_text": result = L("Version ≥ 2501 (text)", "版本 ≥ 2501（文本）")
         case "vivo_failed": result = L("Failed", "失败")
         default: return nil
         }
         return step + " · " + result
+    }
+}
+
+private struct XiaomiAccountRow: View {
+    @ObservedObject var sharing: XiaomiSharing
+    let destination: String
+    let busy: Bool
+    @State private var confirmingUnlink = false
+
+    private var blocked: Bool { busy || sharing.busy }
+    private var needsUnlink: Bool {
+        sharing.unifiedSignedIn || ["broken", "registrationFailed"].contains(sharing.phase)
+    }
+
+    private var subtitle: String {
+        if sharing.restoringUnifiedAccount { return L("Checking sign-in…", "正在检查登录状态…") }
+        if sharing.switching { return L("Please wait…", "请稍候…") }
+        if sharing.receiving { return L("Receiving files…", "正在接收文件…") }
+        if sharing.enrolling { return sharing.status }
+        if sharing.unifiedSignedIn {
+            return L("Xiaomi Share accepts files only from devices on this account.",
+                     "小米互传仅接收同账号设备发来的文件。")
+        }
+        return L("Scan once after this update to stay signed in on this Mac.",
+                 "更新后需重新扫码一次，之后会保持登录。")
+    }
+
+    private var issue: String? {
+        if sharing.switching || sharing.enrolling { return nil }
+        if !sharing.switchError.isEmpty { return sharing.switchError }
+        switch sharing.phase {
+        case "expired": return L("The QR code expired. Scan a new code.", "二维码已过期，请重新扫码。")
+        case "failed", "wrongAccount", "switchFailed", "registrationFailed", "broken":
+            return sharing.status
+        case "" where !sharing.status.isEmpty && sharing.status != XiaomiProblem.signIn.message:
+            return sharing.status
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                if let logo = BrandLogos.xiaomiAccount {
+                    Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
+                        .frame(width: 31, height: 31)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .circular))
+                        .frame(width: 38, height: 38).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(L("Xiaomi Account", "小米账号")).font(.headline)
+                        if sharing.switching || sharing.phase == "start" || sharing.phase == "register" {
+                            ProgressView().controlSize(.small).accessibilityHidden(true)
+                        } else if sharing.unifiedSignedIn {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                .accessibilityLabel(L("Linked", "已关联"))
+                        }
+                    }
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                accountAction.fixedSize().disabled(blocked || sharing.restoringUnifiedAccount)
+            }
+            if let issue {
+                Text(issue).font(.callout).foregroundStyle(.red)
+            }
+            if sharing.phase == "scan", let image = sharing.qr {
+                Image(nsImage: image).interpolation(.none).resizable().scaledToFit()
+                    .frame(width: 168, height: 168).padding(8).background(.white)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel(L("Xiaomi sign-in QR code", "小米账号登录二维码"))
+            }
+            if sharing.unifiedSignedIn, let mode = sharing.mode, let kind = sharing.certificateType {
+                DisclosureGroup(L("Device Profile", "设备身份")) {
+                    VStack(alignment: .leading, spacing: 5) { profile(mode, kind: kind) }
+                        .padding(.top, 4)
+                }
+                .font(.callout)
+            }
+            if sharing.received > 0 {
+                Button(L("Open Save Folder · \(sharing.received) received this session", "打开保存位置 · 本次已接收 \(sharing.received) 个文件")) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: destination, isDirectory: true))
+                }.buttonStyle(.link)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear { sharing.refresh() }
+        .onDisappear {
+            if !blocked, sharing.phase == "start" || sharing.phase == "scan" { sharing.cancelScan() }
+        }
+        .alert(L("Unlink Xiaomi Account on this Mac?", "在这台 Mac 上解除小米账号关联？"),
+               isPresented: $confirmingUnlink) {
+            Button(L("Cancel", "取消"), role: .cancel) {}
+            Button(L("Unlink", "解除关联"), role: .destructive) {
+                guard !blocked, !sharing.enrolling, needsUnlink else { return }
+                sharing.unlinkUnifiedAccount()
+            }
+        } message: {
+            Text(L("This removes the current link and its device profiles. Received files and registrations from older versions are kept.",
+                   "将移除当前关联及其设备身份。已接收的文件和旧版本的注册信息会保留。"))
+        }
+    }
+
+    @ViewBuilder private var accountAction: some View {
+        if sharing.enrolling {
+            Button(L("Cancel", "取消"), action: sharing.cancelScan).disabled(sharing.phase == "register")
+        } else if needsUnlink {
+            Button(L("Unlink", "解除关联")) { confirmingUnlink = true }
+        } else {
+            Button(L("Link Account", "关联账号"), action: sharing.startUnifiedLogin)
+                .accessibilityLabel(L("Link Xiaomi Account", "关联小米账号"))
+        }
+    }
+
+    @ViewBuilder private func profile(_ mode: String, kind: Int) -> some View {
+        let mac = mode == "macbook"
+        let name = mac ? "MacBook" : L("Tablet", "平板")
+        HStack {
+            Text(L("\(name) · Certificate type \(kind)", "\(name) · 证书类型 \(kind)"))
+            if !sharing.enrolling {
+                Spacer(minLength: 8)
+                let title = !sharing.hasMacBook ? L("Request MacBook Certificate…", "申请 MacBook 证书…") :
+                    (mac ? L("Switch to Tablet", "切回平板模式") : L("Switch to MacBook", "切换到 MacBook"))
+                Button(title, action: sharing.changeIdentity).disabled(blocked)
+            }
+        }
+        if !sharing.hasMacBook {
+            Text(L("A MacBook profile is optional. Scan with the same account to add one.",
+                   "MacBook 身份为可选项。如需添加，请用同一账号扫码。"))
+                .font(.callout).foregroundStyle(.secondary)
+        }
     }
 }
 

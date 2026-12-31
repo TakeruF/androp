@@ -179,6 +179,21 @@ final class DiagnosticsStore {
     static let states: Set<String> = ["preparing", "waiting", "verifying", "connecting", "request", "transferring", "confirming", "complete", "failed", "declined", "cancelled"]
     // Keep these finite even for discovery. Neither protocol extensions nor
     // vendor-provided strings should become fields in a shareable report.
+    static let vivoCapabilityCodes: Set<String> = [
+        "vivo_cap_invalid", "vivo_cap_conflict", "vivo_cap_srp_missing", "vivo_cap_srp_disabled",
+        "vivo_cap_srp_type", "vivo_cap_version_missing", "vivo_cap_version_invalid",
+        "vivo_cap_version_old", "vivo_cap_version_int", "vivo_cap_version_text"
+    ]
+    static let huaweiDiscoveryCodes: Set<String> = [
+        "huawei_query_only", "huawei_hbn_observed", "huawei_legacy_reply",
+        "huawei_hbn_reply", "huawei_query_match", "huawei_query_reply"
+    ]
+    static let huaweiDiscoveryReasons: Set<String> = [
+        "discovery_source", "discovery_ip", "discovery_business", "discovery_service_missing",
+        "discovery_service_type", "discovery_service_length", "discovery_service_empty",
+        "discovery_port_missing", "discovery_port_multiple", "discovery_port_format",
+        "discovery_port_zero", "discovery_port_range", "discovery_query_invalid", "discovery_summary_invalid"
+    ]
     static let vivoCodes: Set<String> = Set([
         "vivo_native_ready", "vivo_native_query", "vivo_native_busy", "vivo_native_expired",
         "vivo_native_waiting", "vivo_native_stopped", "vivo_native_connecting", "vivo_native_request_port",
@@ -199,11 +214,11 @@ final class DiagnosticsStore {
         "vivo_declined", "vivo_peer_error", "vivo_peer_mismatch", "vivo_timeout", "vivo_cancelled",
         "vivo_failed", "vivo_invalid", "vivo_other", "vivo_closed", "vivo_phone_busy",
         "vivo_phone_cloud_busy", "vivo_phone_auth_failed"
-    ] + (0...8).flatMap { ["lan_vivo_candidates_\($0)", "lan_vivo_ui_\($0)"] })
+    ] + (0...8).flatMap { ["lan_vivo_candidates_\($0)", "lan_vivo_ui_\($0)"] }).union(vivoCapabilityCodes)
     static let vivoPhases: Set<String> = [
         "vivo_selection", "vivo_local_route", "vivo_websocket", "vivo_version", "vivo_file_offer",
         "vivo_approval", "vivo_http_download", "vivo_archive", "vivo_receipt", "vivo_save",
-        "vivo_connect", "vivo_auth", "vivo_prepare", "vivo_upload"
+        "vivo_connect", "vivo_auth", "vivo_capability", "vivo_prepare", "vivo_upload"
     ]
     static let codes: Set<String> = vivoCodes.union(["lyra_receive_failed", "lyra_listening", "xiaomi_link_ready", "xiaomi_link_closed", "xiaomi_link_mismatch", "xiaomi_share_requested", "xiaomi_share_failed", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"])
     /// Native Huawei UDP transport phases. Each value is a fixed token chosen by
@@ -240,6 +255,23 @@ final class DiagnosticsStore {
         guard let event = value["event"] as? String, ["transfer", "diagnostic", "ready", "error"].contains(event) else { return nil }
         func allowed(_ field: String, _ values: Set<String>) -> String? {
             guard let text = value[field] as? String, values.contains(text) else { return nil }; return text
+        }
+        // Discovery is never associated with a transfer. Even a UUID-shaped
+        // device ID must not be copied into a report as a transfer ID.
+        if let code = allowed("detail", huaweiDiscoveryCodes) {
+            guard event == "diagnostic", value["phase"] as? String == "discovery" else { return nil }
+            return Event(time: now.ISO8601Format(), event: event, code: code, phase: "discovery")
+        }
+        if value["detail"] as? String == "huawei_discovery_reason" {
+            guard event == "diagnostic", let reason = allowed("phase", huaweiDiscoveryReasons) else { return nil }
+            return Event(time: now.ISO8601Format(), event: event, code: "huawei_discovery_reason", phase: reason)
+        }
+        if value["phase"] as? String == "vivo_capability" || allowed("detail", vivoCapabilityCodes) != nil {
+            guard event == "diagnostic", value["phase"] as? String == "vivo_capability",
+                  let code = allowed("detail", vivoCapabilityCodes) else { return nil }
+            return Event(time: now.ISO8601Format(), event: event,
+                         transfer: transferID(value["transfer_id"] as? String),
+                         direction: allowed("direction", ["send", "receive"]), code: code, phase: "vivo_capability")
         }
         let rawType = value["error_type"] as? String
         let isHuaweiReceive = event == "diagnostic" && value["detail"] as? String == "huawei_receive_failed"

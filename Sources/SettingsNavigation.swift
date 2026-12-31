@@ -62,7 +62,7 @@ enum SettingsSection: CaseIterable {
 
     var labels: (en: String, zh: String, keywords: String) {
         switch self {
-        case .xiaomiAccount: ("Xiaomi Account", "小米账号", "mi account sign in login QR link unlink 70036 registration certificate keychain 扫码 登录 二维码 关联 解除 注册 证书 钥匙串")
+        case .xiaomiAccount: ("Xiaomi Account", "小米账号", "mi account sign in login QR link unlink 70036 registration certificate MacBook tablet device profile same account 扫码 登录 二维码 关联 解除 注册 证书 同账号 平板 设备身份")
         case .finder: ("Finder Share Menu", "访达共享菜单", "sharing extension set up enable right click 共享扩展 右键 设置 启用")
         case .startup: ("Language & Startup", "语言与启动", "open at login english chinese system default 登录时启动 开机 自启 中文 英文 跟随系统")
         case .notifications: ("Notifications", "通知", "show progress persistent alerts banners 显示进度通知 横幅 提醒 持续")
