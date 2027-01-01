@@ -23,6 +23,14 @@ python3.14 -m venv .venv
 
 release.json保存版本、单调build、最低OS和公开feed。ANDROP_VERSION/ANDROP_BUILD可本地覆盖；正式打包拒绝与配置不符。
 
+### 许可与对应源代码
+
+构建会把 `LICENSE`、`NOTICE.md`、第三方许可和 `Source.json` 放入应用，然后才签名。`Source.json` 记录版本、提交和源文件摘要。使用 Developer ID 签名时，源文件必须已提交，否则构建停止。本地临时签名不受此限制。
+
+应用附带 anDropMi，因此还需要稳定版 Rust。`build.py` 会调用 `scripts/build-mi.py`，并校验固定提交的上游文件。已有结果可通过 `ANDROP_MI_DIR` 复用。
+
+发行前运行 `scripts/package-corresponding-source.py` 和 `scripts/check-license-compliance.py`。完整步骤见 [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md)（日语）。
+
 ### GitHub Actions 双架构构建
 
 “Build anDrop for macOS” 分别在 Intel 和 Apple Silicon 上原生构建，生成两个独立的 ZIP。推送到 `main` 或 `codex/macos-intel-actions`、向 `main` 提交 PR 时自动运行。工作流进入默认分支后，也可在 Actions 中选择 Run workflow。下载对应架构的 Artifact，解压其中的 ZIP 即可得到 anDrop.app。
@@ -74,6 +82,7 @@ helper将stapled app与Applications链接打DMG、签DMG、生成含中文说明
 - `anDrop-<version>-arm64.dmg`
 - `appcast.xml`
 - `SHA256SUMS.txt`
+- `anDrop-<version>-<build>-source.zip` 和 `source-<build>.json`，附带 anDropMi 时还有 `anDropMi-<version>-<build>-source.zip`
 
 GitHub release正文用 `docs/releases/<version>.md`，英语见同名.en.md。不上传private目录/archives/raw日志/ExportOptions/公证记录；单独明确发布前检查资产／隐私，仓库公开才可匿名下载更新。
 

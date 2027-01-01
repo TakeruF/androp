@@ -488,6 +488,7 @@ struct SettingsView: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
                     XiaomiAccountRow(sharing: model.xiaomi, destination: model.destination, busy: model.busy)
+                    MiLicenseLinks()
                     if model.xiaomiPolicyFailed {
                         hint(L("Xiaomi receiving is paused. Couldn’t save the receive settings.",
                                "无法保存接收设置，小米同账号接收已暂停。"))
@@ -707,10 +708,13 @@ struct SettingsView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            Text("© 2026 anDrop contributors\n" + LicenseInfo.licenses)
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             Divider()
             HStack(spacing: 16) {
                 Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
-                Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
+                Button(L("Licenses…", "许可证…"), action: LicenseInfo.showLicenses).buttonStyle(.link)
+                Button(L("Source Code…", "源代码…"), action: LicenseInfo.showSource).buttonStyle(.link)
                 Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
             }.font(.callout)
         }

@@ -105,7 +105,7 @@ class OutgoingSelectionTests(unittest.TestCase):
             self.assertEqual(view.count(button), 1)
             settings.write_text(view.replace(button, button + '.background(SuiteButtonMarker())'))
             sources = ['XiaomiService.swift', 'XiaomiAccount.swift', 'XiaomiSharing.swift',
-                       'XiaomiInbox.swift', 'XiaomiDelivery.swift', 'XiaomiUnified.swift', 'XiaomiGuestPicker.swift', 'VivoSuite.swift', 'VivoSuiteProtocol.swift', 'AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift',  'Localization.swift', 'Peer.swift',
+                       'XiaomiInbox.swift', 'XiaomiDelivery.swift', 'XiaomiUnified.swift', 'XiaomiGuestPicker.swift', 'VivoSuite.swift', 'VivoSuiteProtocol.swift', 'AppUpdates.swift', 'FileAccess.swift', 'FileIcons.swift', 'FinderReveal.swift', 'FinderSharing.swift', 'LicenseInfo.swift', 'SettingsView.swift', 'SettingsNavigation.swift',  'Localization.swift', 'Peer.swift',
                        'ReceiveAccessPolicy.swift', 'TransferProgress.swift',
                        'Diagnostics.swift', 'DeveloperTrace.swift', 'HuaweiLANDiscovery.swift', 'BrandLogos.swift',
                        'PhotosImporter.swift']

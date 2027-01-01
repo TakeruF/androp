@@ -941,7 +941,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func checkForUpdates() { updates.checkForUpdates() }
     @objc func about() {
         let alert = NSAlert()
-        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\n\(LicenseInfo.licenses)\n\nNo warranty. Redistribution is permitted under these licenses.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\n\(LicenseInfo.licenses)\n\n不提供担保。可按许可证条款再分发。")
         #if PR4_MULTI_BETA
         alert.messageText = applicationDisplayName
         alert.informativeText = applicationDisplayVersion + "\n\n" + description
@@ -950,9 +950,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         alert.informativeText = description
         #endif
         alert.addButton(withTitle: L("Close", "关闭"))
-        alert.addButton(withTitle: L("Licenses", "许可证"))
-        if alert.runModal() == .alertSecondButtonReturn, let resources = Bundle.main.resourceURL {
-            NSWorkspace.shared.activateFileViewerSelecting([resources.appendingPathComponent("LICENSE"), resources.appendingPathComponent("NOTICE.md"), resources.appendingPathComponent("ThirdPartyNotices")])
+        alert.addButton(withTitle: L("Licenses…", "许可证…"))
+        alert.addButton(withTitle: L("Source Code…", "源代码…"))
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: LicenseInfo.showLicenses()
+        case .alertThirdButtonReturn: LicenseInfo.showSource()
+        default: break
         }
     }
     @objc func quit() { NSApp.terminate(nil) }

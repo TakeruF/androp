@@ -2,8 +2,10 @@
 # Copyright (c) 2026 anDrop contributors
 
 from pathlib import Path
-import json, os, platform, plistlib, re, runpy, shutil, subprocess, sys, tempfile
+import hashlib, json, os, platform, plistlib, re, runpy, shutil, subprocess, sys, tempfile
 ROOT=Path(__file__).resolve().parent
+sys.path.insert(0,str(ROOT/'scripts'))
+import source_manifest
 PR4_MULTI_BETA='--pr4-multi-beta' in sys.argv[1:]
 if PR4_MULTI_BETA and sys.argv[1:]!=['--pr4-multi-beta']:
  raise SystemExit('--pr4-multi-beta must be used on its own')
@@ -31,7 +33,12 @@ VERSION='1.4.0' if PR4_MULTI_BETA else os.environ.get('ANDROP_VERSION',CONFIG['v
 BUILD='14047' if PR4_MULTI_BETA else os.environ.get('ANDROP_BUILD',str(CONFIG['build']))
 if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',VERSION) or not BUILD.isdigit():raise SystemExit('Invalid version/build number')
 MIN_OS=os.environ.get('ANDROP_MIN_OS',CONFIG['minimum_macos'])
-TARGET=platform.machine()+'-apple-macos'+MIN_OS
+ARCH=os.environ.get('ANDROP_ARCH',platform.machine())
+if ARCH not in ('arm64','x86_64'):raise SystemExit('ANDROP_ARCH must be arm64 or x86_64')
+if ARCH!=platform.machine() and '--ui-only' not in sys.argv:raise SystemExit('Build the engine on a Mac with the target processor, then use --ui-only.')
+TARGET=ARCH+'-apple-macos'+MIN_OS
+# Developer ID builds require committed inputs. The app records them in Source.json.
+SOURCE=source_manifest.record(ROOT,VERSION,BUILD,official=IDENTITY!='-' and BUNDLE_ID==CONFIG['bundle_identifier'])
 SPARKLE=None
 if USE_SPARKLE:
  SPARKLE=runpy.run_path(str(ROOT/'scripts/fetch-sparkle.py'))['fetch_sparkle']()
@@ -77,7 +84,7 @@ extinfo={'CFBundleIconFile':'ShareIcon','CFBundleIconName':'AppIconPaperplane','
 cache=BUILD_WORK/'module-cache';cache.mkdir(parents=True,exist_ok=True)
 host_sources=[ROOT/'Sources'/name for name in ['AppUpdates.swift','FileAccess.swift','FileIcons.swift','FinderReveal.swift', 'FinderSharing.swift', 'SettingsView.swift', 'SettingsNavigation.swift', 'XiaomiAccount.swift','XiaomiSharing.swift','XiaomiService.swift','PhotosImporter.swift','Localization.swift','Peer.swift','ReceiveAccessPolicy.swift','TransferProgress.swift','Diagnostics.swift', 'DeveloperTrace.swift','BrandLogos.swift','HuaweiLANDiscovery.swift','main.swift']]
 framework_flags=[]
-host_sources.extend(ROOT/'Sources'/name for name in ['XiaomiDelivery.swift','XiaomiInbox.swift','XiaomiUnified.swift','XiaomiGuestPicker.swift','VivoSuiteProtocol.swift','VivoSuite.swift'])
+host_sources.extend(ROOT/'Sources'/name for name in ['XiaomiDelivery.swift','XiaomiInbox.swift','XiaomiUnified.swift','XiaomiGuestPicker.swift','LicenseInfo.swift','VivoSuiteProtocol.swift','VivoSuite.swift'])
 if not (APP_STORE or PR4_MULTI_BETA):
  # This on-demand service manages only PC Suite's per-user connection job.
  pause=APP/'Contents/XPCServices'/f'{BUNDLE_ID}.VivoPause.xpc'
@@ -109,16 +116,20 @@ if '--ui-only' in sys.argv:
  if info.get('anDropXiaomiRegistration') and not plistlib.loads((engine_app/'Contents/Info.plist').read_bytes()).get('anDropXiaomiRegistration'):
   raise SystemExit('Rebuild the engine with the Xiaomi registration helper before using --ui-only.')
  shutil.copytree(engine_app/'Contents/Resources/Engine',APP/'Contents/Resources/Engine',symlinks=True)
+ # A reused engine must still come from the sources recorded in Source.json.
+ if subprocess.run([sys.executable,'-B',str(ROOT/'scripts/check-engine.py'),str(APP/'Contents/Resources/Engine')]).returncode:
+  if SOURCE['official']:raise SystemExit('Rebuild the engine from the current source.')
+  SOURCE['modified'].append('reused engine')
  # Packaging probes run outside a sandboxed parent. Strip only the staged
  # copy's inherited sandbox before probing, then restore it at final signing.
  run('codesign','--force','--sign','-',APP/'Contents/Resources/Engine/anDropEngine')
 live_probe=subprocess.run([str(APP/'Contents/Resources/Engine/anDropEngine'),'--live-photo-check'],
- stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+ stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15 if ARCH==platform.machine() else 90)
 if live_probe.returncode or live_probe.stdout!=b'Live Photo helper packaging check passed\n':
  raise SystemExit('Live Photo helper packaging check failed; rebuild the complete engine.')
 shutil.copytree(ROOT/'Resources/FileIcons',APP/'Contents/Resources/FileIcons')
 shutil.copytree(ROOT/'Resources/BrandLogos',APP/'Contents/Resources/BrandLogos')
-for name in ['LICENSE','NOTICE.md']:
+for name in ['LICENSE','NOTICE.md','NOTICE.en.md']:
  shutil.copyfile(ROOT/name,APP/'Contents/Resources'/name)
 if (ROOT/'ThirdPartyNotices').exists():shutil.copytree(ROOT/'ThirdPartyNotices',APP/'Contents/Resources/ThirdPartyNotices')
 # Share extensions have their own bundle/icon lookup; do not rely on a host fallback.
@@ -143,12 +154,25 @@ run('xcrun','actool','--compile',APP/'Contents/Resources','--platform','macosx',
 shutil.copyfile(APP/'Contents/Resources/Assets.car',ext/'Contents/Resources/Assets.car')
 
 helper=APP/'Contents/MacOS/anDropMi'
-mi=Path(os.environ['ANDROP_MI_DIR'])
-shutil.copyfile(mi/platform.machine()/'androp-mi',helper)
+# ANDROP_MI_DIR reuses an output of scripts/build-mi.py, for example for the second architecture.
+mi=Path(os.environ.get('ANDROP_MI_DIR',ROOT/'build/mi')).resolve()
+if 'ANDROP_MI_DIR' not in os.environ:run(sys.executable,'-B',ROOT/'scripts/build-mi.py','--arch',ARCH,'--version',VERSION,'--build',BUILD)
+mi_build=json.loads((mi/'Mi-build.json').read_text())
+mi_adapter=source_manifest.digest({n:d for n,d in source_manifest.from_tree(ROOT).items() if n.startswith('NativeMi/')})
+if ((mi_build['version'],mi_build['build'],mi_build['adapter_digest'])!=(VERSION,BUILD,mi_adapter)
+  or mi_build['helpers'].get(ARCH)!=hashlib.sha256((mi/ARCH/'androp-mi').read_bytes()).hexdigest()
+  or mi_build['source_sha256']!=hashlib.sha256((mi/'Mi-source.zip').read_bytes()).hexdigest()):
+ raise SystemExit('anDropMi and its source archive do not match this build. Run scripts/build-mi.py again.')
+shutil.copyfile(mi/ARCH/'androp-mi',helper)
 helper.chmod(0o755)
-for doc in ['Mi-AGPL.txt','Mi-Notice.md','Mi-source.zip','Mi-dependencies.txt']:
+for doc in ['Mi-AGPL.txt','Mi-Notice.md','Mi-source.zip']:
  shutil.copyfile(mi/doc,APP/'Contents/Resources'/doc)
-run(sys.executable, ROOT/'scripts/check-runtime.py' , APP, '--minimum', MIN_OS, '--arch', platform.machine())
+shutil.copytree(mi/'ThirdPartyNotices',APP/'Contents/Resources/ThirdPartyNotices/anDropMi')
+SOURCE['mi']={key:mi_build[key] for key in ['license','upstream','source_sha256','cargo_lock_sha256']}
+if source_manifest.digest(source_manifest.from_tree(ROOT))!=SOURCE['source_digest']:
+ raise SystemExit('Source files changed during the build. Build again.')
+(APP/'Contents/Resources/Source.json').write_text(json.dumps(SOURCE,ensure_ascii=False,indent=2)+'\n')
+run(sys.executable, ROOT/'scripts/check-runtime.py', APP, '--minimum', MIN_OS, '--arch', ARCH)
 run('xattr','-cr',APP)
 entitlements=APP.parent/'share-entitlements.plist';entitlements.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.files.user-selected.read-only':True}))
 host_entitlements=APP.parent/'host-entitlements.plist'

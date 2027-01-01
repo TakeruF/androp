@@ -1,0 +1,375 @@
+{
+ "format": 1,
+ "note": "Exact upstream sources of the open-source components in the transfer engine and updater of anDrop 1.4.1 (builds 14149 to 14154). Apple system libraries are not included. Each archive contains its own license. The macOS wheel of cryptography also links Rust crates listed in the Cargo.lock inside its source archive.",
+ "sources": [
+  {
+   "name": "aiohappyeyeballs",
+   "version": "2.7.1",
+   "used_by": "arm64, x86_64",
+   "file": "aiohappyeyeballs-2.7.1.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/ce/f4/eec0465c2f67b2664688d0240b3212d5196fd89e741df67ddb81f8d35658/aiohappyeyeballs-2.7.1.tar.gz",
+   "size": 24757,
+   "sha256": "065665c041c42a5938ed220bdcd7230f22527fbec085e1853d2402c8a3615d9d"
+  },
+  {
+   "name": "aiohttp",
+   "version": "3.14.5",
+   "used_by": "arm64, x86_64",
+   "file": "aiohttp-3.14.5.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/6c/4c/bdccd81e9ee225b69c60e7766c9a5b05364f118f4d383713b89a682d772d/aiohttp-3.14.5.tar.gz",
+   "size": 8078052,
+   "sha256": "5558a7f5a05af9ecf744af91e5baefc436f93c9333e656c27ec253f9a6bbe178"
+  },
+  {
+   "name": "aiosignal",
+   "version": "1.4.0",
+   "used_by": "arm64, x86_64",
+   "file": "aiosignal-1.4.0.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/61/62/06741b579156360248d1ec624842ad0edf697050bbaf7c3e46394e106ad1/aiosignal-1.4.0.tar.gz",
+   "size": 25007,
+   "sha256": "f47eecd9468083c2029cc99945502cb7708b082c232f9aca65da147157b251c7"
+  },
+  {
+   "name": "altgraph",
+   "version": "0.17.5",
+   "used_by": "build tool",
+   "file": "altgraph-0.17.5.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/7e/f8/97fdf103f38fed6792a1601dbc16cc8aac56e7459a9fff08c812d8ae177a/altgraph-0.17.5.tar.gz",
+   "size": 48428,
+   "sha256": "c87b395dd12fabde9c99573a9749d67da8d29ef9de0125c7f536699b4a9bc9e7"
+  },
+  {
+   "name": "attrs",
+   "version": "26.1.0",
+   "used_by": "arm64, x86_64",
+   "file": "attrs-26.1.0.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz",
+   "size": 952055,
+   "sha256": "d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32"
+  },
+  {
+   "name": "bleak",
+   "version": "3.0.2",
+   "used_by": "arm64, x86_64",
+   "file": "bleak-3.0.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/16/df/05a3f80ca8e3f7f5b0dba68a9e618147c909ccdba1468f07487dc8d72a9d/bleak-3.0.2.tar.gz",
+   "size": 125293,
+   "sha256": "c2229cb8238d5876b4bd05c74bf7a1aea1f88da39d2e51ac9dfd5cc319d5265f"
+  },
+  {
+   "name": "cffi",
+   "version": "2.1.1",
+   "used_by": "arm64, x86_64",
+   "file": "cffi-2.1.1.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz",
+   "size": 530807,
+   "sha256": "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"
+  },
+  {
+   "name": "cryptography",
+   "version": "50.0.2",
+   "used_by": "arm64, x86_64",
+   "file": "cryptography-50.0.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz",
+   "size": 880623,
+   "sha256": "7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5"
+  },
+  {
+   "name": "dnspython",
+   "version": "2.9.2",
+   "used_by": "arm64, x86_64",
+   "file": "dnspython-2.9.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/76/49/900383b471c645a3c397f47b3211d1fcecb3a540c98f683494cdf86b33de/dnspython-2.9.2.tar.gz",
+   "size": 455484,
+   "sha256": "8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9"
+  },
+  {
+   "name": "frozenlist",
+   "version": "1.8.0",
+   "used_by": "arm64, x86_64",
+   "file": "frozenlist-1.8.0.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/2d/f5/c831fac6cc817d26fd54c7eaccd04ef7e0288806943f7cc5bbf69f3ac1f0/frozenlist-1.8.0.tar.gz",
+   "size": 45875,
+   "sha256": "3ede829ed8d842f6cd48fc7081d7a41001a56f1f38603f9d49bf3020d59a31ad"
+  },
+  {
+   "name": "idna",
+   "version": "3.20",
+   "used_by": "arm64, x86_64",
+   "file": "idna-3.20.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/f5/08/8eea9d4b8302028f3abb2c0813953f7aec26d33b7a8960ed760e65ff29fa/idna-3.20.tar.gz",
+   "size": 216463,
+   "sha256": "a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44"
+  },
+  {
+   "name": "macholib",
+   "version": "1.16.4",
+   "used_by": "build tool",
+   "file": "macholib-1.16.4.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/10/2f/97589876ea967487978071c9042518d28b958d87b17dceb7cdc1d881f963/macholib-1.16.4.tar.gz",
+   "size": 59427,
+   "sha256": "f408c93ab2e995cd2c46e34fe328b130404be143469e41bc366c807448979362"
+  },
+  {
+   "name": "multidict",
+   "version": "7.2.1",
+   "used_by": "arm64, x86_64",
+   "file": "multidict-7.2.1.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/7b/6b/29ef8e752f5854dcc267ded0652c475bec99b86f255957a0d4fcad657b18/multidict-7.2.1.tar.gz",
+   "size": 369994,
+   "sha256": "e8af3e6f1bdbc31fd762b094133b478b89988eaebc63cbe82b1d9e3bbd15cede"
+  },
+  {
+   "name": "packaging",
+   "version": "26.3",
+   "used_by": "build tool",
+   "file": "packaging-26.3.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz",
+   "size": 313412,
+   "sha256": "94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79"
+  },
+  {
+   "name": "propcache",
+   "version": "0.5.4",
+   "used_by": "arm64, x86_64",
+   "file": "propcache-0.5.4.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/b3/9a/9fbf4e4ec0c2d7f1c32519fff782ef467859b8faa9fbc5331a96f6395d43/propcache-0.5.4.tar.gz",
+   "size": 61545,
+   "sha256": "ff6b113f50bc066a698db5d944d2c6dc7507168dd3341e255a8892fd0715a558"
+  },
+  {
+   "name": "pycparser",
+   "version": "3.12",
+   "used_by": "arm64, x86_64",
+   "file": "pycparser-3.12.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz",
+   "size": 158785,
+   "sha256": "f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6"
+  },
+  {
+   "name": "pycryptodome",
+   "version": "4.3.0",
+   "used_by": "arm64, x86_64",
+   "file": "pycryptodome-4.3.0.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/61/52/6bf92ead9cfcfc788d9f07f2f8dad4592b190d36ed3d26a5985bbf95ff5d/pycryptodome-4.3.0.tar.gz",
+   "size": 1807722,
+   "sha256": "663fc5e1c4a3562d00c3a9b265fb94ef5f68c6085d982638b83e713af5487c06"
+  },
+  {
+   "name": "pyinstaller-hooks-contrib",
+   "version": "2026.9",
+   "used_by": "build tool",
+   "file": "pyinstaller_hooks_contrib-2026.9.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/96/25/e47c6188228281372be7e9911a93931e01ec8798c02c93abd680b9b9521f/pyinstaller_hooks_contrib-2026.9.tar.gz",
+   "size": 180783,
+   "sha256": "2748767901acb5cecd1304652b6c7add5bffcff1d71d01207fe24a5d42942a56"
+  },
+  {
+   "name": "pyinstaller",
+   "version": "6.22.3",
+   "used_by": "arm64, x86_64",
+   "file": "pyinstaller-6.22.3.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/63/41/f90302845945abd4ed647933ff5ee7c6ac93983187be67f897b6cb613331/pyinstaller-6.22.3.tar.gz",
+   "size": 4437180,
+   "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d"
+  },
+  {
+   "name": "pyobjc-core",
+   "version": "12.2.2",
+   "used_by": "arm64, x86_64",
+   "file": "pyobjc_core-12.2.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/a5/78/abc4ce5920305780aeb36b4067a86253378b36e29ba96673a3deb02eb03a/pyobjc_core-12.2.2.tar.gz",
+   "size": 1067701,
+   "sha256": "3906452339cd06a3bb07df103c2511d4cb0f7a22d8771c0b802eba15d9a642b6"
+  },
+  {
+   "name": "pyobjc-framework-Cocoa",
+   "version": "12.2.2",
+   "used_by": "arm64, x86_64",
+   "file": "pyobjc_framework_cocoa-12.2.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/75/76/49c6da2c6a831020b4854ba20079d5a1030474bffc776b7b73c2eeff8c15/pyobjc_framework_cocoa-12.2.2.tar.gz",
+   "size": 3132831,
+   "sha256": "c96c0ef69a71afbbb0e6a7d594b455c5fe47d62e0db376ee7a2b4b828c16ace9"
+  },
+  {
+   "name": "pyobjc-framework-CoreBluetooth",
+   "version": "12.2.2",
+   "used_by": "arm64, x86_64",
+   "file": "pyobjc_framework_corebluetooth-12.2.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/53/f6/424a21392b3290dab0e8a78bddbe4e71754b9f1cf70d0e1584c03d6df987/pyobjc_framework_corebluetooth-12.2.2.tar.gz",
+   "size": 37806,
+   "sha256": "75aa13f5355be549252d3192864bb3b82eb74c1f667d0527c1388117efffd688"
+  },
+  {
+   "name": "pyobjc-framework-libdispatch",
+   "version": "12.2.2",
+   "used_by": "arm64, x86_64",
+   "file": "pyobjc_framework_libdispatch-12.2.2.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/f0/76/e40db30142b551790e5ab208e74de04cfc70823177a702c8c9e3f5e73034/pyobjc_framework_libdispatch-12.2.2.tar.gz",
+   "size": 40625,
+   "sha256": "7cb799a7c5766cc1b68b68655a02c950646adfd2a743b7cbe8e4a04a51c44ecb"
+  },
+  {
+   "name": "setuptools",
+   "version": "84.2.1",
+   "used_by": "arm64, x86_64",
+   "file": "setuptools-84.2.1.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz",
+   "size": 1230289,
+   "sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc"
+  },
+  {
+   "name": "stream-inflate",
+   "version": "0.0.43",
+   "used_by": "arm64, x86_64",
+   "file": "stream_inflate-0.0.43.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/3b/7e/3bbc35054aad937dc267d6d0b96a9f39f60b41e39aa62d884bd72551404b/stream_inflate-0.0.43.tar.gz",
+   "size": 170535,
+   "sha256": "840913d318369653aef8f6bf87f893d4d8399bfe24b5d5c255b4e0835bfa544a"
+  },
+  {
+   "name": "stream-unzip",
+   "version": "0.0.101",
+   "used_by": "arm64, x86_64",
+   "file": "stream_unzip-0.0.101.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/21/bc/e5d2c9b1fd1d5eeb37351a65279898a48b2cce72ba3efc2ebd1ce3df8f81/stream_unzip-0.0.101.tar.gz",
+   "size": 265285,
+   "sha256": "4ba9dbc4e1558f0450c38480ec045254a935d0c63c6a9bde22ae8f37e66f7ef5"
+  },
+  {
+   "name": "yarl",
+   "version": "1.25.1",
+   "used_by": "arm64, x86_64",
+   "file": "yarl-1.25.1.tar.gz",
+   "url": "https://files.pythonhosted.org/packages/75/16/e8be8e2fb175bbf41a0680381a319f1199fae256588241a2ac8677eafb49/yarl-1.25.1.tar.gz",
+   "size": 246245,
+   "sha256": "03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7"
+  },
+  {
+   "name": "CPython",
+   "version": "3.14.5",
+   "used_by": "arm64",
+   "file": "CPython-3.14.5.tar.gz",
+   "url": "https://www.python.org/ftp/python/3.14.5/Python-3.14.5.tar.xz",
+   "size": 23903332,
+   "sha256": "7e32597b99e5d9a39abed35de4693fa169df3e5850d4c334337ffd6a19a36db6"
+  },
+  {
+   "name": "CPython",
+   "version": "3.14.11",
+   "used_by": "x86_64",
+   "file": "CPython-3.14.11.tar.gz",
+   "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz",
+   "size": 24249692,
+   "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335"
+  },
+  {
+   "name": "python-build-standalone",
+   "version": "20260510",
+   "used_by": "arm64",
+   "file": "python-build-standalone-20260510.tar.gz",
+   "url": "https://github.com/astral-sh/python-build-standalone/archive/refs/tags/20260510.tar.gz",
+   "size": 519210,
+   "sha256": "00e040541f256fbbc704147e3be9aecf717cf449949ae0c7e8df236e5013492b"
+  },
+  {
+   "name": "OpenSSL",
+   "version": "3.5.6",
+   "used_by": "arm64, Python ssl",
+   "file": "openssl-3.5.6.tar.gz",
+   "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.6/openssl-3.5.6.tar.gz",
+   "size": 53121812,
+   "sha256": "deae7c80cba99c4b4f940ecadb3c3338b13cb77418409238e57d7f31f2a3b736"
+  },
+  {
+   "name": "OpenSSL",
+   "version": "4.0.3",
+   "used_by": "arm64, cryptography",
+   "file": "openssl-4.0.3.tar.gz",
+   "url": "https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz",
+   "size": 55235667,
+   "sha256": "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9"
+  },
+  {
+   "name": "OpenSSL",
+   "version": "3.5.10",
+   "used_by": "x86_64, Python ssl",
+   "file": "openssl-3.5.10.tar.gz",
+   "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+   "size": 53337293,
+   "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+  },
+  {
+   "name": "OpenSSL",
+   "version": "3.6.3",
+   "used_by": "x86_64, cryptography",
+   "file": "openssl-3.6.3.tar.gz",
+   "url": "https://github.com/openssl/openssl/releases/download/openssl-3.6.3/openssl-3.6.3.tar.gz",
+   "size": 54953005,
+   "sha256": "243a86649cf6f23eeb6a2ff2456e09e5d77dd9018a54d3d96b0c6bdd6ba6c7f1"
+  },
+  {
+   "name": "Zstandard",
+   "version": "1.5.7",
+   "used_by": "arm64",
+   "file": "Zstandard-1.5.7.tar.gz",
+   "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zstd-1.5.7.tar.gz",
+   "size": 2440298,
+   "sha256": "f24b52470d12f466e9fa4fcc94e6c530625ada51d7b36de7fdc6ed7e6f499c8e"
+  },
+  {
+   "name": "Zstandard",
+   "version": "1.6.0",
+   "used_by": "x86_64",
+   "file": "Zstandard-1.6.0.tar.gz",
+   "url": "https://github.com/python/cpython-source-deps/archive/refs/tags/zstd-1.6.0.tar.gz",
+   "size": 2565312,
+   "sha256": "eb34eed79af88b8dd7c07481d55192520b9545f865416c31c828b96b01d335d3"
+  },
+  {
+   "name": "XZ Utils",
+   "version": "5.8.1",
+   "used_by": "arm64",
+   "file": "XZ Utils-5.8.1.tar.gz",
+   "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz",
+   "size": 2587189,
+   "sha256": "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543"
+  },
+  {
+   "name": "XZ Utils",
+   "version": "5.2.3",
+   "used_by": "x86_64",
+   "file": "XZ Utils-5.2.3.tar.gz",
+   "url": "https://tukaani.org/xz/xz-5.2.3.tar.gz",
+   "size": 1490665,
+   "sha256": "71928b357d0a09a12a4b4c5fafca8c31c19b0e7d3b8ebb19622e96f26dbf28cb"
+  },
+  {
+   "name": "mpdecimal",
+   "version": "4.0.0",
+   "used_by": "arm64",
+   "file": "mpdecimal-4.0.0.tar.gz",
+   "url": "https://astral-sh.github.io/mirror/files/mpdecimal-4.0.0.tar.gz",
+   "size": 315325,
+   "sha256": "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c"
+  },
+  {
+   "name": "mpdecimal",
+   "version": "4.0.1",
+   "used_by": "x86_64",
+   "file": "mpdecimal-4.0.1.tar.gz",
+   "url": "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.1.tar.gz",
+   "size": 316268,
+   "sha256": "96d33abb4bb0070c7be0fed4246cd38416188325f820468214471938545b1ac8"
+  },
+  {
+   "name": "Sparkle",
+   "version": "2.10.0",
+   "used_by": "arm64, x86_64",
+   "file": "Sparkle-2.10.0.tar.gz",
+   "url": "https://github.com/sparkle-project/Sparkle/archive/refs/tags/2.10.0.tar.gz",
+   "size": 16786605,
+   "sha256": "cf43af1f26a921a8dc0be80834b9c3038bea5fd645708d26375126cbc57c316b"
+  }
+ ]
+}

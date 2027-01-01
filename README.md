@@ -209,7 +209,7 @@ python3 scripts/render-docs.py
 
 ## 许可证与项目关系
 
-本项目原创源代码、文档和应用图标使用 **GPL-3.0-only**。第三方组件保留各自许可证；[官方厂商标志](Resources/BrandLogos/README.md)的版权和商标权归各自所有者，不属于本项目的 GPL 授权范围，文档画面中的品牌标志也不例外。参见 [LICENSE](LICENSE)、[NOTICE.md](NOTICE.md) 和[许可证说明](docs/licensing.md)。
+本项目原创源代码、文档和应用图标使用 **GPL-3.0-only**。小米同账号互传使用独立组件 anDropMi，该组件基于 [XiaomiInterconnect](https://github.com/YunZiA/xiaomi-interconnect) 修改，采用 **AGPL-3.0-only** 许可，仅部分版本附带，详见[小米同账号互传](docs/xiaomi-account.md)。两者均不提供任何担保。各发行版本的对应源代码可在其下载页免费获取，也可从应用的“关于 anDrop → 源代码…”打开。第三方组件保留各自许可证；[官方厂商标志](Resources/BrandLogos/README.md)的版权和商标权归各自所有者，不属于本项目的 GPL 授权范围，文档画面中的品牌标志也不例外。参见 [LICENSE](LICENSE)、[NOTICE.md](NOTICE.md) 和[许可证说明](docs/licensing.md)。
 
 本项目未获设备厂商或 Apple 官方认证或背书。演示图片仅使用虚构数据；真实设备日志、私人截图、厂商 APK、反编译厂商源码、凭据和私钥不包含在仓库中。Developer ID 签名证书可被检查，其中包含签名者身份；源码使用匿名贡献者信息不会隐藏证书中的身份。
 

@@ -94,6 +94,26 @@ def prepare(skip_build):
     print('Prepared release archive. Next: scripts/release.py submit')
 
 
+def package_source(app, output):
+    """Create the Corresponding Source of this exact app and check both together."""
+    commit = json.loads((app / 'Contents/Resources/Source.json').read_text())['commit']
+    options = []
+    mi = app / 'Contents/Resources/Mi-source.zip'
+    if mi.is_file():
+        vendor = ROOT / 'build/mi-vendor'
+        run(sys.executable, '-B', ROOT / 'scripts/build-mi.py', '--vendor-only', vendor)
+        options = ['--mi-source', mi, '--vendor', vendor]
+    run(sys.executable, '-B', ROOT / 'scripts/package-corresponding-source.py', '--version', VERSION,
+        '--build', CONFIG['build'], '--commit', commit, '--app', app, '--output', output, *options)
+    # This helper packages one processor. Check both apps of a dual release together afterwards.
+    run(sys.executable, '-B', ROOT / 'scripts/check-license-compliance.py', '--version', VERSION,
+        '--build', CONFIG['build'], '--app', app, '--source', output, '--release', '--single-architecture')
+    notes = output / f'source-{CONFIG["build"]}.md'
+    shutil.move(notes, PRIVATE / notes.name)
+    print(f'Add this section to the GitHub release notes: {PRIVATE / notes.name}')
+    return sorted(output.iterdir())
+
+
 def submit():
     state = json.loads(STATE.read_text())
     if state['mode'] == 'notarytool':
@@ -175,8 +195,9 @@ def package():
                 item.findtext('sparkle:minimumSystemVersion', namespaces=namespace) != CONFIG['minimum_macos'] or
                 item.findtext('sparkle:hardwareRequirements', namespaces=namespace) != state['arch']):
             raise SystemExit('Unexpected appcast version, OS or architecture requirement.')
+        sources = package_source(app, artifacts / 'source')
         PUBLIC.mkdir()
-        for path in [dmg, feed]:
+        for path in [dmg, feed, *sources]:
             shutil.copyfile(path, PUBLIC / path.name)
         (PUBLIC / 'SHA256SUMS.txt').write_text(''.join(
             hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n'
