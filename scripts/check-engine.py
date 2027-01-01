@@ -11,7 +11,7 @@ import argparse
 import marshal
 import types
 
-PROJECT = ('lyra_', 'huawei_', 'vivo_', 'vendor_', 'xiaomi_', 'oppo_', 'honor_')
+PROJECT = ('lyra_', 'huawei_', 'vivo_', 'vendor_', 'xiaomi_', 'oppo_', 'honor_', 'union_')
 
 
 def normal(code):

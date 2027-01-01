@@ -1,6 +1,6 @@
 {
   "version": "1.4.1",
-  "build": 14153,
+  "build": 14155,
   "bundle_identifier": "com.takeruf.anDrop",
   "minimum_macos": "14.0",
   "repository": "TakeruF/androp",
@@ -16,7 +16,7 @@
     "download": "https://takeruf.com/downloads/androp/"
   },
   "third_party_source": {
-    "url": "https://github.com/TakeruF/me/releases/download/androp-beta-14154/anDrop-1.4.1-third-party-sources.zip",
+    "url": "https://github.com/TakeruF/me/releases/download/androp-beta-14155/anDrop-1.4.1-third-party-sources.zip",
     "sha256": "5d3d9773808a4fe65be7432474aeb72308156b229a44a52cb9defd79f4c9fc80"
   }
 }
