@@ -205,7 +205,9 @@ def _classify_hbn(value, fields, service, options, token_size, confirmable, targ
         target = destination.encode()
     if query and (confirmable or value['mode'] != 1 or target not in targets):
         raise _RejectedDiscovery('discovery address or business mismatch', 'discovery_query_invalid')
-    raise _HBNObservation(query)
+    observation = _HBNObservation(query)
+    observation.addressed = not query and options.get(3) == targets[0]
+    raise observation
 
 
 def decode_advertisement(data, host, local, *, include_queries=False, destination=None):
@@ -267,6 +269,9 @@ def decode_advertisement(data, host, local, *, include_queries=False, destinatio
     caps = value.get('capabilityBitmap')
     mode = value.get('mode')
     kind = DEVICE_KINDS.get(value['type'], 'unknown') if type(value.get('type')) is int else 'unknown'
+    if (type(value.get('type')) is int and value['type'] == 0
+            and type(value.get('typeEx')) is int and value['typeEx'] == 2607):
+        kind = 'computer'
     mobile = kind in ('phone', 'tablet')
     if (not isinstance(caps, list) or not 1 <= len(caps) <= 4
             or any(type(v) is not int or not 0 <= v < 2**32 for v in caps)
@@ -492,6 +497,8 @@ class HuaweiRuntime:
         self._nearby_summary = None
 
     def _reset_discovery(self):
+        self.onehop_until = 0
+        self.onehop_query = None
         self.responses.clear()
         self.incoming_queries.clear()
         self._seen_queries.clear()
@@ -572,6 +579,12 @@ class HuaweiRuntime:
                 data, host, self.local, include_queries=True, destination=obj.get('destination'))
         except _HBNObservation as observation:
             self._fact('huawei_hbn_observed', now)
+            # Only show a hint for a unicast reply during our own current search.
+            epoch, deadline = getattr(self, 'onehop_query', None) or (None, 0)
+            if (observation.addressed and self.engine.discovering and now < deadline
+                    and epoch == getattr(self.engine, '_vivo_epoch', 0) and not self.engine.trusted_only):
+                self.onehop_until = now + 10.0
+                self._fact('huawei_onehop_observed', now)
             if observation.query and self._can_reply() and not self.engine.trusted_only:
                 if self._new_query(host, data, now):
                     self.incoming_queries.pop(host, None)
@@ -648,6 +661,7 @@ class HuaweiRuntime:
             self._legacy_publish = now
         if self.engine.discovering:
             self.send_datagram('broadcast', self.legacy_packet(group, True, broadcast=True))
+            self.onehop_query = (getattr(self.engine, '_vivo_epoch', 0), time.monotonic() + 10.0)
 
     def visible_peers(self):
         now = time.monotonic()

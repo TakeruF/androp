@@ -65,7 +65,11 @@ import lyra_discovery
 import lyra_routes
 import asyncio, base64, datetime, errno, hashlib, ipaddress, json, os, secrets, shutil, signal, socket, ssl, tempfile, time, uuid, zipfile
 from pathlib import Path
-from peer_metadata import parse_peer_metadata, peer_identifier, union_metadata, oshare_brands, UNION_UUID
+from peer_metadata import parse_peer_metadata, peer_identifier, union_metadata, oshare_brands, UNION_UUID, XIAOMI_BRANDS, oshare_vendor
+from union_sender import UnionCandidates, require_lan, archive_offer
+from union_probe import _unique_object
+from honor_contact import HonorContact
+from honor_native import observe_honor_lan
 from photo_preview import selected_thumbnail, mta_thumbnail_fields, receive_thumbnail
 from file_types import offer_mime_type
 from android_files import safe_name, validate_archive, create_archive, receive_archive
@@ -89,6 +93,25 @@ def t(en,zh): return zh if LANG=='zh' else en
 
 UUID_BASE = '-0000-1000-8000-00805f9b34fb'
 def bu(short): return '0000' + short + UUID_BASE
+def receiver_characteristics(services,trace=None):
+    # Resolve within a single service. Passing characteristic objects to Bleak
+    # also prevents accidental use of duplicate UUIDs on unrelated services.
+    matches=[service for service in services if service.uuid==bu('9999')]
+    if len(matches)!=1:
+        if trace:trace('service_9999','ambiguous' if matches else 'missing')
+        return None
+    result={}
+    for short,required in [('9897','read'),('9896','write'),('9898','notify'),('9894','write')]:
+        found=[c for c in matches[0].characteristics if c.uuid==bu(short)]
+        if len(found)==1 and required in found[0].properties:
+            result[short]=found[0]
+        elif short!='9894':
+            if trace:
+                step={'9897':'read_9897','9896':'write_9896','9898':'subscribe_9898'}[short]
+                trace(step,'missing' if not found else 'ambiguous' if len(found)>1 else 'unsupported')
+            return None
+    return result
+
 def emit(event, **payload):
     print(json.dumps({'event':event, **payload}, ensure_ascii=False, separators=(',',':')), flush=True)
 def wire(kind, index, name, payload=None):
@@ -123,6 +146,15 @@ def control_message(message,diagnostic,*,unique=False):
     action=result[2] if result[2] in ('wlanBandwidth','versionNegotiation','sendRequest','status') else 'other'
     diagnostic('control_action',protocol_action=action)
     return result
+
+def send_status_issue(payload,task_id,*,body_written,honor=False):
+    """Return a fixed diagnostic for an unusable status, without peer data."""
+    received=payload.get('taskId',payload.get('id') if honor else None)
+    if received!=task_id or (honor and payload.get('id',task_id)!=task_id):return 'send_status_wrong_task'
+    # JSON true and 1.0 compare equal to the integer success code in Python.
+    if type(payload.get('type')) is not int:return 'send_status_invalid_type'
+    if payload['type']==1 and not body_written:return 'send_status_early'
+    return None
 
 def send_offer_diagnostic(payload,transfer_id):
     fields={'wlan','wlan_accept','ip','port','ssid','psk','reuse','key','state','number','type','taskId','id','status','reason'}
@@ -190,6 +222,9 @@ async def retry_local_route(operation):
 
 class TransferError(ValueError):
     """A deliberate, localized message that is safe to show in a notification."""
+    def __init__(self, message, *, failure_kind=None):
+        super().__init__(message)
+        self.failure_kind = failure_kind
 
 
 def connection_error_fields(error):
@@ -269,6 +304,33 @@ async def connect_receive_channel(operation,diagnostic):
                 await asyncio.sleep(delays[attempt])
 
 
+OPPO_ROUTE_GRACE_SECONDS=4
+
+
+async def connect_receive_route(session,operation,diagnostic):
+    # A replacement offer cancels this task via replace_receive_route. Keep the
+    # original error for expiry, and never replay an established WebSocket.
+    try:
+        return await connect_receive_channel(operation,diagnostic)
+    except (ClientSSLError,ssl.SSLError,ServerFingerprintMismatch,WSServerHandshakeError):
+        raise
+    except OSError as error:
+        if (session.get('route_mode')!='lan' or oshare_vendor(session.get('brand'))!='OPPO'
+                or session.get('route_wait_used') or session.get('cancel_requested')
+                or session.get('channel_established')):
+            raise
+        fields=connection_error_fields(error)
+        if fields.get('errno') not in (errno.EHOSTUNREACH,errno.ENETUNREACH,errno.ECONNRESET,
+                errno.ECONNREFUSED,errno.ECONNABORTED,errno.ETIMEDOUT,errno.EADDRNOTAVAIL) and not (
+                isinstance(error,(ClientConnectorError,TimeoutError)) and 'errno' not in fields):
+            raise
+        session['route_wait_used']=True
+        diagnostic('receive_route_wait',mode='lan',**fields)
+        await asyncio.sleep(OPPO_ROUTE_GRACE_SECONDS)
+        diagnostic('receive_route_expired',mode='lan')
+        raise
+
+
 async def unpack(archive_path, destination, count, total, progress):
     destination=Path(destination).resolve(strict=True)
     if not destination.is_dir(): raise ValueError('Save folder is unavailable')
@@ -324,6 +386,11 @@ class Engine:
         self.trace = BLETrace(emit)
         self.lab = VendorLab(self, emit)
         self._observer_sleep = False
+        self.union_candidates = UnionCandidates(PEER_TTL)
+        self.honor = HonorContact(emit, lambda: self._honor_allowed() and not self.discovering)
+        self.honor_labels = frozenset()
+        self.honor_task = None
+        self.honor_running = False
         self._vivo_configured = False
         self._vivo_held = False
         self._vivo_epoch = 0
@@ -359,9 +426,41 @@ class Engine:
     def _vivo_search(self):
         if self.discovering and self._vivo_configured and self._vivo_allowed() and not self.busy:
             return self._vivo_epoch
+    def _nearby_allowed(self):
+        return (self.scan_enabled and self.huawei_enabled and not self.trusted_only
+                and not self._observer_sleep and not self.lab.mode)
+    def _honor_allowed(self):
+        return self._vivo_configured and self._nearby_allowed() and not self.busy
+    def _honor_search(self):
+        if self._honor_allowed() and self.discovering:
+            return self._vivo_epoch or 1
+    def _honor_visibility(self, session, labels):
+        if session is not None and session == self._honor_search():
+            self.honor_labels = labels
+            self.publish_peers()
+    def sync_honor(self):
+        if not self._nearby_allowed():
+            self.union_candidates.clear()
+        if not self._honor_allowed() or self.discovering:
+            self.honor.stop()
+        if not self._honor_search():
+            self.honor_labels = frozenset()
+        if not self.honor_running or not self._honor_allowed():
+            if self.honor_task:
+                self.honor_task.cancel()
+                self.honor_task = None
+        elif self.honor_task is None or self.honor_task.done():
+            self.honor_task = self.launch(observe_honor_lan(
+                self.scan_diagnostic, searching=self._honor_search,
+                on_visibility=self._honor_visibility, responder=self.honor.responder))
     def sync_vivo(self):
+        self.sync_honor()
         allowed = self._vivo_allowed()
         self.vivo.sync(enabled=self._vivo_configured and allowed and not self.discovering)
+        if not self._nearby_allowed():
+            for transfer in self.outgoing.values():
+                if transfer.get('protocol') == 'union_lan' and transfer.get('task') is not asyncio.current_task():
+                    transfer['task'].cancel()
         if not allowed:
             for transfer in [self.session, *self.outgoing.values()]:
                 if transfer and transfer.get('protocol') in ('vivo_pc', 'vivo_suite') and not transfer.get('cancel_requested'):
@@ -516,7 +615,9 @@ class Engine:
         async with s.setdefault('route_lock',asyncio.Lock()):
             if self.session is not s or s.get('channel_established'):return
             route=(host,port)
-            if s.get('route')==route:return
+            mode='lan' if is_lan else 'direct'
+            switch_to_direct=(s.get('route_mode')=='lan' and not is_lan and oshare_vendor(s.get('brand'))=='OPPO')
+            if s.get('route')==route and not switch_to_direct:return
             local=local_endpoint(host,port)
             if s.get('route_changes',0)>=4:
                 raise TransferError(t('The other device keeps changing its connection. Please try again.','对方设备反复切换连接，请重试。'))
@@ -531,7 +632,7 @@ class Engine:
                 if old_udp:old_udp.close()  # Also covers a task cancelled before it starts.
                 emit('diagnostic',detail='receive_endpoint_replaced')
             if self.session is not s or s.get('cancel_requested'):return
-            s['route']=route;s['route_changes']=s.get('route_changes',0)+1;s['local_address']=local
+            s['route_mode']=mode;s['route']=route;s['route_changes']=s.get('route_changes',0)+1;s['local_address']=local
             emit('diagnostic',detail='receive_network_offer',transfer_id=s['id'],mode='lan' if is_lan else 'direct')
             udp=None
             try:
@@ -554,6 +655,7 @@ class Engine:
         if self.session is s and s.get('state') in ('verifying','connecting') and 'task' not in s:
             self.notify('cancel',central);self.update(s,'failed',detail=t('The other device did not finish network negotiation. Keep sharing open and check whether another interconnect session is using the connection.','对方未完成网络协商。请保持互传页面打开，并检查是否有其他设备互联正在占用连接。'));await self.reset(s)
     async def receive(self,s,host,port,udp):
+        honor_offer=str(s.get('brand','')).casefold() in ('honor','荣耀')
         probe_bytes=0;probe_packets=0;probe_start=None;probe_end=None
         async def bandwidth():
             nonlocal probe_bytes,probe_packets,probe_start,probe_end
@@ -599,7 +701,7 @@ class Engine:
             local=udp.getsockname()[0] if udp else s['local_address']
             connector=TCPConnector(local_addr=(local,0),socket_factory=client_socket_factory(local))
             async with ClientSession(timeout=timeout,trust_env=False,connector=connector) as client:
-                async with await connect_receive_channel(lambda: client.ws_connect(f'https://{host}:{port}/websocket',ssl=context,max_msg_size=131072),diagnostic) as ws:
+                async with await connect_receive_route(s,lambda: client.ws_connect(f'https://{host}:{port}/websocket',ssl=context,max_msg_size=131072),diagnostic) as ws:
                     self.trace.detail('WSS',peer=host,port=port,local=local)
                     ws=self.trace.channel(ws,s['id'])
                     s['channel_established']=True
@@ -616,13 +718,13 @@ class Engine:
                         # send no UDP benchmark. Answer them without waiting or
                         # sending an unsolicited zero-speed acknowledgement.
                         pending=first_message.result() if first_message.done() else None
-                        first=control_message(pending,diagnostic) if pending is not None else None
+                        first=control_message(pending,diagnostic,unique=honor_offer) if pending is not None else None
                         if first is None or first[0]!='action' or first[2] not in ('wlanBandwidth','versionNegotiation','sendRequest'):
                             speed=await sample
                             await ws.send_str(wire('ack',0,'wlanBandwidth',{'speed':f'{speed:.2f}'}))
-                        if first is None:first=control_message(await first_message,diagnostic)
+                        if first is None:first=control_message(await first_message,diagnostic,unique=honor_offer)
                         while True:
-                            kind,index,name,p=first if first is not None else control_message(await ws.receive(),diagnostic)
+                            kind,index,name,p=first if first is not None else control_message(await ws.receive(),diagnostic,unique=honor_offer)
                             first=None
                             if kind!='action':continue
                             if name=='wlanBandwidth':
@@ -631,14 +733,21 @@ class Engine:
                             elif name=='versionNegotiation':await ws.send_str(wire('ack',index,name,{'version':1,'threadLimit':1}))
                             elif name=='sendRequest':break
                             else:await ws.send_str(wire('ack',index,name))
-                    count=int(p.get('fileCount',0));size=int(p.get('totalSize',-1));taskid=str(p.get('id',''))
+                    count=int(p.get('fileCount',0));size=int(p.get('totalSize',-1))
+                    taskid=p.get('id',p.get('taskId') if honor_offer else '')
+                    if not honor_offer:taskid=str(taskid)
+                    elif not isinstance(taskid,str) or not taskid.isprintable() or p.get('taskId',taskid)!=taskid:
+                        raise ValueError('Invalid HONOR task ID')
                     if count!=s['count'] or size<0 or len(taskid)>256 or not taskid:raise ValueError('Invalid transfer metadata')
                     async def preview():
                         return await receive_thumbnail(client,host,port,Fingerprint(fingerprint),taskid,p)
                     if not await self.approve_receive(s,p,thumbnail=preview):
-                        await ws.send_str(wire('action',101,'status',{'taskId':taskid,'type':3,'reason':'declined'}))
+                        await ws.send_str(wire('action',101,'status',{'taskId':taskid,'type':3,'reason':'user refuse' if honor_offer else 'declined'}))
                         self.notify('3',s['central']);self.update(s,'declined');return
-                    if shutil.disk_usage(self.destination).free<size*2+16*1024*1024:raise TransferError(t('Not enough free disk space.','磁盘空间不足。'))
+                    if shutil.disk_usage(self.destination).free<size*2+16*1024*1024:
+                        if honor_offer:
+                            await ws.send_str(wire('action',101,'status',{'taskId':taskid,'type':2,'reason':'no enough space'}))
+                        raise TransferError(t('Not enough free disk space.','磁盘空间不足。'))
                     await ws.send_str(wire('ack',index,name));self.update(s,'transferring',name=str(p.get('fileName',t('Files','文件')))[:240],count=count,total=size,completed=0)
                     phase='download';diagnostic('receive_download_start')
                     with tempfile.TemporaryDirectory(prefix='anDrop-',dir=self.destination) as td:
@@ -744,6 +853,8 @@ class Engine:
 
     def clear_peers(self):
         self.brand_hints.clear()
+        self.union_candidates.clear()
+        self.honor_labels = frozenset()
         self.peers.clear();self.devices.clear();emit('peers',peers=[])
     def prune_peers(self, *, links=None, publish=False):
         now=time.monotonic()
@@ -791,11 +902,20 @@ class Engine:
         hints={'brand_hints': sorted(self.brand_hints)} if self.brand_hints else {}
         if self.discovering and self._vivo_allowed() and (rows := self.vivo.rows()):
             hints['vivo_requests'] = rows
+        union = []
+        if self.discovering and self._nearby_allowed():
+            union = [r for r in self.union_candidates.rows() if r['brand'] not in XIAOMI_BRANDS]
+            if self.honor_labels:
+                hints['honor_visibility'] = sorted(self.honor_labels)
+            if getattr(self.huawei, 'onehop_until', 0) > now:
+                hints['onehop'] = True
         emit('peers',**hints,peers=[{k:v for k,v in p.items() if k!='last'} for p in self.peers.values()]
-             + lyra
+             + union + lyra
              + (self.huawei.visible_peers() if self.huawei_enabled and self.discovering else []))
     def discovered(self,device,ad):
         if not self.scan_enabled or not self.discovering:return
+        if self._nearby_allowed():
+            self.union_candidates.observe(device, ad)
         services={v.lower() for v in (getattr(ad,'service_uuids',None) or []) if isinstance(v,str)}
         _,brand=union_metadata(services,ad.service_data)
         hints=oshare_brands(services,ad.service_data)
@@ -878,16 +998,52 @@ class Engine:
             from lyra_sender import send_selected
             await send_selected(self,s,self.lyra_peers[peer_id][0],paths,t)
             return
-        if not self.scan_enabled or not self.discovering or peer_id not in self.devices:
+        union = self.union_candidates.select(peer_id) if self._nearby_allowed() else None
+        if union and union[1] in XIAOMI_BRANDS:
+            union = None  # Preserve the Xiaomi account and Lyra routes.
+        if not self.scan_enabled or not self.discovering or (not union and peer_id not in self.devices):
             self.publish_peers();self.update(s,'failed',detail=t('This device is no longer discoverable. Enable sharing on it and choose it again.','此设备已无法被发现。请在对方设备上开启互传后重新选择。'));return
-        device=self.devices[peer_id]  # Keep the selected route while the chooser closes.
-        s['device_identifier']=device.address
+        if union:
+            device,brand,name=union
+            s.update(brand=brand,peer=name,kind=self.union_candidates.kind(peer_id),protocol='union_lan')
+        else:
+            device=self.devices[peer_id]  # Keep the selected route while the chooser closes.
+            s['device_identifier']=device.address
+        def trace(step,outcome,**unused):
+            emit('diagnostic', detail='union_'+step+'_'+outcome, phase='negotiate',
+                 lan_step=step,lan_outcome=outcome,transfer_id=s['id'])
+        def reply_object(raw,step):
+            try:
+                obj=json.loads(raw,object_pairs_hook=_unique_object if union else None)
+                if not isinstance(obj,dict):raise ValueError('Invalid BLE response')
+                return obj
+            except ValueError:
+                if union:trace(step,'invalid')
+                raise
+        chars={} if union else {code:bu(code) for code in ('9894','9896','9897','9898')}
+        wrote_offer=False
         if not self.start_outgoing(s,peer_id):
             self.update(s,'failed',detail=t('This device or the receiver is busy. Please try again shortly.','此设备或接收服务正忙，请稍后重试。'));return
+        async def connect_device():
+            nonlocal client
+            client=BleakClient(device,timeout=15)
+            self.trace.record('connecting', device)
+            try:
+                await client.connect()
+            except Exception:
+                self.trace.record("connect_error", device)
+                raise
+            self.trace.record('connected', device)
+            return client
         runner=None;client=None;ws=None;photo_workspace=None
         try:
             self.update(s,'preparing',name=Path(paths[0]).name if paths else '',count=len(paths))
             if not 1<=len(paths)<=10000:raise TransferError(t('Choose files to send.','请选择要发送的文件。'))
+            if union:
+                client=await connect_device()
+                await require_lan(client,brand,trace)
+                chars=receiver_characteristics(client.services,trace)
+                if not chars:raise ValueError('Missing LAN characteristics')
             photo_workspace=tempfile.TemporaryDirectory(prefix='anDrop-LivePhoto-send-')
             if not preserve_originals:paths=await prepare_send(paths,photo_workspace.name)
             files=[];names=set();total=0
@@ -901,7 +1057,8 @@ class Engine:
                 root=Path(td);archive=root/'files.zip'
                 if shutil.disk_usage(root).free<total+16*1024*1024:raise TransferError(t('Not enough space to prepare these files.','没有足够空间准备发送文件。'))
                 total=await create_archive(files,archive)
-                mime_type=offer_mime_type(files)
+                metadata=await asyncio.to_thread(archive_offer,brand,archive) if union else {}
+                mime_type=metadata.get('mimeType') or offer_mime_type(files)
                 preview=None
                 if mime_type.startswith('image/'):
                     try:preview=await asyncio.wait_for(asyncio.to_thread(selected_thumbnail,files[0]),1.5)
@@ -936,30 +1093,58 @@ class Engine:
                     self.trace.detail('WSS',peer=req.remote,port=port)
                     tx=self.trace.channel(ws,s['id'])
                     await tx.send_str(wire('action',0,'wlanBandwidth',{}))
+                    negotiating=False
                     try:
                         async for m in ws:
                             self.trace.packet('WSS','rx',m.data,transfer=s['id'])
-                            kind,index,action,p=control_message(m,lambda code,**fields:emit('diagnostic',detail=code,transfer_id=s['id'],phase='negotiate',**fields))
-                            emit('diagnostic',detail=f'{kind}:{index}:{action}')
+                            kind,index,action,p=control_message(m,lambda code,**fields:emit('diagnostic',detail=code,transfer_id=s['id'],phase='negotiate',**fields),unique=bool(union))
+                            if not union:emit('diagnostic',detail=f'{kind}:{index}:{action}')
+                            if union and kind=='ack':
+                                if action=='wlanBandwidth':
+                                    if negotiating or index!=0:
+                                        trace('bandwidth','duplicate')
+                                        raise ValueError('Invalid bandwidth reply')
+                                    negotiating=True
+                                elif action=='versionNegotiation' and (
+                                        not negotiating or offered or index!=1 or
+                                        type(p.get('version')) is not int or p['version']!=1):
+                                    trace('version','out_of_order')
+                                    raise ValueError('Invalid version reply')
                             if kind=='ack' and action=='wlanBandwidth':await tx.send_str(wire('action',1,'versionNegotiation',{'versions':[1],'version':1}))
                             elif kind=='ack' and action=='versionNegotiation':
                                 await asyncio.wait_for(lan_confirmed.wait(),8)
                                 offered=True
-                                await tx.send_str(wire('action',2,'sendRequest',{'id':s['id'],'senderId':s['id'][:12],'senderName':self.name,'fileName':files[0].name,'fileCount':len(files),'number':str(len(files)),'totalSize':total,'mimeType':mime_type,'wlan':True,**preview_fields}))
+                                offer={'id':s['id'],'senderId':s['id'][:12],'senderName':self.name,'fileName':files[0].name,'fileCount':len(files),'number':str(len(files)),'totalSize':total,'mimeType':mime_type,'wlan':True,**preview_fields}
+                                if union:
+                                    trace('file_offer','start')
+                                    offer['taskId']=s['id']
+                                    if len(wire('action',2,'sendRequest',offer|metadata).encode())<=131072:
+                                        offer.update(metadata)
+                                await tx.send_str(wire('action',2,'sendRequest',offer))
                             elif kind=='action':
                                 await tx.send_str(wire('ack',index,action,p))
-                                if action=='status' and p.get('taskId')==s['id']:
+                                if union and action=='status':
+                                    issue=send_status_issue(p,s['id'],body_written=downloaded,honor=brand=='HONOR')
+                                    if issue:
+                                        emit('diagnostic',detail=issue,transfer_id=s['id'])
+                                        continue
+                                if action=='status' and (union or p.get('taskId')==s['id']):
                                     if p.get('type')==1:
                                         acknowledged=True
                                         if downloaded and not done.done():done.set_result(True)
                                     elif p.get('type') in (2,3):
                                         if not done.done():done.set_exception(ValueError(t('The other device cancelled the transfer.','对方已取消传输。')))
+                    except Exception as error:
+                        if not union:raise
+                        trace('control','invalid')
+                        if not done.done():done.set_exception(error)
+                        await ws.close()
                     finally:udp_task.cancel()
                     return ws
                 async def download(req):
                     nonlocal downloaded
                     emit('diagnostic',detail=f'Download request: peer={req.remote==allowed_ip}, offered={offered}, task={req.query.get("taskId")==s["id"]}')
-                    if req.remote!=allowed_ip or not offered or req.query.get('taskId')!=s['id']:raise web.HTTPForbidden()
+                    if req.remote!=allowed_ip or not offered or req.query.getall('taskId',[])!=[s['id']]:raise web.HTTPForbidden()
                     response=web.StreamResponse(status=200,headers={'Content-Type':'application/zip','Content-Length':str(archive.stat().st_size),'Cache-Control':'no-store'})
                     await response.prepare(req)
                     try:
@@ -971,36 +1156,36 @@ class Engine:
                     self.update(s,'confirming',completed=wire_total,total=wire_total)
                     if acknowledged and not done.done():done.set_result(True)
                     return response
-                app=web.Application(client_max_size=131072);app.router.add_get('/websocket',socket_handler);app.router.add_get('/download',download)
+                app=web.Application(client_max_size=131072);app.router.add_get('/websocket',socket_handler);app.router.add_get('/download',download,allow_head=False)
                 if preview_fields:
                     async def thumbnail(req):
                         if req.remote!=allowed_ip or not offered or req.query.getall('taskId',[])!=[s['id']]:
                             raise web.HTTPForbidden()
                         return web.Response(body=preview,content_type='image/jpeg',headers={'Cache-Control':'no-store'})
                     app.router.add_get('/thumbnail',thumbnail,allow_head=False)
-                client=BleakClient(device,timeout=15)
-                self.trace.record('connecting', device)
-                try:
-                    await client.connect()
-                except Exception:
-                    self.trace.record("connect_error", device)
-                    raise
-                self.trace.record('connected', device)
+                if not union:
+                    client=await connect_device()
                 self.update(s,'connecting',total=total,count=len(files))
                 try:
-                    raw_reply=await asyncio.wait_for(client.read_gatt_char(bu('9897')),5)
+                    raw_reply=await asyncio.wait_for(client.read_gatt_char(chars['9897']),5)
                 except Exception:
                     self.trace.record("read_error", device)
                     raise
                 self.trace.record('read', device, characteristic='9897', data=raw_reply)
-                reply=json.loads(raw_reply)
+                reply=reply_object(raw_reply,'read_9897')
+                if union and type(reply.get('state')) is not int:
+                    trace('read_9897','invalid')
+                    raise ValueError('Invalid LAN state')
                 if reply.get('state')!=0:raise TransferError(t('The other device is busy. Please try again shortly.','对方设备正忙，请稍后重试。'))
-                keys.derive(reply['key'])
+                try:keys.derive(reply['key'])
+                except (KeyError,ValueError,TypeError):
+                    if union:trace('read_9897','bad_key')
+                    raise
                 def notified(_, value):
                     queue.put_nowait(bytes(value))
                     self.trace.record('notification', device, characteristic='9898', data=value)
                 try:
-                    await client.start_notify(bu('9898'),notified)
+                    await client.start_notify(chars['9898'],notified)
                     self.trace.record('subscribed', device, characteristic='9898')
                 except Exception as e:
                     # OPPO omits a CCC descriptor, but sends notifications. CoreBluetooth delivers them after this request.
@@ -1011,7 +1196,8 @@ class Engine:
                 initial={'key':keys.public,'version':keys.encrypt('10014'),'pv':4,'isFast':0,'number':keys.encrypt(str(len(files))),'type':keys.encrypt(mime_type),'device_name':keys.encrypt(self.name),'random_code':keys.encrypt('')}
                 packet=json.dumps(initial,separators=(',',':')).encode()
                 try:
-                    await client.write_gatt_char(bu('9896'),packet,response=True)
+                    await client.write_gatt_char(chars['9896'],packet,response=True)
+                    wrote_offer=True
                 except Exception:
                     self.trace.record("write_error", device)
                     raise
@@ -1024,8 +1210,7 @@ class Engine:
                             self.update(s,'declined',detail=t('The recipient declined the files.','对方已拒绝接收文件。'))
                             return
                         if raw.startswith(b'{'):
-                            p=json.loads(raw)
-                            if not isinstance(p,dict):raise ValueError('Invalid network offer')
+                            p=reply_object(raw,'wlan_request')
                             send_offer_diagnostic(p,s['id'])
                             if 'wlan' in p and 'wlan_accept' not in p:break
                 # Prefer a directly attached subnet; never advertise a VPN default
@@ -1043,7 +1228,7 @@ class Engine:
                     allowed_ip=None;confirmed_ip=None;channel_connected.clear()
                     packet=json.dumps({'wlan':'wlan','ip':keys.encrypt(local),'port':keys.encrypt(str(port))},separators=(',',':')).encode()
                     try:
-                        await client.write_gatt_char(bu('9896'),packet,response=True)
+                        await client.write_gatt_char(chars['9896'],packet,response=True)
                     except Exception:
                         self.trace.record("write_error", device)
                         raise
@@ -1054,8 +1239,7 @@ class Engine:
                             raw=await queue.get()
                             if raw in (b'3',b'cancel'):raise TransferError(t('The recipient cancelled the transfer.','对方已取消传输。'))
                             if not raw.startswith(b'{'):continue
-                            p=json.loads(raw)
-                            if not isinstance(p,dict):raise ValueError('Invalid network offer')
+                            p=reply_object(raw,'wlan_reply')
                             send_offer_diagnostic(p,s['id'])
                             if 'wlan_accept' not in p:continue
                             if p['wlan_accept'] is not True:
@@ -1086,9 +1270,9 @@ class Engine:
         finally:
             try:
                 if client and client.is_connected:
-                    if s.get('state')!='complete':
+                    if s.get('state')!='complete' and '9894' in chars and (not union or wrote_offer):
                         try:
-                            await client.write_gatt_char(bu('9894'),b'cancel',response=True)
+                            await client.write_gatt_char(chars['9894'],b'cancel',response=True)
                             self.trace.record('write', device, characteristic='9894', data=b'cancel')
                         except Exception:pass
                     await client.disconnect()
@@ -1108,6 +1292,7 @@ class Engine:
             command=obj.get('command')
             if command=='ble_trace':
                 self.lab.stop()
+                self.sync_honor()
                 self.trace.start(obj.get('session'), obj.get('local') is True, obj.get('raw') is True)
                 if self.trace.raw:
                     async def snapshot(session):
@@ -1118,6 +1303,7 @@ class Engine:
                 self.trace.record('scanning' if self.scanner and self.scan_token else 'scan_idle')
             elif command=='lab':
                 await self.lab.command(obj)
+                self.sync_honor()
             elif command=='configure':
                 new_name=obj.get('lyra_name') if not obj.get('trusted_only') and obj.get('destination') else None
                 linked_name=obj.get('xiaomi_name') if obj.get('destination') else None
@@ -1162,6 +1348,8 @@ class Engine:
                     await self.vivo.wait_closed()
                     if self._vivo_held:
                         emit('vivo_released', token=token)
+            elif command=='honor_accept':
+                await self.honor.accept(obj)
             elif command=='vivo_accept' and obj.get('allow_offer') is True:
                 await self.vivo.accept(obj.get('id'),allow_offer=True)
             elif command=='enabled':
@@ -1174,6 +1362,8 @@ class Engine:
                 if not value or not self.discovering:self.clear_peers()
                 if value and (not self.discovering or obj.get('refresh') is True):
                     self._vivo_epoch+=1
+                    self.honor_labels=frozenset()
+                    self.huawei.onehop_until=0
                 self.discovering=value
                 self.sync_vivo()
                 self.sync_lyra_scan()
@@ -1258,6 +1448,7 @@ class Engine:
             self.launch(self.xiaomi_binding.watch(_binding_channel))
         from lyra_listen import supervise
         self.launch(supervise(self,emit,t))
+        self.honor_running=True
         self.launch(self.vivo.run())
         self.launch(self.phone_links.watch())
         self.read_state();self.launch(self.scanning());self.launch(self.huawei.run());emit('ready')
@@ -1268,6 +1459,8 @@ class Engine:
                 try:self.launch(self.command(json.loads(line)))
                 except Exception:emit('error',detail='Invalid app command')
         finally:
+            self.honor_running=False
+            self.honor.stop()
             self.huawei.cancel()
             for task in list(self.jobs):task.cancel()
             await asyncio.gather(*self.jobs,return_exceptions=True)

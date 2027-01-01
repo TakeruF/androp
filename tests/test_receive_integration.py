@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 anDrop contributors
 """Actual TLS/WebSocket/HTTP transfers; only the BLE transport is substituted."""
+import errno
 import base64,asyncio,contextlib,datetime,hashlib,io,json,plistlib,socket,ssl,sys,tempfile,unittest,uuid,zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock,patch
@@ -13,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from engine import Engine,wire,parse_wire,sender_identifier,Keys
 
 class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,preview=None):
+    async def transfer(self,*,trusted=False,sender='test-sender-unique-device',allowed=True,decision=True,revoked=False,disabled=False,files=None,malformed_count=False,udp_probes=True,cancel_midstream=False,replace_route=False,udp_conflict=False,auto_accept=False,binary_control=False,unknown_connect_failure=False,delayed_close=False,incremental=False,udp_packets=None,udp_packet_size=4096,early_version=False,bandwidth_index=None,handshake_deadline=None,preview=None,honor=None,oppo=False,same_port=False):
         files=files or {'日本語.txt':b'synthetic file\n','empty.bin':b''}
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);destination=root/'received';destination.mkdir()
@@ -28,6 +29,8 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             engine.auto_accept_trusted=auto_accept
             engine.trusted_ids={sender_identifier('test-sender-unique-device')} if allowed else {sender_identifier('another-device-id')}
             session={'id':uuid.uuid4().hex,'direction':'receive','central':str(uuid.uuid4()).upper(),'count':len(files),'peer':'Same account name'};engine.session=session
+            if honor:session['brand']=honor
+            if oppo:session['brand']='OPPO'
             downloads=[];events=[];udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);udp.bind(('127.0.0.1',0));udp.setblocking(False);udp_port=udp.getsockname()[1]
             completed=asyncio.Event();close_gate=asyncio.Event()
             async def websocket(request):
@@ -47,11 +50,12 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reply[:3],('ack',bandwidth_index or 0,'wlanBandwidth'))
                     if udp_packets:self.assertGreater(float(reply[3]['speed']),0,'Keep the actual partial measurement instead of returning zero')
                     await control(wire('action',1,'versionNegotiation',{}));await ws.receive_str()
-                await control(wire('action',2,'sendRequest',{'id':'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files)),**({'thumbnail':preview} if preview else {})}))
+                await control(wire('action',2,'sendRequest',{('taskId' if honor else 'id'):'task-fixture','senderId':sender,'senderName':'Same account name','fileCount':len(files)+(1 if malformed_count else 0),'totalSize':sum(map(len,files.values())),'fileName':next(iter(files)),**({'thumbnail':preview} if preview else {})}))
                 async for msg in ws:
                     if msg.type==web.WSMsgType.TEXT:
                         kind,index,name,p=parse_wire(msg.data)
                         if name=='status':
+                            if honor and not decision:self.assertEqual(p['reason'],'user refuse')
                             await ws.send_str(wire('ack',index,name))
                             if delayed_close:await close_gate.wait()
                             break
@@ -87,6 +91,7 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async def connect(client,*args,**kwargs):
                 nonlocal connect_attempts
                 connect_attempts+=1
+                if oppo and connect_attempts==1:raise OSError(errno.ENETUNREACH,'synthetic network unavailable')
                 if connect_attempts==1:raise ClientConnectorError(None,OSError('synthetic socket failure'))
                 return await original_connect(client,*args,**kwargs)
             def observe(event,**values):
@@ -96,7 +101,7 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     asyncio.current_task().cancel()
             try:
                 with patch('engine.emit',side_effect=observe),\
-                     patch.object(ClientSession,'ws_connect',connect) if unknown_connect_failure else contextlib.nullcontext():
+                     patch.object(ClientSession,'ws_connect',connect) if unknown_connect_failure or oppo else contextlib.nullcontext():
                     if replace_route or udp_conflict:
                         session['keys']=Keys();session['keys'].derive(Keys().public);session['lan_hint']='127.0.0.1'
                         udp.close();udp_port=port+1
@@ -105,9 +110,9 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             if udp_conflict:occupied.bind(('127.0.0.1',port+1))
                             with patch('engine.local_endpoint',return_value='127.0.0.1'),patch('engine.direct_local_address',side_effect=lambda h:'127.0.0.1' if h=='127.0.0.1' else None),patch('engine.private_ipv4',return_value=True):
                                 if replace_route:
-                                    await engine.replace_receive_route(session,'127.0.0.1',stale_port,False)
+                                    await engine.replace_receive_route(session,'127.0.0.1',port if same_port else stale_port,oppo)
                                     for _ in range(900):
-                                        if any(e.get('detail')=='receive_connect_interrupted' for e in events):break
+                                        if any(e.get('detail')==('receive_route_wait' if oppo else 'receive_connect_interrupted') for e in events):break
                                         await asyncio.sleep(.01)
                                     else:self.fail('Old listener did not refuse the connection')
                                 payload={'ssid':'synthetic','ip':session['keys'].encrypt('192.168.49.1'),'port':session['keys'].encrypt(str(port))}
@@ -157,6 +162,18 @@ class ReceiveIntegrationTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 close_gate.set()
                 approval.cancel();await asyncio.gather(approval,return_exceptions=True);await runner.cleanup()
+
+    async def test_honor_task_id_and_refusal(self):
+        for brand in ('HONOR','荣耀'):
+            await self.transfer(honor=brand,binary_control=True)
+            await self.transfer(honor=brand,decision=False)
+
+    async def test_oppo_late_direct_offer(self):
+        for same in (False,True):
+            events=await self.transfer(replace_route=True,oppo=True,same_port=same)
+            self.assertEqual([e['mode'] for e in events if e.get('detail')=='receive_network_offer'],['lan','direct'])
+            self.assertEqual(sum(e.get('detail')=='receive_download_start' for e in events),1)
+            self.assertFalse(any(e.get('detail')=='receive_route_expired' for e in events))
 
     async def test_preview_is_pinned_to_offer_and_never_downloads_declined_files(self):
         with patch('photo_preview.clean_thumbnail', new_callable=AsyncMock, return_value=b'clean') as clean:

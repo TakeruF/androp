@@ -100,6 +100,10 @@ class DiscoveryValidation(unittest.TestCase):
         for changes in ({'type': 156}, {'type': True}, {'type': '14'}, {'type': 14.0}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 decode_advertisement(packet(capabilityBitmap=[192], **changes), HOST, LOCAL)
+    def test_extended_pc_requires_exact_types(self):
+        for kind, ext, result in [(0,2607,'computer'), (False,2607,'unknown'), (0,2607.0,'unknown'), (0,'2607','unknown')]:
+            self.assertEqual(decode_advertisement(packet(type=kind, typeEx=ext), HOST, LOCAL)[0]['kind'], result)
+
     def test_pc_type_uses_computer_badge_but_needs_share_capability(self):
         peer = decode_advertisement(packet(type=12), HOST, LOCAL)[0]
         self.assertEqual(peer['kind'], 'computer')
