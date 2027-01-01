@@ -126,7 +126,7 @@ struct SettingsView: View {
 
     private var results: [SettingsSection] {
         SettingsSection.matches(query, updatesAvailable: model.updates.isAvailable,
-                                xiaomiAvailable: XiaomiSharing.unifiedAvailable, vivoSuiteAvailable: model.vivoSuiteState != .absent)
+                                xiaomiAvailable: XiaomiSharing.unifiedAvailable, vivoSuiteAvailable: model.showSuiteControls)
     }
     private var filtering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var selection: Color { .primary.opacity(contrast == .increased ? 0.2 : (scheme == .dark ? 0.11 : 0.065)) }
@@ -503,7 +503,7 @@ struct SettingsView: View {
                     }
                 }.id(SettingsSection.xiaomiAccount)
             }
-            if model.vivoSuiteState != .absent {
+            if model.showSuiteControls {
                 Divider()
                 VivoSuiteRow(model: model).id(SettingsSection.vivoSuite)
             }
@@ -1053,7 +1053,7 @@ struct VivoSuiteButton: View {
                 .fixedSize()
                 .disabled(!model.canChangeSuite)
                 .accessibilityLabel(L("vivo Office Kit", "vivo 办公套件") + " · " + title)
-        } else if model.vivoSuiteState != .absent {
+        } else if model.showSuiteControls {
             ProgressView().controlSize(.small).accessibilityLabel(model.suiteDetail)
         }
     }

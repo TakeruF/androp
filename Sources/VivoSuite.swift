@@ -18,6 +18,7 @@ import os
     }
     enum Request { case status, pause, resume }
 
+    static let executable = "/Applications/pcsuite.app/Contents/MacOS/pcsuite"
     static let plist = "/Library/LaunchAgents/com.vivo.pcsuite.VivoConnService.plist"
     static let checkInterval: TimeInterval = 60
     private static let marker = "vivoSuitePaused"
@@ -32,6 +33,7 @@ import os
     var portIsOurs: Bool { state == .absent || state == .paused }
 
     private let send: (Request) async -> VivoSuiteReply
+    var isInstalled: Bool { installed() }
     private let installed: () -> Bool
     private let defaults: UserDefaults
     private var nextCheck = Date.distantPast
@@ -41,7 +43,9 @@ import os
     init(installed: @escaping () -> Bool = {
              guard let id = Bundle.main.bundleIdentifier else { return false }
              let service = Bundle.main.bundleURL.appendingPathComponent("Contents/XPCServices/\(id)\(vivoSuiteServiceSuffix).xpc")
-             return FileManager.default.fileExists(atPath: service.path) && FileManager.default.fileExists(atPath: VivoSuite.plist)
+             return FileManager.default.fileExists(atPath: service.path)
+                 && FileManager.default.fileExists(atPath: VivoSuite.plist)
+                 && FileManager.default.fileExists(atPath: VivoSuite.executable)
          },
          defaults: UserDefaults = .standard,
          send: @escaping (Request) async -> VivoSuiteReply = { await VivoSuiteClient.shared.send($0) }) {
@@ -81,7 +85,7 @@ import os
     }
 
     func pause() async {
-        guard state == .running else { return }
+        guard isInstalled, state == .running else { return }
         pauseFailed = false
         state = .pausing
         switch await send(.pause) {
@@ -120,7 +124,16 @@ import os
     /// Poll for changes made outside anDrop. A pause has no time limit.
     func tick(now: Date = .now) async {
         let present = installed()
-        if present != wasInstalled || (present && now >= nextCheck) {
+        if !present {
+            wasInstalled = false
+            guard state != .pausing && state != .resuming else { return }
+            if state != .absent || needsRestoreAtExit {
+                defaults.removeObject(forKey: Self.marker)
+                state = .absent
+            }
+            return
+        }
+        if !wasInstalled || now >= nextCheck {
             wasInstalled = present
             nextCheck = now + Self.checkInterval
             if state == .paused {

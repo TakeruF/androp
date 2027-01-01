@@ -407,11 +407,12 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private var suiteUsable: Bool {
         receiveSwitchIsOn && engineReady && !vivoSleeping && !terminating && !trustedOnly
     }
+    var showSuiteControls: Bool { vivoSuiteState != .absent && vivoSuite.isInstalled }
     var showSuiteInPicker: Bool {
-        outgoing.isEmpty && suiteUsable && vivoSuiteState != .absent
+        outgoing.isEmpty && suiteUsable && showSuiteControls
     }
     var canChangeSuite: Bool {
-        guard !busy, !terminating else { return false }
+        guard showSuiteControls, !busy, !terminating else { return false }
         switch vivoSuiteState {
         case .running: return suiteUsable
         case .paused, .stranded: return true
@@ -515,7 +516,62 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         center.removeDeliveredNotifications(withIdentifiers: [id])
     }
 
+    private var honorRequests = [String: String]()
+    private var honorStatus: (message: String, until: TimeInterval)?
+    @Published private(set) var nearbyHint: String?
+    private var mayAnswerHonor: Bool { suiteUsable && !busy && recipientPanel?.isVisible != true }
+
+    private func updateHonorRequests(_ raw: Any?) {
+        defer { refreshDiscoveryMenu() }
+        let previous = honorRequests
+        honorRequests = [:]
+        guard mayAnswerHonor, let rows = raw as? [[String: String]], rows.count <= 8 else { return }
+        var next = [String: String]()
+        for row in rows {
+            guard let id = row["id"], id.utf8.count == 32,
+                  id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let address = row["address"], Peer.privateIPv4(address), next[id] == nil,
+                  !next.values.contains(address), previous[id] == nil || previous[id] == address else { return }
+            next[id] = address
+        }
+        honorRequests = next
+        if !next.isEmpty { honorStatus = nil }
+    }
+
+    @objc private func answerHonor(_ sender: NSMenuItem) {
+        guard mayAnswerHonor, let id = sender.representedObject as? String,
+              let address = honorRequests[id], NSApp.modalWindow == nil else { return }
+        let dialog = NSAlert()
+        dialog.messageText = L("Let the HONOR device at \(address) find this Mac?", "允许 \(address) 的荣耀设备发现这台 Mac？")
+        dialog.informativeText = L("Check the phone’s Wi-Fi address first. Its identity is unverified. This shares a temporary discovery response and checks the initial connection only. It cannot pair or receive files.",
+                                   "请先核对手机的 Wi-Fi 地址，设备身份尚未验证。仅回复一次发现请求并检查初始连接，无法通过此方式配对或接收文件。")
+        dialog.addButton(withTitle: L("Cancel", "取消"))
+        dialog.addButton(withTitle: L("Allow Once", "允许一次"))
+        guard dialog.runModal() == .alertSecondButtonReturn, mayAnswerHonor, honorRequests[id] == address else { return }
+        honorRequests = [:]
+        refreshDiscoveryMenu()
+        _ = command(["command": "honor_accept", "id": id, "confirmed": true])
+    }
+
+    private func updateHonorStatus(_ code: String) {
+        defer { refreshDiscoveryMenu() }
+        honorStatus = nil
+        guard mayAnswerHonor else { return }
+        let text: String
+        switch code {
+        case "sent": text = L("HONOR · Select this Mac on the phone within 30 seconds", "荣耀分享 · 请在 30 秒内在手机上选择这台 Mac")
+        case "hello", "hello_extended", "hello_extra": text = L("HONOR · Connected, pairing unavailable", "荣耀分享 · 已收到连接，暂不支持配对")
+        case "permission": text = L("HONOR · Check Local Network access", "荣耀分享 · 请检查本地网络权限")
+        case "port_busy": text = L("HONOR · Close other sharing apps and retry", "荣耀分享 · 请退出其他互传应用后重试")
+        case "stopped": return
+        default: text = L("HONOR · Reopen HONOR Share on the phone", "荣耀分享 · 请在手机上重新打开荣耀分享")
+        }
+        honorStatus = (text, ProcessInfo.processInfo.systemUptime + 30)
+    }
+
     private func clearDiscoveryRequests() {
+        honorRequests = [:]
+        honorStatus = nil
         clearVivoNotice()
         vivoRequests = [:]
         vivoStatus = nil
@@ -573,7 +629,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func populateDiscoveryMenu(_ menu: NSMenu) {
         let tag = NSUserInterfaceItemIdentifier("vivoDiscovery")
         for row in menu.items where row.identifier == tag { menu.removeItem(row) }
-        if vivoSuiteState != .absent && (vivoSuiteState != .running || suiteUsable) {
+        if showSuiteControls && (vivoSuiteState != .running || suiteUsable) {
             let title: String
             switch vivoSuiteState {
             case .running: title = L("Pause vivo Office Kit…", "暂停 vivo 办公套件…")
@@ -588,15 +644,21 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             row.isEnabled = canChangeSuite
             menu.insertItem(row, at: min(3, menu.items.count))
         }
-        guard mayAnswerDiscovery else { return }
-        func addRow(_ title: String, id: String? = nil) {
-            let row = NSMenuItem(title: title, action: id == nil ? nil : #selector(answerVivo(_:)), keyEquivalent: "")
+        func addRow(_ title: String, id: String? = nil, honor: Bool = false) {
+            let row = NSMenuItem(title: title, action: id == nil ? nil : (honor ? #selector(answerHonor(_:)) : #selector(answerVivo(_:))), keyEquivalent: "")
             row.target = self
             row.identifier = tag
             row.representedObject = id
             row.isEnabled = id != nil
             menu.insertItem(row, at: min(3, menu.items.count))
         }
+        if mayAnswerHonor {
+            if let status = honorStatus, status.until > ProcessInfo.processInfo.systemUptime { addRow(status.message) }
+            for (id, address) in honorRequests.sorted(by: { $0.value > $1.value }) {
+                addRow(L("HONOR · Allow discovery by \(address)…", "荣耀分享 · 允许 \(address) 发现此 Mac…"), id: id, honor: true)
+            }
+        }
+        guard mayAnswerDiscovery else { return }
         if let hint = vivoReceiveHint { addRow(hint) }
         for (id, address) in vivoRequests.sorted(by: { $0.value > $1.value }) {
             addRow(L("vivo Share · Allow discovery by \(address)…", "vivo 互传 · 允许 \(address) 发现此 Mac…"), id: id)
@@ -721,7 +783,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
             && !transfers.contains { $0.direction == "receive" && $0.active }
     }
     func canSend(to peer: Peer) -> Bool {
-        canStartOutgoing && candidatePeers.contains { $0.id == peer.id && (!peer.isVivoSuite || $0 == peer) }
+        canStartOutgoing && candidatePeers.contains { $0.id == peer.id && (!peer.isTemporary || $0 == peer) }
     }
     @Published var tab = 0
     @Published var bluetooth = L("Preparing Bluetooth", "正在准备蓝牙")
@@ -1130,6 +1192,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         }
         if !error.isEmpty { menu.addItem(.separator()); add(String(error.prefix(100))) }
         menu.addItem(.separator()); add(L("Settings", "设置"), #selector(showSettings))
+        add(L("Logs & Feedback…", "日志与反馈…"), #selector(diagnosticsMenu(_:)))
         if updates.isAvailable {
             add(L("Check for Updates", "检查更新"), #selector(checkForUpdates))
             menu.items.last?.isEnabled = !busy && (updates.canCheck || updates.readyVersion != nil)
@@ -1396,7 +1459,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     private func clearPeers() {
         if lastVivoPickerCode != "lan_vivo_ui_inactive" { lastVivoPickerCode = nil }
         developerTrace.discovered([])
-        nearbyBrands = []; peers = []; lastPeerUpdate = nil
+        nearbyHint = nil; nearbyBrands = []; peers = []; lastPeerUpdate = nil
     }
     private func expirePeerUpdates() {
         if let lastPeerUpdate, DispatchTime.now() >= lastPeerUpdate + .seconds(6) { clearPeers() }
@@ -1505,6 +1568,8 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 if let token = value["token"] as? String, pendingVivoRelease == token { pendingVivoRelease = nil }
                 continue
             }
+            if event == "honor_candidates" { updateHonorRequests(value["candidates"]); continue }
+            if event == "honor_progress" { updateHonorStatus(value["code"] as? String ?? ""); continue }
             if event == "vivo_candidates" { updateVivoRequests(value["candidates"]); continue }
             if event == "vivo_progress" { updateVivoStatus(value["code"] as? String ?? ""); continue }
             if event == "vivo_listener" { updateVivoListener(value["code"] as? String ?? ""); continue }
@@ -1553,6 +1618,14 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
                 }
                 lastPeerUpdate = .now()
                 nearbyBrands = value["brand_hints"] as? [String] ?? []
+                let honor = value["honor_visibility"] as? [String] ?? []
+                if honor.contains("honor_limited") {
+                    nearbyHint = L("Set HONOR Share to Everyone temporarily, then search again.", "请将荣耀分享临时设为所有人可见，再重新搜索。")
+                } else if !honor.isEmpty {
+                    nearbyHint = L("HONOR detected. Keep the phone unlocked with Bluetooth and HONOR Share on. LAN discovery alone cannot send files.", "已发现荣耀设备。请保持手机解锁并开启蓝牙和荣耀分享，仅局域网发现无法发送文件。")
+                } else if value["onehop"] as? Bool == true {
+                    nearbyHint = L("Huawei OneHop detected. Enable Huawei Share on the phone to look for a file receiver.", "检测到华为一碰传。请在手机上开启华为分享，查找可接收文件的设备。")
+                } else { nearbyHint = nil }
                 var detected = (value["peers"] as? [[String: String]] ?? []).compactMap(Peer.init(advertisement:))
                 var vivoIssue: String?
                 if hasVivo {
@@ -1917,7 +1990,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
               let transfer = transfers.first(where: { $0.id == id }), canRetry(transfer),
               !transfers.contains(where: { $0.direction == "receive" && $0.active }),
               receiving, engineReady, !pendingRetryIDs.contains(id) else { return }
-        if item.peer.isVivoSuite {
+        if item.peer.isTemporary {
             guard !outgoingActive, selectedFiles.isEmpty else { return }
             selectedFiles = item.files
             selectedPreserveOriginals = item.preserveOriginals
@@ -2029,6 +2102,10 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         refreshPhotosAuthorization()
         refreshRadioAvailability()
         if let status = vivoStatus, status.until <= ProcessInfo.processInfo.systemUptime { vivoStatus = nil }
+        if let status = honorStatus, status.until <= ProcessInfo.processInfo.systemUptime {
+            honorStatus = nil
+            refreshDiscoveryMenu()
+        }
         tickVivoSuite()
         expirePeerUpdates()
         if configuredName != sharingName && !busy { configureEngine(); advertise() }
@@ -2501,7 +2578,7 @@ struct RecipientView: View {
                     Text(L("Looking for devices…", "正在查找设备…")).font(.subheadline)
                     // Otherwise a fully hidden list looks like a discovery failure.
                     Text(model.supportedRecipients.isEmpty
-                         ? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
+                         ? model.nearbyHint ?? L("Turn on 互传 or Huawei Share and allow nearby discovery. Use the same Wi-Fi.", "请开启互传或华为分享并允许附近设备发现，同时连接同一 Wi-Fi。")
                          : L("Every nearby device is hidden. Restore them in Settings.", "附近设备均已隐藏，可在设置中恢复显示。"))
                         .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 270)
                 }.frame(maxWidth: .infinity).frame(height: 128)
@@ -2621,7 +2698,12 @@ private struct RecipientTile: View {
             .padding(6)
     }
     @ViewBuilder private var name: some View {
-        if let route = model.xiaomiRouteLabel(peer) {
+        if peer.isUnion {
+            VStack(spacing: 2) {
+                Text(model.peerTitle(peer)).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                Text(L("Check & send", "检查后发送")).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        } else if let route = model.xiaomiRouteLabel(peer) {
             VStack(spacing: 2) {
                 Text(model.peerTitle(peer)).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Text(route).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
@@ -2633,7 +2715,7 @@ private struct RecipientTile: View {
     }
     private func send() { model.send(to: peer) }
     @ViewBuilder private var commands: some View {
-        if !peer.isVivoSuite {
+        if !peer.isTemporary {
             Button(L("Rename Device", "重命名设备")) { model.renamePeer(peer) }.disabled(model.busy)
             Button(L("Hide from Candidates", "从候选设备中隐藏")) { model.hidePeer(peer) }.disabled(model.busy)
         }
@@ -2654,7 +2736,7 @@ private struct RecipientTile: View {
                 Text(L("Guest mode", "访客模式")).font(.system(size: 10)).foregroundStyle(.secondary)
             }
             if model.canRetry(transfer), !retrying {
-                Text(selectingAgain || peer.isVivoSuite ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
+                Text(selectingAgain || peer.isTemporary ? L("Click to select again", "点击重新选择") : L("Click to retry", "点击重试"))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
@@ -2910,7 +2992,7 @@ struct TransferListView: View {
             if !model.error.isEmpty {
                 Text(model.error).font(.callout).foregroundStyle(.red).padding()
             }
-            if model.vivoSuiteState != .absent {
+            if model.showSuiteControls {
                 VivoSuiteRow(model: model)
             }
             if !model.vivoRequests.isEmpty && !model.busy {

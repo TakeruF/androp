@@ -127,6 +127,7 @@ final class DeveloperTrace: ObservableObject {
     func vivo(_ state: VivoState) { append("vivo LAN  " + state.rawValue) }
 
     private func route(_ peer: Peer) -> String {
+        if peer.isUnion { return "Union BLE / LAN" }
         if peer.isVivoSuite { return "vivo PC Suite" }
         if let lyra = peer.lyra { return "Lyra/" + lyra.medium.rawValue }
         return peer.id.hasPrefix("huawei:") ? "Huawei LAN" : "BLE"

@@ -167,3 +167,15 @@ import Testing
         #expect(SettingsSection.matches(query, updatesAvailable: true, vivoSuiteAvailable: true).contains(.vivoSuite))
     }
 }
+
+@MainActor @Test func vivoRemovalWhilePausedDropsRestoreMarker() async {
+    let f = SuiteFixture()
+    defer { f.cleanup() }
+    await f.suite.pause()
+    f.installed = false
+    #expect(!f.suite.isInstalled)
+    await f.tick(1)
+    #expect(f.suite.state == .absent && !f.suite.needsRestoreAtExit)
+    f.quit()
+    #expect(f.log == ["pause"])
+}

@@ -38,6 +38,20 @@ extension AppModel {
         for _ in 0..<3 { menu.addItem(NSMenuItem()) }
         populateDiscoveryMenu(menu)
         precondition(menu.items.count == 3 && !showSuiteInPicker)
+        // The helpers may still report the previous status before the next poll.
+        vivoSuite = VivoSuite(installed: { false }, defaults: selectionTestDefaults)
+        vivoSuiteState = .running
+        populateDiscoveryMenu(menu)
+        precondition(menu.items.count == 3 && !showSuiteControls && !canChangeSuite)
+        vivoSuiteState = .paused
+        populateDiscoveryMenu(menu)
+        precondition(menu.items.count == 3 && !showSuiteControls && !showSuiteInPicker)
+        updateHonorRequests([["id": String(repeating: "a", count: 32), "address": "192.168.1.20"]])
+        populateDiscoveryMenu(menu)
+        precondition(menu.items.count == 4 && menu.items.last?.action == #selector(answerHonor(_:)))
+        updateHonorRequests([])
+        populateDiscoveryMenu(menu)
+        precondition(menu.items.count == 3)
         var serviceRunning = true
         vivoSuite = VivoSuite(installed: { true }, defaults: selectionTestDefaults) { request in
             switch request {

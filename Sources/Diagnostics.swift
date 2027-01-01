@@ -184,6 +184,22 @@ final class DiagnosticsStore {
         "vivo_cap_srp_type", "vivo_cap_version_missing", "vivo_cap_version_invalid",
         "vivo_cap_version_old", "vivo_cap_version_int", "vivo_cap_version_text"
     ]
+    static let nearbyDiscoveryCodes: Set<String> = [
+        "huawei_onehop_observed", "lan_honor_listening", "lan_honor_unavailable",
+        "lan_honor_peer", "lan_honor_limited", "lan_honor_search", "lan_honor_phone_search",
+        "lan_honor_recheck", "lan_honor_rechecked", "lan_honor_recheck_failed", "lan_honor_recheck_timeout",
+        "lan_honor_scope_limited", "lan_honor_scope_opened", "honor_native_sent",
+        "honor_native_hello", "honor_native_hello_extended", "honor_native_hello_extra",
+        "honor_native_no_contact", "honor_native_port_busy", "honor_native_expired",
+        "honor_native_unrecognized", "honor_native_permission", "honor_native_unavailable"
+    ]
+    static let unionCodes: Set<String> = {
+        let steps = ["service_9999", "service_9955", "read_9954", "read_9897", "write_9896",
+                     "subscribe_9898", "wlan_reply", "wlan_request", "file_offer", "control", "version", "bandwidth"]
+        let results = ["ok", "unsupported", "ambiguous", "missing", "direct_only", "start", "timeout", "failed",
+                       "busy", "bad_key", "catshare", "invalid", "out_of_order", "duplicate"]
+        return Set(steps.flatMap { step in results.map { "union_" + step + "_" + $0 } })
+    }()
     static let huaweiDiscoveryCodes: Set<String> = [
         "huawei_query_only", "huawei_hbn_observed", "huawei_legacy_reply",
         "huawei_hbn_reply", "huawei_query_match", "huawei_query_reply"
@@ -220,7 +236,7 @@ final class DiagnosticsStore {
         "vivo_approval", "vivo_http_download", "vivo_archive", "vivo_receipt", "vivo_save",
         "vivo_connect", "vivo_auth", "vivo_capability", "vivo_prepare", "vivo_upload"
     ]
-    static let codes: Set<String> = vivoCodes.union(["lyra_receive_failed", "lyra_listening", "xiaomi_link_ready", "xiaomi_link_closed", "xiaomi_link_mismatch", "xiaomi_share_requested", "xiaomi_share_failed", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"])
+    static let codes: Set<String> = vivoCodes.union(unionCodes).union(["receive_route_wait", "receive_route_expired", "send_status_early", "send_status_wrong_task", "send_status_invalid_type", "lyra_receive_failed", "lyra_listening", "xiaomi_link_ready", "xiaomi_link_closed", "xiaomi_link_mismatch", "xiaomi_share_requested", "xiaomi_share_failed", "huawei_peer_discovered", "huawei_discovery_rejected", "huawei_incoming_rejected", "huawei_runtime_stopped", "huawei_receive_failed", "huawei_send_failed", "huawei_identity_unavailable", "huawei_transport_failed","receive_connect_attempt", "receive_connect_interrupted", "receive_untrusted_sender", "receive_endpoint_replaced", "receive_network_offer", "receive_udp_probe_unavailable", "receive_udp_probe_result", "receive_connected", "receive_negotiating", "receive_download_start", "receive_save_start", "receive_failed", "send_failed", "send_offer_fields", "control_message", "control_action", "live_photo_converted", "live_photo_conversion_failed", "live_photo_cleanup_failed", "live_photo_imported", "live_photo_import_failed", "engine_stopped", "engine_start_failed", "ignored_unrelated_invalid_write", "WebSocket connected", "Bandwidth probes sent"])
     /// Native Huawei UDP transport phases. Each value is a fixed token chosen by
     /// the transport itself, never a host, interface or OS message.
     static let transportPhases: Set<String> = ["transport_enumerate", "transport_interface", "transport_socket", "transport_broadcast", "transport_interface_bind", "transport_bind", "transport_multicast_join", "transport_multicast_interface", "transport_nonblocking", "transport_receive", "transport_send", "transport_send_partial", "transport_payload", "transport_target", "transport_unavailable"]
@@ -258,7 +274,7 @@ final class DiagnosticsStore {
         }
         // Discovery is never associated with a transfer. Even a UUID-shaped
         // device ID must not be copied into a report as a transfer ID.
-        if let code = allowed("detail", huaweiDiscoveryCodes) {
+        if let code = allowed("detail", huaweiDiscoveryCodes.union(nearbyDiscoveryCodes)) {
             guard event == "diagnostic", value["phase"] as? String == "discovery" else { return nil }
             return Event(time: now.ISO8601Format(), event: event, code: code, phase: "discovery")
         }
