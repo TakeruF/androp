@@ -196,7 +196,7 @@ The repository is named **androp**; the app is named **anDrop**.
 
 ## License and affiliation
 
-Project-authored source, documentation and app icons use **GPL-3.0-only**. Dependencies retain their own licenses. [Official manufacturer artwork](Resources/BrandLogos/README.en.md) retains its owners’ copyright and trademark rights and is excluded from the GPL grant, including artwork visible in documentation images. See [LICENSE](LICENSE), [NOTICE.md](NOTICE.en.md) and [licensing details](docs/licensing.en.md).
+Project-authored source, documentation and app icons use **GPL-3.0-only**. Transfers within one Xiaomi account use anDropMi, a separate component modified from [XiaomiInterconnect](https://github.com/YunZiA/xiaomi-interconnect) under **AGPL-3.0-only**. Only some builds include it; see [Xiaomi same-account transfers (Chinese)](docs/xiaomi-account.md). Both come without warranty. The corresponding source of each release is free to download from its download page, which you can also open from About anDrop → Source Code…. Dependencies retain their own licenses. [Official manufacturer artwork](Resources/BrandLogos/README.en.md) retains its owners’ copyright and trademark rights and is excluded from the GPL grant, including artwork visible in documentation images. See [LICENSE](LICENSE), [NOTICE.md](NOTICE.en.md) and [licensing details](docs/licensing.en.md).
 
 The project is not affiliated with, certified by or endorsed by manufacturers or Apple. Documentation images contain fictional data only. Real device logs, private screenshots, vendor APKs, decompiled vendor source, credentials and private keys are excluded. Developer ID certificates are inspectable and identify their signer; anonymous source metadata does not hide that identity.
 
