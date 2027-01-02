@@ -16,7 +16,11 @@ The referenced mtapy revision's README, license field and LICENSE say GPL-3.0, d
 
 Python and native runtime libraries have their own license texts. PyObjC uses macOS system libffi; no separate libffi runtime is included in the inspected build. PyInstaller's bootloader exception and Apache-licensed runtime files are described in its [official licensing documentation](https://pyinstaller.org/en/stable/license.html) and the included `pyinstaller-COPYING.txt`. The community hooks license distinguishes build hooks from embedded runtime hooks.
 
+anDropMi is a separate child process licensed under AGPL-3.0-only. Its source is in `NativeMi/`. See [NOTICE](../NOTICE.en.md) for its upstream and changes. `scripts/collect-rust-licenses.py` collects the notices of the Rust code linked for each shipped target. The build fails on an unknown license or a missing license text.
+
 ## Distribution
+
+[RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md) describes how to create, check and publish the corresponding source. [LICENSE_AUDIT](LICENSE_AUDIT.md) records the review. Both are in Japanese.
 
 Keep LICENSE, NOTICE and the applicable dependency licenses with redistributed copies. When distributing an app binary, provide the corresponding source and build instructions for that exact version in accordance with GPL-3.0, and review the actual bundled dependencies. Do not assume a moving branch is the corresponding source for an older binary. See the [GPL-3.0 text](https://www.gnu.org/licenses/gpl-3.0.html).
 

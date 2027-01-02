@@ -26,6 +26,14 @@ After a complete build, `build.py --ui-only` reuses its engine. Rebuild fully af
 
 Version, monotonically increasing build number, minimum OS and public update feed live in `release.json`. `ANDROP_VERSION` and `ANDROP_BUILD` may override version/build for local tests. Release packaging rejects a mismatch with the release configuration.
 
+### Licenses and corresponding source
+
+The build puts `LICENSE`, `NOTICE.md`, third-party licenses and `Source.json` into the app before signing it. `Source.json` records the version, the commit and a digest of the source files. Developer ID builds stop if any source file is uncommitted. Local ad hoc builds do not have this restriction.
+
+Only `build.py --xiaomi-dev` includes anDropMi, and it needs stable Rust. It runs `scripts/build-mi.py`, which verifies every upstream file at the pinned commit. Set `ANDROP_MI_DIR` to reuse an earlier result.
+
+Before a release, run `scripts/package-corresponding-source.py` and `scripts/check-license-compliance.py`. [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md) lists all steps (in Japanese).
+
 ### GitHub Actions builds for Intel and Apple Silicon
 
 “Build anDrop for macOS” produces separate native ZIPs for Intel and Apple Silicon on pushes to `main` or `codex/macos-intel-actions` and pull requests targeting `main`. Once the workflow is on the default branch, Run workflow is also available. Download the corresponding artifact and extract the ZIP inside it.
@@ -89,6 +97,7 @@ Only these files in `dist/<version>/public/` are release assets:
 - `anDrop-<version>-arm64.dmg`
 - `appcast.xml`
 - `SHA256SUMS.txt`
+- `anDrop-<version>-<build>-source.zip` and `source-<build>.json`, plus `anDropMi-<version>-<build>-source.zip` for builds with anDropMi
 
 Use `docs/releases/<version>.md` as the GitHub release body. Never upload `dist/<version>/private/`, exported archives, raw build logs, ExportOptions or notarization records. Inspect assets and privacy before the separate explicit GitHub publication step. The repository must be public for unauthenticated update downloads.
 

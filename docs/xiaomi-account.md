@@ -1,6 +1,14 @@
 # 小米同账号局域网互传
 
-此功能仅在 anDrop Xiaomi Dev 中提供，默认关闭。它使用社区项目 [XiaomiInterconnect v0.1.0](https://github.com/YunZiA/xiaomi-interconnect/tree/652d13943ac0f30c24e37d1416797ce376a53195) 的部分组件。该项目并非小米官方 SDK。
+此功能使用独立组件 anDropMi，默认关闭。以下版本附带该组件：
+
+| 版本 | anDropMi |
+| --- | --- |
+| 1.4.1 测试版，构建 14153 及以后 | 附带 |
+| 用 `build.py --xiaomi-dev` 在本地构建的 anDrop Xiaomi Dev | 附带 |
+| 1.4.0 及更早的正式版、构建 14152 及更早的测试版 | 不附带 |
+
+anDropMi 基于社区项目 [XiaomiInterconnect v0.1.0](https://github.com/YunZiA/xiaomi-interconnect/tree/652d13943ac0f30c24e37d1416797ce376a53195) 的部分代码修改而成。该项目并非小米官方 SDK。
 
 ## 登录和发现
 
@@ -25,16 +33,34 @@
 
 关闭同账号功能会停止组件并保留身份。选择「退出本机登录」将清除两份本机档案和组件记录，保留已下载的文件和云端账号。之后需要重新扫码注册。
 
-## 构建和许可
+## 构建
 
-需要 macOS、Swift 6、Python 3、Git 和稳定版 Rust。通过 `ANDROP_ENGINE_APP` 指定构建号匹配的已签名 anDrop 应用，以复用多品牌引擎和图标。首次构建会下载固定版本的 SDK 源码和 Cargo.lock 锁定的依赖。
+需要 macOS、Xcode 26 或更高版本、Python 3.14、Git 和稳定版 Rust，不需要 Apple 开发者账号或已有的 anDrop 应用。先按[构建说明](building.md)安装 Python 依赖，再运行：
 
 ```sh
-python3 build.py --xiaomi-dev
+.venv/bin/python build.py --xiaomi-dev
 python3 scripts/check-sandbox.py 'build/anDrop Xiaomi Dev.app'
 python3 tests/xiaomi/check.py
 ```
 
+首次构建会下载固定提交的 SDK 源码和 Cargo.lock 锁定的依赖。如果使用发行页的完整 anDropMi 源代码包，可将其中的 `build/mi-upstream/` 和 `vendor/` 放入源码目录，离线构建该组件。
+
+设置 `ANDROP_ENGINE_APP` 可复用构建号相同的已有 anDrop 应用中的引擎和图标，省去引擎构建。
+
 anDropMi 是继承宿主沙盒的独立子进程，通过私有管道与主程序通信。无需安装独立客户端。此集成未启用剪贴板、投屏、远程文件管理或云同步。
 
-Swift 主程序沿用 GPL-3.0-only。NativeMi 适配器和选用的上游组件按 AGPL-3.0-only 使用，应用内含 Mi-AGPL.txt。分发时须遵守相应许可并提供对应源码。
+## 许可和源代码
+
+- **anDrop 主程序**　GPL-3.0-only，全文见应用内 `LICENSE`。
+- **anDropMi**　AGPL-3.0-only，全文见应用内 `Mi-AGPL.txt`。上游作者为 YunZiA 及贡献者，修改者为 marktiwnzhao 和 anDrop contributors，修改日期为 2026-12-30。逐项修改见 [NativeMi/CHANGES.md](../NativeMi/CHANGES.md)。
+- **Rust 依赖**　许可和版权声明见应用内 `ThirdPartyNotices/anDropMi`。
+
+两者均不提供任何担保。
+
+获取当前版本的源代码：
+
+1. 在应用中打开“关于 anDrop → 源代码…”，或在小米账号设置下方点“源代码…”，前往该版本的下载页。其中提供 anDrop 和 anDropMi 的完整对应源代码。
+2. 应用内的 `Contents/Resources/Mi-source.zip` 包含 anDropMi 的代码、上游 SDK 和构建说明，不含 Rust 依赖的源码。
+3. `Contents/Resources/Source.json` 记录构建所用的提交和源文件摘要，可与下载的源代码核对。
+
+再分发应用时，请一并提供许可文件和对应源代码。

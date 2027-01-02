@@ -1,0 +1,24 @@
+Native components in the anDrop 1.4.1 transfer engine
+
+The engine uses a different Python runtime on each processor. Versions were
+read from the shipped files (builds 14149 to 14154).
+
+Apple Silicon (arm64)
+  Python 3.14.5, python-build-standalone 20260510: Python-LICENSE.txt, Python-build-standalone-LICENSE.txt
+  OpenSSL 3.5.6 (Python) and 4.0.3 (cryptography): OpenSSL-LICENSE.txt
+  Zstandard 1.5.7: zstd-LICENSE.txt
+  liblzma 5.8.1, mpdecimal 4.0.0: Python-build-standalone-LICENSE.txt
+
+Intel (x86_64)
+  Python 3.14.11 from python.org: Python-LICENSE.txt, Python-incorporated-software-LICENSE.txt
+  OpenSSL 3.5.10 (Python) and 3.6.3 (cryptography): OpenSSL-LICENSE.txt
+  Zstandard 1.6.0: zstd-LICENSE.txt
+  liblzma 5.2.3: liblzma-LICENSE.txt
+  mpdecimal 4.0.1: Python-incorporated-software-LICENSE.txt
+
+Both
+  cryptography 50.0.2 also links Rust packages: cryptography-rust/
+  libffi, zlib, bzip2, libedit and ncurses are macOS system libraries and are not included.
+
+OpenSSL 3.x and 4.x use the Apache License 2.0. Source archives for all of
+these versions are pinned in scripts/dependency-sources.json.

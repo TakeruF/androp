@@ -333,7 +333,7 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
     @objc func checkForUpdates() { updates.checkForUpdates() }
     @objc func about() {
         let alert = NSAlert()
-        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\nGPL-3.0-only · No warranty.\nRedistribution is permitted under the license.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\nGPL-3.0-only · 不提供担保。\n可按许可证条款再分发。")
+        let description = L("File sharing for the Mutual Transfer Alliance (互传联盟) ecosystem.\nNo prior connection. Use the same Wi-Fi.\n\n© 2026 anDrop contributors\n\(LicenseInfo.licenses)\n\nNo warranty. Redistribution is permitted under these licenses.", "面向互传联盟生态的文件共享。\n无需预先连接，请使用同一 Wi-Fi。\n\n© 2026 anDrop contributors\n\(LicenseInfo.licenses)\n\n不提供担保。可按许可证条款再分发。")
         #if PR4_MULTI_BETA
         alert.messageText = applicationDisplayName
         alert.informativeText = applicationDisplayVersion + "\n\n" + description
@@ -343,8 +343,11 @@ final class AppModel: NSObject, ObservableObject, NSApplicationDelegate, @precon
         #endif
         alert.addButton(withTitle: L("Close", "关闭"))
         alert.addButton(withTitle: L("Licenses…", "许可证…"))
-        if alert.runModal() == .alertSecondButtonReturn, let resources = Bundle.main.resourceURL {
-            NSWorkspace.shared.activateFileViewerSelecting([resources.appendingPathComponent("LICENSE"), resources.appendingPathComponent("NOTICE.md"), resources.appendingPathComponent("ThirdPartyNotices")])
+        alert.addButton(withTitle: L("Source Code…", "源代码…"))
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: LicenseInfo.showLicenses()
+        case .alertThirdButtonReturn: LicenseInfo.showSource()
+        default: break
         }
     }
     @objc func quit() { NSApp.terminate(nil) }
@@ -1929,6 +1932,7 @@ struct SettingsView: View {
             HStack { Text(applicationDisplayName).font(.title2.bold()); Spacer() }
             #if XIAOMI_DEV
             XiaomiSharingSettings(sharing: model.xiaomi, busy: model.busy)
+            MiLicenseLinks()
             #endif
             if let incoming = model.transfers.first(where: { $0.state == "request" }) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -2060,9 +2064,12 @@ struct SettingsView: View {
             Button(L("Diagnostics & Bug Report…", "诊断与问题反馈…")) { model.showDiagnostics() }
             HStack { Button(L("Clear Transfer History", "清除传输记录"), action: model.clearHistory); Spacer(); Text(applicationDisplayVersion).font(.caption).foregroundStyle(.secondary) }
             Text(L("Mutual Transfer Alliance · Huawei Share · Same Wi-Fi required.", "互传联盟 · 华为分享 · 需连接同一 Wi-Fi。")).font(.caption).foregroundStyle(.secondary)
+            Text("© 2026 anDrop contributors\n" + LicenseInfo.licenses)
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             HStack(spacing: 16) {
                 Link(L("Privacy Policy", "隐私政策"), destination: URL(string: "https://takeruf.com/\(appLanguage() == "zh" ? "zh" : "en")/projects/androp/privacy")!)
-                Link(L("License (GPL-3.0)", "许可证（GPL-3.0）"), destination: URL(string: "https://github.com/TakeruF/androp/blob/main/LICENSE")!)
+                Button(L("Licenses…", "许可证…"), action: LicenseInfo.showLicenses).buttonStyle(.link)
+                Button(L("Source Code…", "源代码…"), action: LicenseInfo.showSource).buttonStyle(.link)
                 Link(L("GitHub Repository", "GitHub 仓库"), destination: URL(string: "https://github.com/TakeruF/androp")!)
             }.font(.caption)
         }.padding(24)
