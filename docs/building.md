@@ -29,7 +29,7 @@ release.json保存版本、单调build、最低OS和公开feed。ANDROP_VERSION/
 
 只有 `build.py --xiaomi-dev` 附带 anDropMi，并需要稳定版 Rust。它会调用 `scripts/build-mi.py`，并校验固定提交的上游文件。已有结果可通过 `ANDROP_MI_DIR` 复用。
 
-发行前运行 `scripts/package-corresponding-source.py` 和 `scripts/check-license-compliance.py`。完整步骤见 [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md)（日语）。
+发行前运行 `scripts/package-corresponding-source.py` 和 `scripts/check-license-compliance.py`。完整步骤见 [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md)。
 
 ### GitHub Actions 双架构构建
 

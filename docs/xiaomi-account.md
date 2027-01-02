@@ -1,5 +1,7 @@
 # 小米同账号局域网互传
 
+简体中文 · [English](xiaomi-account.en.md)
+
 此功能使用独立组件 anDropMi，默认关闭。以下版本附带该组件：
 
 | 版本 | anDropMi |

@@ -20,7 +20,7 @@ anDropMi is a separate child process licensed under AGPL-3.0-only. Its source is
 
 ## Distribution
 
-[RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md) describes how to create, check and publish the corresponding source. [LICENSE_AUDIT](LICENSE_AUDIT.md) records the review. Both are in Japanese.
+[RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.en.md) describes how to create, check and publish the corresponding source. [LICENSE_AUDIT](LICENSE_AUDIT.en.md) records the review.
 
 Keep LICENSE, NOTICE and the applicable dependency licenses with redistributed copies. When distributing an app binary, provide the corresponding source and build instructions for that exact version in accordance with GPL-3.0, and review the actual bundled dependencies. Do not assume a moving branch is the corresponding source for an older binary. See the [GPL-3.0 text](https://www.gnu.org/licenses/gpl-3.0.html).
 
