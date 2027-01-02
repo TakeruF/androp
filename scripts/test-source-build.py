@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--python', default=sys.executable, help='Python with requirements.txt installed')
     parser.add_argument('--option', action='append', default=[], help='extra build.py option')
     args = parser.parse_args()
+    # Only --xiaomi-dev builds the helper, and build.py does not combine it with another option.
+    options = args.option or (['--xiaomi-dev'] if args.mi_source else [])
     with tempfile.TemporaryDirectory(prefix='androp-source-test-') as temporary:
         folder = Path(temporary).resolve()/'source'
         extract(args.source, folder)
@@ -37,7 +39,7 @@ def main():
         env = {key: value for key, value in os.environ.items() if not key.startswith(('ANDROP_', 'GIT_'))}
         env.update(ANDROP_BUNDLE_ID='local.androp.source', ANDROP_VERSION=info['version'], ANDROP_BUILD=info['build'],
                    PYTHONDONTWRITEBYTECODE='1', GIT_CEILING_DIRECTORIES=str(folder.parent))
-        subprocess.run([args.python, '-B', folder/'build.py', *args.option], check=True, env=env, cwd=folder)
+        subprocess.run([args.python, '-B', folder/'build.py', *options], check=True, env=env, cwd=folder)
         apps = list((folder/'build').glob('*.app'))
         if len(apps) != 1:
             raise SystemExit(f'Expected one app, found {len(apps)}')
@@ -49,8 +51,11 @@ def main():
                   source['modified'])
         if actual != expected:
             raise SystemExit(f'The app does not match the archive: {actual} instead of {expected}')
+        helper = app/'Contents/MacOS/anDropMi'
+        if args.mi_source and not helper.is_file():
+            raise SystemExit('The app was built without anDropMi, so --mi-source was not tested.')
         subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
-    print(f"Built {info['version']} ({info['build']}) from the source archive with a local signature.")
+    print(f"Built {info['version']} ({info['build']}) from the source archive{' with anDropMi' if args.mi_source else ''}, with a local signature.")
 
 
 if __name__ == '__main__':
