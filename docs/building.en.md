@@ -32,7 +32,7 @@ The build puts `LICENSE`, `NOTICE.md`, third-party licenses and `Source.json` in
 
 Only `build.py --xiaomi-dev` includes anDropMi, and it needs stable Rust. It runs `scripts/build-mi.py`, which verifies every upstream file at the pinned commit. Set `ANDROP_MI_DIR` to reuse an earlier result.
 
-Before a release, run `scripts/package-corresponding-source.py` and `scripts/check-license-compliance.py`. [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md) lists all steps (in Japanese).
+Before a release, run `scripts/package-corresponding-source.py` and `scripts/check-license-compliance.py`. [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.en.md) lists all steps.
 
 ### GitHub Actions builds for Intel and Apple Silicon
 

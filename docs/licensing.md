@@ -14,7 +14,7 @@ ThirdPartyNotices/README.txt记录检查版本和许可，其旁原文只适用�
 
 anDropMi 是独立子进程，采用 AGPL-3.0-only 许可，源码在 `NativeMi/`，上游和修改说明见 [NOTICE](../NOTICE.md)。它链接的 Rust 组件由 `scripts/collect-rust-licenses.py` 按实际目标收集，未知许可或缺少许可文本时构建失败。
 
-对应源代码的生成、检查和发布步骤见 [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md)，审查记录见 [LICENSE_AUDIT](LICENSE_AUDIT.md)（均为日语）。
+对应源代码的生成、检查和发布步骤见 [RELEASE_COMPLIANCE](RELEASE_COMPLIANCE.md)，审查记录见 [LICENSE_AUDIT](LICENSE_AUDIT.md)。
 
 再分发保留LICENSE/NOTICE/依赖许可。分发binary须按GPL提供该精确版对应源码／构建说明并核对实际同捆依赖，不能拿移动分支当旧binary对应源码，见[GPL全文](https://www.gnu.org/licenses/gpl-3.0.html)。
 

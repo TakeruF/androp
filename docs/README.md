@@ -23,7 +23,7 @@
 - [OPPO 联系人与本人设备调查](oppo-own-device-research.md)
 - [许可证](licensing.md)
 - [小米同账号互传](xiaomi-account.md)
-- [许可审查记录](LICENSE_AUDIT.md)、[发行许可步骤](RELEASE_COMPLIANCE.md)（日语）
+- [许可审查记录](LICENSE_AUDIT.md)、[发行许可步骤](RELEASE_COMPLIANCE.md)
 - [发布与隐私](publication.md)
 
 ## 更新说明

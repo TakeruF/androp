@@ -22,8 +22,8 @@ All project-authored documentation is maintained in Simplified Chinese (`.md`) a
 - [Android / OPPO notification-type research](android-file-type-research.en.md)
 - [OPPO contacts and own-device research](oppo-own-device-research.en.md)
 - [Licensing](licensing.en.md)
-- [Xiaomi same-account transfers (Chinese)](xiaomi-account.md)
-- [License audit](LICENSE_AUDIT.md) and [release compliance steps](RELEASE_COMPLIANCE.md) (Japanese)
+- [Xiaomi same-account transfers](xiaomi-account.en.md)
+- [License audit](LICENSE_AUDIT.en.md) and [release compliance steps](RELEASE_COMPLIANCE.en.md)
 - [Publication and privacy](publication.en.md)
 
 ## Release notes
